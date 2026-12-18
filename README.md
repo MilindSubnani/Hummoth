@@ -91,7 +91,7 @@ A: Install ffmpeg, see [Animated covers need ffmpeg](#animated-covers-need-ffmpe
 
 **Q: The window doesn't open on Linux**
 
-A: Mochy draws with Vulkan, so your graphics driver needs Vulkan support (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= mochy` to compare under XWayland.
+A: Mochy draws with Vulkan, so your graphics driver needs Vulkan support (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). Older GPUs without Vulkan (e.g. Intel HD 2000/3000) fall back to OpenGL 3.3 / GLES 3.0 instead of the slow llvmpipe software renderer; force it with `--backend gl`. If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= mochy` to compare under XWayland.
 
 **Q: Where's my data?**
 
@@ -238,7 +238,7 @@ Forks are welcome, that's what open source is for! Just two asks:
 - **[Mochy Music](https://github.com/realidkroo/mochy-music)**, the Android app this one comes from. The design, the transport animations and the Mochy Link protocol all started there.
 - **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** ([Web](https://autoeq.app)), the headphone equalizer profiles.
 - **[Inter](https://github.com/rsms/inter)** by [rsms](https://github.com/rsms), the typeface.
-- **[wgpu](https://github.com/gfx-rs/wgpu)**, drawing on Metal, DirectX 12 and Vulkan from one codebase.
+- **[wgpu](https://github.com/gfx-rs/wgpu)**, drawing on Metal, DirectX 12, Vulkan and OpenGL from one codebase.
 - **[winit](https://github.com/rust-windowing/winit)**, the window and input.
 - **[cosmic-text](https://github.com/pop-os/cosmic-text)**, text shaping and font fallback.
 - **[taffy](https://github.com/DioxusLabs/taffy)**, flexbox and grid layout.
