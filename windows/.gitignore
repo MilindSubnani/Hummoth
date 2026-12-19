@@ -1,0 +1,10 @@
+**/windows/sdk/
+**/windows/sdk.zip
+**/windows/dist-*/
+**/windows/qa-*/
+**/windows/remove-*/
+**/windows/*.zip
+**/windows/Build.cs
+**/windows/*.exe
+**/windows/*.gz
+**/assets/fonts/chars.txt
