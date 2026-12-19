@@ -37,8 +37,8 @@ pub struct RuntimeShader {
 }
 
 impl RuntimeShader {
-    pub(crate) fn compile(gpu: &Gpu, pipes: &Pipelines, id: usize, source: &str) -> Result<Self, String> {
-        let t = agsl::transpile(source)?;
+    pub(crate) fn compile(gpu: &Gpu, pipes: &Pipelines, id: usize, source: &str, straight_alpha: bool) -> Result<Self, String> {
+        let t = agsl::transpile_with_alpha(source, straight_alpha)?;
         let module = naga::front::glsl::Frontend::default()
             .parse(&naga::front::glsl::Options::from(naga::ShaderStage::Fragment), &t.glsl)
             .map_err(|e| format!("This shader doesn't compile:\n{}", e.emit_to_string(&t.glsl)))?;

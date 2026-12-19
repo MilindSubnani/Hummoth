@@ -45,13 +45,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         PaneTab::Queue => queue(shell, ui, scene.scale()),
         PaneTab::Lyrics => {
             let look = pane_lyrics(shell);
-            if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
+            if let Some(t) = lyrics::clicked_time(ui, &look, shell.shown_lyrics()) {
                 shell.seek_to_lyric(t);
             }
             let now = shell.lyrics_clock();
-            let sung = lyrics::sung_line(&shell.lyrics, now);
-            lyrics::follow(ui, &look, &shell.lyrics, sung);
-            lyrics::view(ui, &shell.lyrics, sung, &look, now)
+            let sung = lyrics::sung_line(shell.shown_lyrics(), now);
+            lyrics::follow(ui, &look, shell.shown_lyrics(), sung);
+            lyrics::view(ui, shell.shown_lyrics(), sung, &look, now)
         }
     };
     let inner = col()
@@ -115,7 +115,10 @@ fn close_button<'a>(ui: &mut Ui) -> El<'a> {
 
 // the name on the source chip, the source in use or what's happening
 pub(super) fn source_name(shell: &Shell) -> String {
-    match &shell.lyrics {
+    if let Some((language, super::LyricsState::Found(_))) = &shell.translated_lyrics {
+        return format!("YouTube · {}", language.to_uppercase());
+    }
+    match shell.shown_lyrics() {
         super::LyricsState::Found(l) if shell.lyrics_source.is_none() => format!("Auto · {}", l.provider_name),
         super::LyricsState::Found(l) => l.provider_name.clone(),
         super::LyricsState::Finding => "Looking...".into(),
@@ -158,7 +161,8 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         return list.child(text("Nothing playing yet. Pick a song from your home.", font(14.0, TEXT_SECONDARY).line_height(1.4)).margin(6.0, 2.0, 0.0, 2.0));
     };
     let anim = animations_enabled(&shell.settings);
-    let cover = cover_fade::cover(ui, id("pane-cover"), &song.thumbnail, anim, |u| shell.images.get(&shell.backend, u, 46.0, 46.0, scale));
+    let url = shell.backend.downloads.song_cover(&song);
+    let cover = cover_fade::cover(ui, id("pane-cover"), &url, anim, |u| shell.images.get(&shell.backend, u, 46.0, 46.0, scale));
     let art = cover.stack(46.0, 46.0, 10.0, div().radius(10.0).bg(SURFACE));
     let now = row()
         .gap(11.0)
@@ -182,7 +186,8 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
             super::sheet::open_queued(shell, next.clone(), i, me, ui.input.pointer);
         }
         let h = hover(ui, me);
-        let cover = shell.covers(scale).get(&next.thumbnail, 40.0, 40.0);
+        let url = shell.backend.downloads.song_cover(&next);
+        let cover = shell.covers(scale).get(&url, 40.0, 40.0);
         let art = match cover {
             Some(c) => image(c).size(40.0, 40.0).radius(8.0),
             None => div().size(40.0, 40.0).no_shrink().radius(8.0).bg(SURFACE),

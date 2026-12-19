@@ -100,7 +100,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let state = shell.link_state.clone();
     let remote_id = state.as_ref().and_then(|s| s.remote.as_ref().map(|r| r.id.clone()));
     let devices = state.as_ref().map(|s| s.devices.clone()).unwrap_or_default();
-    let computer_name = state.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| "This computer".into());
+    let computer_name = state.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| crate::i18n::tr_str("This computer").into());
 
     // handle per-device button clicks
     for (idx, dev) in devices.iter().enumerate() {
@@ -487,6 +487,9 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
             shell.backend.link_remote_start(dev.id.clone());
         }
     }
+    if dev.live && dev.remote_control && dev.kind != "tv" && ui.clicked(id("devd-take-over")) {
+        shell.backend.link_take_over(dev.id.clone());
+    }
     if ui.clicked(id("devd-sync")) {
         shell.backend.link_sync(dev.id.clone());
         shell.toast(format!("Syncing library with {}...", dev.name));
@@ -561,9 +564,11 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
         .child(
             row()
                 .w_full()
+                .wrap()
                 .gap(10.0)
                 .margin(0.0, 0.0, 14.0, 0.0)
                 .child(action_pill(ui, id("devd-ctrl"), if steering { "Stop controlling" } else { "Control playback" }, false, !steering))
+                .child_if(dev.live && dev.remote_control && dev.kind != "tv", || action_pill(ui, id("devd-take-over"), "Bring playback here", false, false))
                 .child(action_pill(ui, id("devd-sync"), "Sync library", false, false))
                 .child(action_pill(ui, id("devd-sync-profile"), "Sync profile", false, false)),
         )

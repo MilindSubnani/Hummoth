@@ -6,8 +6,10 @@ use crate::gfx::Color;
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
 use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
+use crate::i18n::tr;
 use mochy_core::local::LocalTrack;
 use mochy_core::youtube::models::{SongItem, YTItem};
+use mochy_core::youtube::search::fold_phrase;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -47,6 +49,7 @@ pub struct LocalPage {
     pub selected_artist: Option<String>,
     content_at: f32,
     content_fresh: bool,
+    search_fields: Vec<[String; 5]>,
 }
 
 impl LocalPage {
@@ -56,6 +59,9 @@ impl LocalPage {
 
     pub fn accept(&mut self, tracks: Vec<LocalTrack>, scanning: bool) {
         let changed = self.tracks.len() != tracks.len() || self.scanning != scanning;
+        self.search_fields = tracks.iter().map(|t| {
+            [&t.title, &t.artist, &t.album, &t.format, &t.path].map(|field| fold_phrase(field))
+        }).collect();
         self.tracks = tracks;
         self.scanning = scanning;
         if changed {
@@ -148,7 +154,7 @@ impl LocalPage {
             id("local-filter"),
             &mut self.search,
             TextFieldOpts {
-                placeholder: "Filter local songs, artists, albums, or format",
+                placeholder: &*tr("Filter local songs, artists, albums, or format".into()),
                 max_len: 120,
                 font_size: 13.5,
                 height: 38.0,
@@ -167,21 +173,21 @@ impl LocalPage {
             self.content_at = ui.time();
         }
 
-        let query = self.search.trim().to_ascii_lowercase();
+        let query = fold_phrase(&self.search);
         let filtered_indices: Vec<usize> = self
-            .tracks
+            .search_fields
             .iter()
             .enumerate()
-            .filter(|(_, t)| matches_query(t, &query))
+            .filter(|(_, fields)| fields.iter().any(|field| field.contains(&query)))
             .map(|(i, _)| i)
             .collect();
 
         if ui.clicked(id("local-play-all")) && !filtered_indices.is_empty() {
-            let songs: Vec<SongItem> = filtered_indices.iter().map(|&i| self.tracks[i].song()).collect();
+            let songs: Vec<SongItem> = available_songs(&self.tracks, &filtered_indices);
             action = LocalAction::Play(songs, 0);
         }
         if ui.clicked(id("local-shuffle-all")) && !filtered_indices.is_empty() {
-            let songs: Vec<SongItem> = filtered_indices.iter().map(|&i| self.tracks[i].song()).collect();
+            let songs: Vec<SongItem> = available_songs(&self.tracks, &filtered_indices);
             action = LocalAction::Shuffle(songs);
         }
 
@@ -199,21 +205,21 @@ impl LocalPage {
         // header with prominent '+' button
         let subtitle = if scanning {
             if tracks.is_empty() {
-                "Scanning for local audio…".to_string()
+                tr("Scanning for local audio…".into()).to_string()
             } else {
-                format!("Scanning… · {} found so far", song_count(tracks.len()))
+                format!("{} · {}", tr("Scanning…".into()), song_count(tracks.len()))
             }
         } else if tracks.is_empty() {
-            "Play audio straight from disk without copying files.".to_string()
+            tr("Play audio straight from disk without copying files.".into()).to_string()
         } else {
             let mut parts = vec![song_count(tracks.len())];
             if !folders.is_empty() {
-                parts.push(count_label(folders.len(), "folder", "folders"));
+                parts.push(count_label(folders.len(), &*tr("folder".into()), &*tr("folders".into())));
             }
             if !files.is_empty() {
-                parts.push(count_label(files.len(), "file", "files"));
+                parts.push(count_label(files.len(), &*tr("file".into()), &*tr("files".into())));
             }
-            parts.push("Played in place".to_string());
+            parts.push(tr("Played in place".into()).to_string());
             parts.join(" · ")
         };
 
@@ -318,7 +324,7 @@ impl LocalPage {
                     if filtered_indices.is_empty() {
                         col()
                             .margin(24.0, 0.0, 0.0, 4.0)
-                            .child(text(format!("No local songs match \"{}\".", self.search.trim()), font(14.0, TEXT_TERTIARY)))
+                            .child(text(crate::i18n::tr((format!("No local songs match \"{}\".", self.search.trim())).into()).into_owned(), font(14.0, TEXT_TERTIARY)))
                     } else {
                         track_list(ui, covers, tracks, &filtered_indices, playing_id, usable, "local-song", "local-song-more", &mut action)
                     }
@@ -528,9 +534,10 @@ fn track_list<'a>(
         let more = id_at(more_key, pos);
         let lit = hover(ui, me).max(hover(ui, more));
         let m_lit = hover(ui, more);
-        if ui.clicked(me) {
-            let queue: Vec<SongItem> = indices.iter().map(|&i| tracks[i].song()).collect();
-            *action = LocalAction::Play(queue, pos);
+        if ui.clicked(me) && !track.offline {
+            let queue = available_songs(tracks, indices);
+            let start = indices[..pos].iter().filter(|&&i| !tracks[i].offline).count();
+            *action = LocalAction::Play(queue, start);
         }
         if ui.context_clicked(me) || ui.clicked(more) {
             *action = LocalAction::Menu(YTItem::Song(track.song()));
@@ -565,7 +572,7 @@ fn track_list<'a>(
         } else {
             artist_str
         };
-        let quality = track.quality();
+        let quality = if track.offline { tr("File unavailable".into()).into_owned() } else { track.quality() };
         let dur = format_duration(track.duration);
 
         list = list.child(
@@ -616,7 +623,7 @@ fn track_list<'a>(
     if indices.len() > shown {
         list = list.child(
             text(
-                format!("Showing first {shown} of {} matching songs — use the filter bar to narrow down.", indices.len()),
+                crate::i18n::tr((format!("Showing first {shown} of {} matching songs — use the filter bar to narrow down.", indices.len())).into()).into_owned(),
                 font(12.5, TEXT_TERTIARY),
             )
             .margin(14.0, 0.0, 0.0, 8.0),
@@ -648,7 +655,7 @@ fn albums_grid<'a>(
             *open_album = Some(album.clone());
         }
         if ui.context_clicked(me) {
-            let songs: Vec<SongItem> = members.iter().map(|&idx| tracks[idx].song()).collect();
+            let songs: Vec<SongItem> = available_songs(tracks, &members);
             *action = LocalAction::Play(songs, 0);
         }
         let lit = hover(ui, me);
@@ -709,11 +716,11 @@ fn album_detail<'a>(
     members.sort_by_key(|&idx| (tracks[idx].track.unwrap_or(u32::MAX), tracks[idx].title.to_ascii_lowercase()));
 
     if ui.clicked(id("local-detail-play")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+        let songs: Vec<SongItem> = available_songs(tracks, &members);
         *action = LocalAction::Play(songs, 0);
     }
     if ui.clicked(id("local-detail-shuffle")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+        let songs: Vec<SongItem> = available_songs(tracks, &members);
         *action = LocalAction::Shuffle(songs);
     }
 
@@ -832,11 +839,11 @@ fn artist_detail<'a>(
         .collect();
 
     if ui.clicked(id("local-detail-play")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+        let songs: Vec<SongItem> = available_songs(tracks, &members);
         *action = LocalAction::Play(songs, 0);
     }
     if ui.clicked(id("local-detail-shuffle")) && !members.is_empty() {
-        let songs: Vec<SongItem> = members.iter().map(|&i| tracks[i].song()).collect();
+        let songs: Vec<SongItem> = available_songs(tracks, &members);
         *action = LocalAction::Shuffle(songs);
     }
 
@@ -1057,23 +1064,16 @@ fn detail_actions<'a>(ui: &mut Ui) -> El<'a> {
         )
 }
 
-fn matches_query(track: &LocalTrack, q: &str) -> bool {
-    if q.is_empty() {
-        return true;
-    }
-    track.title.to_ascii_lowercase().contains(q)
-        || track.artist.to_ascii_lowercase().contains(q)
-        || track.album.to_ascii_lowercase().contains(q)
-        || track.format.to_ascii_lowercase().contains(q)
-        || track.path.to_ascii_lowercase().contains(q)
+fn available_songs(tracks: &[LocalTrack], indices: &[usize]) -> Vec<SongItem> {
+    indices.iter().map(|&idx| &tracks[idx]).filter(|track| !track.offline).map(LocalTrack::song).collect()
 }
 
 fn album_label(t: &LocalTrack) -> &str {
-    if t.album.trim().is_empty() { "Singles & Unknown Album" } else { t.album.as_str() }
+    if t.album.trim().is_empty() { crate::i18n::tr_str("Singles & Unknown Album") } else { t.album.as_str() }
 }
 
 fn artist_label(t: &LocalTrack) -> &str {
-    if t.artist.trim().is_empty() { "Unknown Artist" } else { t.artist.as_str() }
+    if t.artist.trim().is_empty() { crate::i18n::tr_str("Unknown Artist") } else { t.artist.as_str() }
 }
 
 fn folder_display_name(path: &str) -> String {
@@ -1099,7 +1099,7 @@ fn song_count(n: usize) -> String {
 }
 
 fn count_label(n: usize, singular: &str, plural: &str) -> String {
-    if n == 1 { format!("1 {singular}") } else { format!("{n} {plural}") }
+    if n == 1 { format!("1 {}", crate::i18n::tr_exact(singular).unwrap_or(singular)) } else { format!("{n} {}", crate::i18n::tr_exact(plural).unwrap_or(plural)) }
 }
 
 fn format_duration(secs: i64) -> String {

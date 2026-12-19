@@ -219,11 +219,19 @@ pub struct SyncStatus {
 pub struct PlayerMirror {
     pub song: Option<SongItem>,
     pub playing: bool,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub handoff: Option<String>,
+    #[serde(default)]
+    pub handoff_error: Option<String>,
     pub position: f64,
     pub duration: f64,
     pub index: usize,
     #[serde(default)]
     pub up_next: Vec<SongItem>,
+    #[serde(default)]
+    pub queue: Vec<SongItem>,
     #[serde(default)]
     pub liked: bool,
     #[serde(default)]
@@ -339,6 +347,7 @@ pub struct LinkHub {
     mirror: RwLock<(PlayerMirror, i64)>,
     window_open: AtomicBool,
     remote: RwLock<Option<RemoteView>>,
+    handover: Mutex<()>,
     watchers: AtomicI32,
     sync_status: RwLock<HashMap<String, SyncStatus>>,
     syncing: Mutex<HashSet<String>>,
@@ -456,8 +465,36 @@ pub fn gateway_address() -> Option<String> {
         if let Ok(table) = std::fs::read_to_string("/proc/net/route") {
             return parse_proc_net_route_gateway(&table).map(|ip| ip.to_string());
         }
+        None
     }
-    None
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows, cache the gateway to avoid spawning cmd.exe repeatedly
+        static GATEWAY_CACHE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        return GATEWAY_CACHE.get_or_init(|| {
+            use std::process::Command;
+            if let Ok(output) = Command::new("route").args(["print", "-4"]).output() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                for line in stdout.lines() {
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    // Looking for: 0.0.0.0 0.0.0.0 <gateway> <interface> <metric>
+                    if parts.len() >= 5 && parts[0] == "0.0.0.0" && parts[1] == "0.0.0.0" {
+                        if let Ok(gw) = parts[2].parse::<std::net::Ipv4Addr>() {
+                            // Skip loopback and invalid gateways
+                            if !gw.is_loopback() && !gw.is_unspecified() {
+                                return Some(gw.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        }).clone();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 // this computer's address on the wi-fi, for a network that hides devices from each other
@@ -665,6 +702,7 @@ impl LinkHub {
             mirror: RwLock::new((PlayerMirror::default(), 0)),
             window_open: AtomicBool::new(false),
             remote: RwLock::new(None),
+            handover: Mutex::new(()),
             watchers: AtomicI32::new(0),
             sync_status: RwLock::new(HashMap::new()),
             syncing: Mutex::new(HashSet::new()),
@@ -915,8 +953,13 @@ impl LinkHub {
     }
 
     async fn now_json(&self, art: Option<&ArtLinks>) -> Value {
-        let (mirror, read_at) = self.mirror.read().await.clone();
-        let moved = if mirror.playing { (now_ms() - read_at) as f64 / 1000.0 } else { 0.0 };
+        self.playback_json(art, false).await
+    }
+
+    async fn playback_json(&self, art: Option<&ArtLinks>, full_queue: bool) -> Value {
+        let snapshot = self.mirror.read().await;
+        let (mirror, read_at) = &*snapshot;
+        let moved = if mirror.playing && mirror.ready { (now_ms() - read_at) as f64 / 1000.0 } else { 0.0 };
         let position = if mirror.duration > 0.0 { (mirror.position + moved).min(mirror.duration) } else { mirror.position + moved };
         let up_next: Vec<Value> = mirror
             .up_next
@@ -927,6 +970,9 @@ impl LinkHub {
             .collect();
         let mut out = json!({
             "playing": mirror.playing,
+            "ready": mirror.ready,
+            "handoff": mirror.handoff,
+            "handoffVersion": 1,
             "position": (position.max(0.0) * 1000.0) as i64,
             "duration": (mirror.duration.max(0.0) * 1000.0) as i64,
             "index": mirror.index,
@@ -940,6 +986,10 @@ impl LinkHub {
         });
         if let Some(song) = &mirror.song {
             out["song"] = song_to_wire(song, art);
+        }
+        if full_queue {
+            out["songs"] = Value::Array(mirror.queue.iter().map(|song| song_to_wire(song, art)).collect());
+            out["queueIndex"] = json!(mirror.index);
         }
         if let Some(stream) = &mirror.stream {
             out["stream"] = stream.clone();
@@ -1001,7 +1051,7 @@ impl LinkHub {
                 if !device.stream_local || !self.library.get_settings().await.share_local_files {
                     return Response::json(&json!([]));
                 }
-                let list: Vec<Value> = self.local.all().await.iter().map(|t| t.wire()).collect();
+                let list: Vec<Value> = self.local.all().await.iter().filter(|t| !t.offline).map(|t| t.wire()).collect();
                 Response::json(&Value::Array(list))
             }
             p if p.starts_with("/file/") => {
@@ -1024,7 +1074,9 @@ impl LinkHub {
             },
             "/changes" if req.method == "POST" => {
                 if device.mirror_library {
-                    self.apply_incoming(&req.json(), device.kind != KIND).await;
+                    if let Err(error) = self.apply_incoming(&req.json(), device.kind != KIND).await {
+                        return Response::status(500, &error);
+                    }
                 }
                 Response::ok()
             }
@@ -1088,25 +1140,8 @@ impl LinkHub {
         let art = self.art_links(device).await;
         match req.path.as_str() {
             "/now" => Response::json(&self.now_json(art.as_ref()).await),
-            "/play" => {
-                let songs = self.songs_for(device, body.get("songs")).await;
-                if songs.is_empty() {
-                    return Response::status(400, "no songs");
-                }
-                let index = body.get("index").and_then(|v| v.as_u64()).unwrap_or(0).min(songs.len() as u64 - 1);
-                self.emit(
-                    "link://command",
-                    json!({
-                        "type": "play",
-                        "songs": songs,
-                        "index": index,
-                        "position": body.get("position").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0,
-                        "title": body.get("title"),
-                        "from": device.name,
-                    }),
-                );
-                Response::ok()
-            }
+            "/playback" if req.method == "GET" => Response::json(&self.playback_json(art.as_ref(), true).await),
+            "/play" if req.method == "POST" => self.receive_play(device, &req.remote_host(), &body).await,
             "/next" | "/queue" => {
                 let songs = self.songs_for(device, body.get("songs")).await;
                 self.emit("link://command", json!({ "type": &req.path[1..], "songs": songs, "from": device.name }));
@@ -1126,7 +1161,8 @@ impl LinkHub {
                     });
                 } else {
                     let position = body.get("position").and_then(|v| v.as_f64()).map(|ms| ms / 1000.0);
-                    self.emit("link://command", json!({ "type": "control", "action": action, "position": position, "value": body.get("value") }));
+                    self.emit("link://command", json!({ "type": "control", "action": action, "position": position,
+                        "value": body.get("value"), "expectedSong": body.get("expectedSong"), "expectedIndex": body.get("expectedIndex") }));
                 }
                 Response::ok()
             }
@@ -1135,7 +1171,11 @@ impl LinkHub {
                 // a controller's settings land here as a whole set, one key at a time from an older phone
                 if req.method == "POST" {
                     match body.get("values").and_then(|v| v.as_object()) {
-                        Some(values) => self.follow_controller(values).await,
+                        Some(values) => {
+                            if let Err(error) = self.follow_controller(values).await {
+                                return Response::status(500, &error);
+                            }
+                        }
                         None => {
                             let key = body.get("key").and_then(|v| v.as_str()).unwrap_or_default();
                             if !self.write_setting(key, body.get("value").cloned().unwrap_or(Value::Null)).await {
@@ -1150,6 +1190,84 @@ impl LinkHub {
         }
     }
 
+    async fn receive_play(&self, device: &PairedDevice, host: &str, body: &Value) -> Response {
+        let Ok(_transfer) = self.handover.try_lock() else {
+            return Response::status(409, "A playback transfer is already in progress.");
+        };
+        let previous = self.remote.read().await.clone();
+        if previous.as_ref().is_some_and(|view| view.id != device.id) {
+            return Response::status(409, "This computer is controlling another player.");
+        }
+        // Use the address of this authenticated sender if its next hello hasn't arrived yet.
+        if self.live_device(&device.id).await.is_none_or(|live| live.host != host) {
+            let port = if device.port > 0 { device.port } else { LINK_PORT };
+            self.mark_live(&device.id, host, port, None).await;
+        }
+        let songs = self.songs_for(device, body.get("songs")).await;
+        if songs.is_empty() {
+            return Response::status(400, "no songs");
+        }
+        let index = body.get("index").and_then(Value::as_u64).unwrap_or(0).min(songs.len() as u64 - 1) as usize;
+        let position = body.get("position").and_then(Value::as_i64).unwrap_or(0).max(0);
+        let token = body.get("handoff").and_then(Value::as_str).filter(|id| !id.is_empty())
+            .map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let paused = body.get("paused").and_then(Value::as_bool).unwrap_or(false);
+        let source_index = body.get("sourceIndex").and_then(Value::as_i64);
+        if previous.is_some() {
+            self.remote_stop().await;
+        }
+        self.emit("link://command", json!({ "type": "play", "songs": songs, "index": index,
+            "position": position as f64 / 1000.0, "handoff": token, "staged": paused || source_index.is_some() }));
+        let ready: Result<(f64, bool), String> = async {
+            let song = &songs[index].id;
+            let mirror = self.wait_local_play(&token, song, position).await?;
+            if let Some(source_index) = source_index {
+                let stopped = self.pause_peer(&device.id, &device.name, song, Some(source_index)).await?;
+                Ok((stopped["position"].as_i64().unwrap_or(position).max(0) as f64 / 1000.0, !paused))
+            } else {
+                Ok((mirror.position, !paused))
+            }
+        }.await;
+        self.finish_local_play(&token, ready.as_ref().ok().copied());
+        match ready {
+            Ok(_) => Response::ok(),
+            Err(message) => {
+                self.restore_remote(previous).await;
+                Response::status(409, &message)
+            }
+        }
+    }
+
+    async fn wait_local_play(&self, token: &str, song: &str, position: i64) -> Result<PlayerMirror, String> {
+        tokio::time::timeout(Duration::from_secs(18), async {
+            loop {
+                let mirror = self.mirror.read().await.0.clone();
+                if mirror.handoff.as_deref() == Some(token) {
+                    if let Some(error) = mirror.handoff_error {
+                        return Err(error);
+                    }
+                }
+                if mirror.handoff.as_deref() == Some(token) && mirror.ready
+                    && mirror.song.as_ref().is_some_and(|s| s.id == song)
+                    && handover_position_matches((mirror.position * 1000.0) as i64, (mirror.duration * 1000.0) as i64, position, 5_000) {
+                    return Ok(mirror);
+                }
+                tokio::time::sleep(Duration::from_millis(75)).await;
+            }
+        }).await.map_err(|_| "This computer didn't confirm playback. Try again.".to_string())?
+    }
+
+    fn finish_local_play(&self, token: &str, activate: Option<(f64, bool)>) {
+        self.emit("link://command", json!({ "type": "finishHandoff", "handoff": token, "activate": activate }));
+    }
+
+    async fn restore_remote(&self, previous: Option<RemoteView>) {
+        if let Some(previous) = previous {
+            *self.remote.write().await = Some(previous);
+            self.changed();
+        }
+    }
+
     async fn art_links(&self, device: &PairedDevice) -> Option<ArtLinks> {
         let address = local_address()?;
         let port = self.port().await;
@@ -1159,20 +1277,22 @@ impl LinkHub {
     // songs sent over the wire, with the ones that only live on that device marked as streaming from it
     async fn songs_for(&self, device: &PairedDevice, list: Option<&Value>) -> Vec<SongItem> {
         let files: HashSet<String> = self.files(&device.id).await.into_iter().map(|f| f.song.id).collect();
-        list.and_then(|l| l.as_array())
+        let mut songs = list.and_then(|l| l.as_array())
             .map(|a| a.iter().filter_map(song_from_wire).collect::<Vec<_>>())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|mut s| {
-                if s.id.starts_with("LOCAL_") || (files.contains(&s.id) && s.id.len() != 11) {
-                    s.source = Some(format!("link:{}", device.id));
-                } else if s.id.starts_with("pc") && s.id.len() == 18 {
+            .unwrap_or_default();
+        for s in &mut songs {
+            if s.id.starts_with("LOCAL_") || (files.contains(&s.id) && s.id.len() != 11) {
+                s.source = Some(format!("link:{}", device.id));
+            } else if s.id.starts_with("pc") && s.id.len() == 18 {
+                if self.local.get(&s.id).await.is_some_and(|t| !t.offline) {
                     s.source = Some("local".into());
                     s.thumbnail = format!("local-art:{}", s.id);
+                } else {
+                    s.source = Some(format!("link:{}", device.id));
                 }
-                s
-            })
-            .collect()
+            }
+        }
+        songs
     }
 
     async fn note_controller(&self, name: &str) {
@@ -1228,19 +1348,20 @@ impl LinkHub {
     }
 
     // the controlling device's settings win here, and the window hears about it
-    async fn follow_controller(&self, values: &serde_json::Map<String, Value>) {
+    async fn follow_controller(&self, values: &serde_json::Map<String, Value>) -> Result<(), String> {
         let mut s = self.library.get_settings().await;
         if !follow::apply(&mut s, values) {
-            return;
+            return Ok(());
         }
-        let saved = self.library.update_settings(s).await;
+        let saved = self.library.update_settings(s).await?;
         self.emit("settings://changed", serde_json::to_value(saved).unwrap_or(Value::Null));
+        Ok(())
     }
 
     async fn write_setting(&self, key: &str, value: Value) -> bool {
         let mut s: AppSettings = self.library.get_settings().await;
         if follow::apply_one(&mut s, key, &value) {
-            let saved = self.library.update_settings(s).await;
+            let Ok(saved) = self.library.update_settings(s).await else { return false };
             self.emit("settings://changed", serde_json::to_value(saved).unwrap_or(Value::Null));
             return true;
         }
@@ -1292,13 +1413,13 @@ impl LinkHub {
             }
             _ => return false,
         }
-        let saved = self.library.update_settings(s).await;
+        let Ok(saved) = self.library.update_settings(s).await else { return false };
         self.emit("settings://changed", serde_json::to_value(saved).unwrap_or(Value::Null));
         true
     }
 
     // phone_clock for an android device, whose play times are its wall clock
-    async fn apply_incoming(&self, body: &Value, phone_clock: bool) {
+    async fn apply_incoming(&self, body: &Value, phone_clock: bool) -> Result<(), String> {
         let rows = body.get("rows").and_then(|r| r.get("song")).and_then(|s| s.as_array()).cloned().unwrap_or_default();
         let mut artists: HashMap<String, String> = HashMap::new();
         for a in body.get("rows").and_then(|r| r.get("artist")).and_then(|s| s.as_array()).into_iter().flatten() {
@@ -1348,9 +1469,10 @@ impl LinkHub {
                     .collect()
             })
             .unwrap_or_default();
-        self.library.apply_changes(IncomingChanges { songs, plays, liked: ids("liked"), unliked: ids("unliked") }).await;
+        self.library.apply_changes(IncomingChanges { songs, plays, liked: ids("liked"), unliked: ids("unliked") }).await?;
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.emit("library://changed", Value::Null);
+        Ok(())
     }
 
     // devices
@@ -1494,7 +1616,9 @@ impl LinkHub {
             store.files.remove(id);
         }
         self.save().await;
-        self.library.forget_device(id).await;
+        if let Err(error) = self.library.forget_device(id).await {
+            self.emit("link://toast", json!({ "message": error }));
+        }
         self.drop_cloud_from(id).await;
         if self.remote.read().await.as_ref().map(|r| r.id == id).unwrap_or(false) {
             self.remote_stop().await;
@@ -2127,7 +2251,7 @@ impl LinkHub {
                         }
                     }
                 }
-                let (songs, liked, lists) = self.take_library(&device, remote).await;
+                let (songs, liked, lists) = self.take_library(&device, remote).await?;
                 summary.push(format!("{} likes, {} playlists", liked, lists));
                 self.pull_files(id, &base, &live.key, Some(&songs)).await;
             } else {
@@ -2143,7 +2267,7 @@ impl LinkHub {
     }
 
     // a phone's library folded into this one, over the wi-fi or out of its cloud backup, its plays counted only once
-    async fn take_library(&self, device: &PairedDevice, mut remote: RemoteLibrary) -> (HashMap<String, SongItem>, usize, usize) {
+    async fn take_library(&self, device: &PairedDevice, mut remote: RemoteLibrary) -> Result<(HashMap<String, SongItem>, usize, usize), String> {
         // the phone's copies of this computer's own playlists aren't brought back as if they were the phone's
         let echo = format!("pc:{}:", self.id());
         remote.playlists.retain(|p| !p.id.starts_with(&echo));
@@ -2152,9 +2276,9 @@ impl LinkHub {
         let songs = remote.songs.clone();
         let liked = remote.liked.len();
         let lists = remote.playlists.len();
-        self.library.apply_remote(&device.id, &device.name, remote, device.last_sync_at).await;
+        self.library.apply_remote(&device.id, &device.name, remote, device.last_sync_at).await?;
         self.with_device(&device.id, |d| d.events_mark = d.events_mark.max(newest)).await;
-        (songs, liked, lists)
+        Ok((songs, liked, lists))
     }
 
     async fn with_device(&self, id: &str, change: impl FnOnce(&mut PairedDevice)) {
@@ -2181,7 +2305,7 @@ impl LinkHub {
             (a, b) => a.or(b),
         };
         if let Some(lowest) = lowest {
-            self.library.prune_journal(lowest).await;
+            let _ = self.library.prune_journal(lowest).await;
         }
     }
 
@@ -2258,7 +2382,7 @@ impl LinkHub {
         }
 
         if changed {
-            let saved = self.library.update_settings(settings).await;
+            let Ok(saved) = self.library.update_settings(settings).await else { return };
             self.emit("settings://changed", serde_json::to_value(saved).unwrap_or(Value::Null));
         }
     }
@@ -2396,7 +2520,7 @@ impl LinkHub {
             None => {
                 let made = dirs::audio_dir().or_else(|| dirs::home_dir().map(|h| h.join("Music"))).ok_or("Couldn't find a music folder on this computer.")?.join("Mochy");
                 settings.shared_folders.push(made.to_string_lossy().into_owned());
-                self.library.update_settings(settings.clone()).await;
+                self.library.update_settings(settings).await?;
                 made
             }
         };
@@ -2448,13 +2572,157 @@ impl LinkHub {
         self.remote.read().await.clone().ok_or_else(|| "stopped".into())
     }
 
-    // moves what plays here onto a device from the same spot in the same song, and steers it from then on, one after the other so the queue never lands before the steering
-    pub async fn hand_over(&self, id: &str, songs: Vec<SongItem>, index: usize, position: f64) -> Result<(), String> {
-        self.remote_start(id).await?;
-        if songs.is_empty() {
-            return Ok(());
+    // Keep local playback and the current controller active until the destination is ready.
+    pub async fn hand_over(&self, id: &str, songs: Vec<SongItem>, index: usize, position: f64, paused: bool) -> Result<String, String> {
+        let _guard = self.handover.try_lock().map_err(|_| "A playback transfer is already in progress.")?;
+        let device = self.store.read().await.devices.iter().find(|d| d.id == id).cloned().ok_or("Not paired")?;
+        if device.kind == "tv" {
+            return Err("A TV is steered from its phone".into());
         }
-        self.remote_play(songs, index, position, "play", None).await
+        if songs.is_empty() {
+            self.call_device(id, &device.name, "/now", None).await?;
+            return self.remote_start(id).await.map(|view| view.name);
+        }
+        let start = index.min(songs.len() - 1);
+        let phone = self.call_device(id, &device.name, "/now", None).await?;
+        let staged = device.kind != KIND && phone["handoffVersion"].as_u64() == Some(1);
+        let window = songs.as_slice();
+        let expected = &window[start].id;
+        let next = window.get(start + 1).map(|song| song.id.as_str());
+        if window[start].source.as_deref() == Some("local") {
+            if !device.stream_local || !self.library.get_settings().await.share_local_files {
+                return Err("Enable local file sharing to play this song on the other device.".into());
+            }
+            self.hello(id).await;
+        }
+        let token = uuid::Uuid::new_v4().to_string();
+        let wire: Vec<_> = window.iter().map(|song| song_to_wire(song, None)).collect();
+        let requested_ms = (position.max(0.0) * 1_000.0) as i64;
+        let body = json!({ "songs": wire, "index": start, "position": requested_ms, "handoff": token, "stage": staged });
+        self.call_device(id, &device.name, "/play", Some(body)).await?;
+        if staged {
+            tokio::time::timeout(Duration::from_secs(18), async {
+                loop {
+                    let state = self.call_device(id, &device.name, "/now", None).await?;
+                    if state["ready"] == true && state["playing"] == false && state["handoff"] == token
+                        && state.pointer("/song/id").and_then(Value::as_str) == Some(expected) {
+                        return Ok::<(), String>(());
+                    }
+                    if let Some(error) = state["handoffError"].as_str() {
+                        return Err(error.to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(125)).await;
+                }
+            }).await.map_err(|_| format!("{} didn't prepare playback. Try again.", device.name))??;
+
+            let matches = |mirror: &PlayerMirror| {
+                mirror.index == index && mirror.song.as_ref().is_some_and(|song| song.id == *expected)
+            };
+            if !matches(&self.mirror.read().await.0) {
+                return Err("This computer changed tracks during the transfer. Try again.".into());
+            }
+            self.emit("link://command", json!({ "type": "control", "action": "pause",
+                "expectedSong": expected, "expectedIndex": index }));
+            let position = tokio::time::timeout(Duration::from_secs(4), async {
+                loop {
+                    let mirror = self.mirror.read().await.0.clone();
+                    if !matches(&mirror) {
+                        return Err("This computer changed tracks during the transfer. Try again.".to_string());
+                    }
+                    if !mirror.playing {
+                        return Ok((mirror.position * 1000.0) as i64);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }).await.map_err(|_| "This computer didn't confirm the pause.".to_string())??;
+            self.call_device(id, &device.name, "/handoff", Some(json!({
+                "handoff": token, "position": position, "playing": !paused
+            }))).await?;
+            return self.remote_start(id).await.map(|view| view.name);
+        }
+        let started = std::time::Instant::now();
+        let confirmed = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let now = self.call_device(id, &device.name, "/now", None).await?;
+                if handover_ready(&now, expected, next, requested_ms, (device.kind == KIND).then_some(token.as_str()), started.elapsed()) {
+                    return Ok::<_, String>(());
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }).await;
+        confirmed.map_err(|_| format!("{} didn't confirm playback. Try again.", device.name))??;
+        if paused {
+            self.pause_peer(id, &device.name, expected, None).await?;
+        }
+        self.remote_start(id).await.map(|view| view.name)
+    }
+
+    // Bring the peer's current queue here, including when the PC was not already steering it.
+    pub async fn take_over(&self, id: &str) -> Result<String, String> {
+        let _transfer = self.handover.try_lock().map_err(|_| "A playback transfer is already in progress.")?;
+        let device = self.store.read().await.devices.iter().find(|d| d.id == id).cloned().ok_or("Not paired")?;
+        if !device.remote_control || device.kind == "tv" {
+            return Err("This device can't be controlled from here.".into());
+        }
+        let previous = self.remote.read().await.clone();
+        if previous.as_ref().is_some_and(|view| view.id != id) {
+            return Err("This computer is controlling another player.".into());
+        }
+        let now = match self.call_device(id, &device.name, "/playback", None).await {
+            Ok(snapshot) => snapshot,
+            Err(_) => self.call_device(id, &device.name, "/now", None).await?,
+        };
+        let Some(wire) = queue_from_now(&now) else {
+            if previous.is_some() {
+                self.remote_stop().await;
+                return Ok(device.name);
+            }
+            return Err("The other device has no song to bring here.".into());
+        };
+        let index = now["queueIndex"].as_u64().unwrap_or(0) as usize;
+        let songs = self.songs_for(&device, Some(&wire)).await;
+        let first = songs.get(index).filter(|song| now.pointer("/song/id").and_then(Value::as_str) == Some(song.id.as_str()))
+            .ok_or("The other device has no song to bring here.")?;
+        let position = now["position"].as_i64().unwrap_or(0).max(0);
+        let token = uuid::Uuid::new_v4().to_string();
+        if previous.is_some() {
+            self.remote_stop().await;
+        }
+        self.emit("link://command", json!({ "type": "play", "songs": songs, "index": index,
+            "position": position as f64 / 1000.0, "handoff": token, "staged": true }));
+        let result = async {
+            self.wait_local_play(&token, &first.id, position).await?;
+            let latest = self.call_device(id, &device.name, "/now", None).await?;
+            if latest.pointer("/song/id").and_then(Value::as_str) != Some(first.id.as_str()) || latest["index"] != now["index"] {
+                return Err("The other device changed tracks during the transfer. Try again.".into());
+            }
+            let playing = latest["playWhenReady"].as_bool().or_else(|| latest["playing"].as_bool()).unwrap_or(false);
+            let stopped = if playing { self.pause_peer(id, &device.name, &first.id, now["index"].as_i64()).await? } else { latest };
+            let final_position = stopped["position"].as_i64().unwrap_or(position).max(0) as f64 / 1000.0;
+            Ok((final_position, playing))
+        }.await;
+        self.finish_local_play(&token, result.as_ref().ok().copied());
+        if result.is_err() {
+            self.restore_remote(previous).await;
+        }
+        result.map(|_| device.name)
+    }
+
+    async fn pause_peer(&self, id: &str, name: &str, song: &str, index: Option<i64>) -> Result<Value, String> {
+        self.call_device(id, name, "/control", Some(json!({ "action": "pause", "expectedSong": song, "expectedIndex": index }))).await?;
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let state = self.call_device(id, name, "/now", None).await?;
+                if state.pointer("/song/id").and_then(Value::as_str) != Some(song)
+                    || index.is_some_and(|index| state["index"].as_i64() != Some(index)) {
+                    return Err("The other device changed tracks during the transfer. Try again.".into());
+                }
+                if state["playing"].as_bool() == Some(false) && state["playWhenReady"].as_bool() != Some(true) {
+                    return Ok(state);
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }).await.map_err(|_| format!("{name} didn't confirm that playback paused."))?
     }
 
     // this computer's settings win on the device it steers, all of them the first time and then only what changed since it last took them
@@ -2491,27 +2759,32 @@ impl LinkHub {
     // one call to the steered device, a get without a body or a post with one, and the error says why it didn't go
     pub async fn remote_call(&self, path: &str, body: Option<Value>) -> Result<Value, String> {
         let target = self.remote.read().await.as_ref().map(|r| (r.id.clone(), r.name.clone())).ok_or("Not steering anything")?;
-        let live = self.live_device(&target.0).await.ok_or_else(|| format!("{} isn't around", target.1))?;
+        self.call_device(&target.0, &target.1, path, body).await
+    }
+
+    async fn call_device(&self, id: &str, name: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        let live = self.live_device(id).await.ok_or_else(|| format!("{name} isn't around"))?;
         let url = format!("{}{}", live.base(), path);
         let r = self
             .signed(&self.client, url, (&live.id, &live.key), body.as_ref())
-            .timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(if path == "/play" { 23 } else { 8 }))
             .send()
             .await
-            .map_err(|_| format!("Couldn't reach {}", target.1))?;
+            .map_err(|_| format!("Couldn't reach {name}"))?;
         let status = r.status().as_u16();
         let text = r.text().await.unwrap_or_default();
         match status {
             200 => Ok(serde_json::from_str(&text).unwrap_or(json!({}))),
-            403 => Err(if text.is_empty() { format!("{} doesn't let this computer steer it", target.1) } else { text }),
-            409 => Err(format!("Open Mochy on {} first", target.1)),
-            _ => Err(format!("{} said no ({})", target.1, status)),
+            403 => Err(if text.is_empty() { format!("{name} doesn't let this computer steer it") } else { text }),
+            409 if !text.is_empty() => Err(text),
+            409 => Err(format!("Open Mochy on {name} first")),
+            _ => Err(format!("{name} said no ({status})")),
         }
     }
 
     pub async fn poll_remote(&self) {
         let Some(target) = self.remote.read().await.clone() else { return };
-        let answer = self.remote_call("/now", None).await;
+        let answer = self.call_device(&target.id, &target.name, "/now", None).await;
         let mut slot = self.remote.write().await;
         let Some(view) = slot.as_mut().filter(|v| v.id == target.id) else { return };
         let was_reachable = view.reachable;
@@ -2555,13 +2828,10 @@ impl LinkHub {
 
     // a queue picked here plays on the steered device instead, and a long one goes over as a window around the picked song
     pub async fn remote_play(&self, songs: Vec<SongItem>, index: usize, position: f64, mode: &str, title: Option<String>) -> Result<(), String> {
-        let playable: Vec<&SongItem> = songs.iter().collect();
         let (window, start) = if mode == "play" {
-            let from = index.saturating_sub(50);
-            let to = (from + 300).min(playable.len());
-            (&playable[from..to], index.min(to.saturating_sub(1)).saturating_sub(from))
+            queue_window(&songs, index)
         } else {
-            (&playable[..], 0)
+            (songs.as_slice(), 0)
         };
         let wire: Vec<Value> = window.iter().map(|s| song_to_wire(s, None)).collect();
         let path = match mode {
@@ -2577,6 +2847,43 @@ impl LinkHub {
         self.poll_remote().await;
         Ok(())
     }
+}
+
+fn queue_window(songs: &[SongItem], index: usize) -> (&[SongItem], usize) {
+    let index = index.min(songs.len().saturating_sub(1));
+    let from = index.saturating_sub(50);
+    (&songs[from..(from + 300).min(songs.len())], index - from)
+}
+
+fn queue_from_now(now: &Value) -> Option<Value> {
+    if now["songs"].is_array() {
+        return Some(now["songs"].clone());
+    }
+    let song = now.get("song").filter(|s| song_from_wire(s).is_some())?.clone();
+    let mut queue = vec![song];
+    queue.extend(now["upNext"].as_array().into_iter().flatten().filter_map(|item| item.get("song").cloned()));
+    Some(Value::Array(queue))
+}
+
+fn handover_position_matches(position: i64, duration: i64, requested: i64, max_advance: i64) -> bool {
+    let target = if duration > 0 { requested.min(duration) } else { requested };
+    position >= target.saturating_sub(500) && position <= target.saturating_add(max_advance)
+}
+
+fn handover_ready(now: &Value, expected: &str, next: Option<&str>, requested: i64, token: Option<&str>, elapsed: Duration) -> bool {
+    let token = token.filter(|_| now.get("ready").is_some());
+    let position = now.get("position").and_then(Value::as_i64).unwrap_or(0);
+    let duration = now.get("duration").and_then(Value::as_i64).unwrap_or(0);
+    let ready = match token {
+        Some(token) => now.get("ready").and_then(Value::as_bool) == Some(true)
+            && now.get("handoff").and_then(Value::as_str) == Some(token),
+        None => position > 0 && duration > 0,
+    };
+    let queued = now.pointer("/upNext/0/song/id").and_then(Value::as_str);
+    ready && now.get("playing").and_then(Value::as_bool) == Some(true)
+        && now.pointer("/song/id").and_then(Value::as_str) == Some(expected)
+        && handover_position_matches(position, duration, requested, 2_000 + elapsed.as_millis() as i64)
+        && (token.is_none() || next.is_none_or(|id| queued == Some(id)))
 }
 
 // keeping in step through the backup cloud while a phone is away
@@ -2741,7 +3048,7 @@ impl LinkHub {
         })
         .await
         .map_err(|e| e.to_string())??;
-        self.take_library(device, read).await;
+        self.take_library(device, read).await?;
         Ok(Some(newest.name))
     }
 
@@ -2816,6 +3123,178 @@ mod tests {
         assert_eq!(avatar_mime_from_bytes(&[0x89, b'P', b'N', b'G', 0, 0]), ("image/png", "png"));
         assert_eq!(avatar_mime_from_bytes(b"RIFF1234WEBP...."), ("image/webp", "webp"));
         assert_eq!(avatar_mime_from_bytes(&[0xFF, 0xD8, 0xFF]), ("image/jpeg", "jpg"));
+    }
+
+    #[test]
+    fn handover_requires_the_selected_queue_position_and_matching_desktop_acknowledgement() {
+        let mut now = json!({ "song": { "id": "one" }, "playing": true, "duration": 90000,
+            "position": 0, "ready": false, "handoff": "old", "upNext": [{ "song": { "id": "two" } }] });
+        let confirmed = |now: &Value| handover_ready(now, "one", Some("two"), 24000, Some("new"), Duration::ZERO);
+        assert!(!confirmed(&now));
+        now["ready"] = json!(true);
+        now["position"] = json!(24150);
+        assert!(!confirmed(&now));
+        now["handoff"] = json!("new");
+        assert!(confirmed(&now));
+        now["upNext"][0]["song"]["id"] = json!("wrong");
+        assert!(!confirmed(&now));
+
+        let phone = json!({ "song": { "id": "one" }, "playing": true, "duration": 90000, "position": 24150 });
+        assert!(handover_ready(&phone, "one", Some("two"), 24000, None, Duration::ZERO));
+        assert!(!handover_ready(&phone, "one", Some("two"), 35000, None, Duration::ZERO));
+        assert!(!handover_ready(&phone, "one", Some("two"), 10000, None, Duration::ZERO));
+    }
+
+    async fn test_phone() -> (Arc<LinkHub>, PairedDevice, http::Server, Arc<Mutex<Value>>) {
+        let dir = std::env::temp_dir().join(format!("mochy-link-transfer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = LinkHub::new(Library::open(dir.join("Library.json")), LocalMusic::new(&dir));
+        let state = Arc::new(Mutex::new(json!({ "song": { "id": "phone-track" }, "playing": true,
+            "position": 35000, "duration": 90000, "index": 4,
+            "upNext": [{"index": 5, "song": {"id": "phone-next"}}] })));
+        let server_state = state.clone();
+        let server = http::Server::start(0, Arc::new(move |req| {
+            let server_state = server_state.clone();
+            Box::pin(async move {
+                let mut now = server_state.lock().await;
+                match req.path.as_str() {
+                    "/now" => Response::json(&now),
+                    "/playback" if now["songs"].is_array() => Response::json(&now),
+                    "/play" => {
+                        let body = req.json();
+                        let at = body["index"].as_u64().unwrap() as usize;
+                        // Android can pick a different next item while shuffle is active.
+                        *now = json!({ "song": body["songs"][at], "playing": true, "position": body["position"],
+                            "duration": 90000, "index": at, "upNext": [{"index": at + 1, "song": {"id": "shuffled"}}] });
+                        Response::ok()
+                    }
+                    "/control" if req.json()["action"] == "pause" => {
+                        now["playing"] = json!(false);
+                        now["position"] = json!(35420);
+                        Response::ok()
+                    }
+                    "/settings" => Response::ok(),
+                    _ => Response::status(404, "unknown test route"),
+                }
+            })
+        })).await.unwrap();
+        let device = serde_json::from_value::<PairedDevice>(json!({"id":"android", "name":"Android 10.1.0",
+            "key":"secret", "kind":"phone", "pairedAt":0, "lastSeenAt":0, "port":server.port})).unwrap();
+        hub.store.write().await.devices.push(device.clone());
+        hub.mark_live(&device.id, "127.0.0.1", server.port, None).await;
+        (hub, device, server, state)
+    }
+
+    #[tokio::test]
+    async fn pc_to_android_preserves_selected_track_and_position_with_shuffle() {
+        let (hub, device, _server, state) = test_phone().await;
+        let songs = ["pc-previous", "pc-track", "pc-next"].map(|id| song_from_wire(&json!({"id": id})).unwrap());
+        hub.hand_over(&device.id, songs.to_vec(), 1, 28.5, false).await.unwrap();
+        let now = state.lock().await;
+        assert_eq!(now["song"]["id"], "pc-track");
+        assert_eq!(now["position"], 28500);
+        assert_eq!(now["index"], 1);
+        assert_eq!(hub.remote.read().await.as_ref().unwrap().song.as_ref().unwrap().id, "pc-track");
+    }
+
+    #[tokio::test]
+    async fn pc_takes_the_phone_queue_and_only_pauses_it_after_local_readiness() {
+        let (hub, device, _server, source) = test_phone().await;
+        let mut songs = (0..60).map(|i| json!({ "id": format!("track-{i}") })).collect::<Vec<_>>();
+        songs[4] = json!({ "id": "phone-track" });
+        songs[5] = json!({ "id": "phone-next" });
+        {
+            let mut snapshot = source.lock().await;
+            snapshot["songs"] = json!(songs);
+            snapshot["queueIndex"] = json!(4);
+        }
+        hub.remote_start(&device.id).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(hub.events.set(Box::new(move |event, value| {
+            if event == "link://command" { let _ = tx.send(value); }
+        })).is_ok());
+        let incoming = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.take_over(&device.id).await })
+        };
+        let play = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(play["index"], 4);
+        assert_eq!(play["songs"][4]["id"], "phone-track");
+        assert_eq!(play["songs"][5]["id"], "phone-next");
+        assert_eq!(play["songs"].as_array().unwrap().len(), 60);
+        assert_eq!(play["songs"][59]["id"], "track-59");
+        assert_eq!(play["position"], 35.0);
+        assert_eq!(play["staged"], true);
+        assert_eq!(source.lock().await["playing"], true);
+        hub.update_player(PlayerMirror { song: song_from_wire(&play["songs"][4]), handoff: play["handoff"].as_str().map(str::to_owned),
+            ready: true, playing: false, position: 35.05, duration: 90.0, ..PlayerMirror::default() }).await;
+        incoming.await.unwrap().unwrap();
+        assert_eq!(source.lock().await["playing"], false);
+        let completed = rx.recv().await.unwrap();
+        assert_eq!(completed["activate"], json!([35.42, true]));
+        assert!(hub.remote.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn android_play_on_pc_is_acknowledged_only_after_the_pc_can_play() {
+        let (hub, device, _server, source) = test_phone().await;
+        // The desktop had previously been steering the phone.
+        hub.remote_start(&device.id).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(hub.events.set(Box::new(move |event, value| {
+            if event == "link://command" { let _ = tx.send(value); }
+        })).is_ok());
+        let response = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.receive_play(&device, "127.0.0.1", &json!({
+                "songs": [{"id": "phone-track"}, {"id": "phone-next"}], "index": 0, "position": 35000, "sourceIndex": 4
+            })).await })
+        };
+        let play = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(play["position"], 35.0);
+        assert_eq!(play["staged"], true);
+        assert_eq!(source.lock().await["playing"], true);
+        assert!(!response.is_finished());
+        hub.update_player(PlayerMirror { song: song_from_wire(&play["songs"][0]), handoff: play["handoff"].as_str().map(str::to_owned),
+            ready: true, playing: false, position: 35.1, duration: 90.0, ..PlayerMirror::default() }).await;
+        assert_eq!(response.await.unwrap().status, 200);
+        assert_eq!(source.lock().await["playing"], false);
+        assert_eq!(rx.recv().await.unwrap()["activate"], json!([35.42, true]));
+        assert!(hub.remote.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn android_take_back_reads_pc_queue_before_issuing_remote_pause() {
+        let (hub, device, _server, _) = test_phone().await;
+        hub.update_player(PlayerMirror {
+            song: song_from_wire(&json!({"id": "pc-track"})),
+            up_next: vec![song_from_wire(&json!({"id": "pc-next"})).unwrap()],
+            ready: true, playing: true, position: 24.0, duration: 95.0, index: 8, ..PlayerMirror::default()
+        }).await;
+        let now = hub.now_json(None).await;
+        let queue = queue_from_now(&now).unwrap();
+        assert_eq!(queue[0]["id"], "pc-track");
+        assert_eq!(queue[1]["id"], "pc-next");
+        assert_eq!(now["index"], 8);
+        assert!(now["position"].as_i64().unwrap() >= 24_000);
+        assert_eq!(now["playing"], true);
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(hub.events.set(Box::new(move |event, value| {
+            if event == "link://command" { let _ = tx.send(value); }
+        })).is_ok());
+        let body = br#"{"action":"pause"}"#;
+        let signature = auth::header(&device.id, &device.key, "POST", "http://127.0.0.1/control", body, 0);
+        let response = hub.clone().route(Request { method: "POST".into(), path: "/control".into(),
+            query: HashMap::new(), headers: HashMap::from([(auth::HEADER.to_string(), signature)]),
+            body: body.to_vec(), remote: "127.0.0.1".parse().unwrap() }).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(rx.recv().await.unwrap()["action"], "pause");
+        assert_eq!(hub.now_json(None).await["playing"], true, "HTTP acceptance must not count as a paused player");
+        let mut mirror = hub.mirror.read().await.0.clone();
+        mirror.playing = false;
+        hub.update_player(mirror).await;
+        assert_eq!(hub.now_json(None).await["playing"], false);
     }
 
     #[test]

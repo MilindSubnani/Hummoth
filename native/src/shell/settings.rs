@@ -12,6 +12,7 @@ use super::Shell;
 use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
 use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
+use crate::i18n::tr;
 use crate::theme::{
     bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
     TEXT_TERTIARY,
@@ -20,6 +21,7 @@ use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, P
 use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
 use mochy_core::library::AppSettings;
 use serde_json::json;
+use std::borrow::Cow;
 
 // matte oled & frosted glass modal colours
 const MODAL_BG: Color = PANEL;
@@ -389,6 +391,11 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
             .child(body),
         None => body,
     };
+    let scroll_id = if shell.settings_ui.category == Category::Modules {
+        shell.modules.theme_page.as_ref().map_or(scroll_id, |(module, page)| crate::ui::sub(id(module), id(page)))
+    } else {
+        scroll_id
+    };
     col().scroll_y(scroll_id).grow(1.0).min_w(0.0).h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(body)
 }
 
@@ -438,7 +445,7 @@ pub(super) fn toggle_row<'a>(
     ui: &mut Ui,
     me: Id,
     icon_name: Option<&'static str>,
-    title: &'static str,
+    title: impl Into<Cow<'static, str>>,
     on: bool,
 ) -> (El<'a>, bool) {
     toggle_row_inner(ui, me, icon_name, title, None, on)
@@ -460,20 +467,21 @@ fn toggle_row_inner<'a>(
     ui: &mut Ui,
     me: Id,
     icon_name: Option<&'static str>,
-    title: &'static str,
+    title: impl Into<Cow<'static, str>>,
     note: Option<(&'static str, Color)>,
     on: bool,
 ) -> (El<'a>, bool) {
     let flipped = ui.clicked(me);
     let h = hover(ui, me);
+    let title_cow = tr(title.into());
     let copy = match note {
         Some((msg, color)) => col()
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(text(title, bold(14.0, TEXT)))
+            .child(text(title_cow.clone(), bold(14.0, TEXT)))
             .child(text(msg, font(11.5, color).lines(2))),
-        None => col().grow(1.0).min_w(0.0).child(text(title, bold(14.0, TEXT))),
+        None => col().grow(1.0).min_w(0.0).child(text(title_cow, bold(14.0, TEXT))),
     };
     let mut r = row()
         .id(me)
@@ -1501,7 +1509,16 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         *dirty = true;
     }
 
-    let group = card_group().child(language_row(shell, ui, dirty)).child(row_divider()).child(r_data).child(row_divider()).child(r_bg).child(row_divider()).child(r_exp);
+    // Data saver, Background restriction, Hide explicit, then 8px spacer, then Language
+    let spacer = div().h(8.0);
+    let group = card_group()
+        .child(r_data)
+        .child(row_divider())
+        .child(r_bg)
+        .child(row_divider())
+        .child(r_exp)
+        .child(spacer)
+        .child(language_row(shell, ui, dirty));
     #[cfg(any(target_os = "linux", windows))]
     let group = tray_rows(shell, ui, dirty, group);
 
@@ -1650,14 +1667,29 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
 }
 
-// the app's language: the computer's own, or english or korean whatever the computer uses
+// the app's language: the computer's own, or english, korean, spanish, french, portuguese whatever the computer uses
 fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [("system", "System"), ("en", "English"), ("ko", "한국어")];
+    let opts = [
+        ("system", "System"),
+        ("en", "English"),
+        ("ko", "한국어"),
+        ("es", "Español"),
+        ("fr", "Français"),
+        ("pt-BR", "Português (BR)"),
+    ];
     let current = super::settings_prefs::language(&shell.settings).to_string();
-    let mut pills = row().gap(6.0);
+
+    // horizontally scrollable row of language pills with visible scrollbar
+    let mut strip = row()
+        .id(id("bh-lang-strip"))
+        .gap(8.0)
+        .scroll_x(id("bh-lang-strip"))
+        .no_shrink();
+
     for (idx, (value, label)) in opts.into_iter().enumerate() {
         let me = id_at("bh-lang", idx);
-        if ui.clicked(me) && value != current {
+        let on = value == current;
+        if ui.clicked(me) && !on {
             set_pref(&mut shell.settings, &["behavior", "language"], json!(value));
             crate::i18n::set_choice(value);
             // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
@@ -1667,10 +1699,37 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             }
             *dirty = true;
         }
-        pills = pills.child(action_pill(ui, me, label, false, value == current));
+        strip = strip.child(action_pill(ui, me, label, false, on));
     }
-    let copy = col().grow(1.0).min_w(0.0).child(text("Language", bold(14.0, TEXT)));
-    row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("info")).child(copy).child(pills)
+
+    // horizontal scrollbar track at bottom (visual indicator)
+    let scrollbar_track = div()
+        .id(id("bh-lang-scrollbar-track"))
+        .absolute(Some(0.0), None, Some(0.0), None)
+        .h(3.0)
+        .radius(1.5)
+        .bg(Color::WHITE.with_alpha(0.12));
+
+    // scrollbar thumb indicator (visual only - shows scrollable area)
+    let scrollbar_thumb = div()
+        .id(id("bh-lang-scrollbar-thumb"))
+        .absolute(Some(0.0), None, Some(0.0), None)
+        .h(3.0)
+        .radius(1.5)
+        .bg(Color::WHITE.with_alpha(0.4))
+        .w_pct(0.25);  // thumb covers ~25% indicating scrollable content
+
+    let scrollbar = div()
+        .id(id("bh-lang-scrollbar"))
+        .absolute(Some(0.0), None, Some(0.0), None)
+        .h(3.0)
+        .child(scrollbar_track)
+        .child(scrollbar_thumb);
+
+    let copy = text("Language", bold(14.0, TEXT)).wrap();
+    let pills_container = div().w_full().h(48.0).clip().child(strip).child(scrollbar);
+
+    col().w_full().px(14.0).py(10.0).gap(6.0).child(copy).child(pills_container)
 }
 
 // three pills for how sharp blurs are, with a line under saying what the picked one costs

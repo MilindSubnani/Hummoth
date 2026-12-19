@@ -456,7 +456,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 
     let load_frac = if shell.onboarding.pinned { 0.68 } else { Curve::Ios.at((age / SPLASH_SECS).clamp(0.0, 1.0)) };
     let dots_n = ((time * 2.4) as usize) % 4;
-    let sub_label = format!("loading mochy-desktop{}", ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
+    let sub_label = format!("{}{}", crate::i18n::tr_str("loading mochy-desktop"), ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
 
     let left_x = (full.w * 0.11).clamp(64.0, 150.0);
     let left_block = col()
@@ -681,14 +681,14 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .as_ref()
         .map(|p| match &p.address {
             Some(ip) => format!("{}  ·  {}:{}", p.name, ip, p.port),
-            None => format!("{}  ·  port {}", p.name, p.port),
+            None => format!("{}  ·  {} {}", p.name, crate::i18n::tr_str("port"), p.port),
         })
         .or_else(|| {
             shell
                 .link_state
                 .as_ref()
                 .and_then(|s| s.address.as_ref().map(|ip| format!("{}  ·  {}:{}", s.name, ip, mochy_core::link::PAIR_PORT)))
-                .or_else(|| mochy_core::link::local_address().map(|ip| format!("This PC  ·  {ip}:{}", mochy_core::link::PAIR_PORT)))
+                .or_else(|| mochy_core::link::local_address().map(|ip| format!("{}  ·  {ip}:{}", crate::i18n::tr_str("This PC"), mochy_core::link::PAIR_PORT)))
         });
 
     if let Some(dev) = &existing_dev {
@@ -742,7 +742,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text(format!("Found {}", peer.name), bold(13.5, TEXT).lines(1)))
+                    .child(text(crate::i18n::tr((format!("Found {}", peer.name)).into()), bold(13.5, TEXT).lines(1)))
                     .child(text(format!("{}:{}", peer.host, peer.port), font(11.0, TEXT_SECONDARY))),
             )
             .child(div().w(104.0).no_shrink().child(code_el))
@@ -758,7 +758,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
             .align_center()
             .bg(PILL_BG)
             .stroke(1.0, Color::WHITE.with_alpha(0.08))
-            .child(text(format!("Already paired: {}", dev.name), bold(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0))
+            .child(text(crate::i18n::tr((format!("Already paired: {}", dev.name)).into()), bold(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0))
             .child(modal_action_pill(ui, id("ob-sync-existing"), "Sync now"))
     });
 
@@ -824,7 +824,7 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
     };
 
     let note_el = shell.onboarding.pair_note.as_ref().map(|(msg, err)| {
-        text(msg.clone(), font(12.0, if *err { Color::hex(0xff6b6b) } else { TEXT_SECONDARY }))
+        text(crate::i18n::tr((msg.clone()).into()), font(12.0, if *err { Color::hex(0xff6b6b) } else { TEXT_SECONDARY }))
     });
 
     let options_pill = row()

@@ -13,7 +13,7 @@ pub(crate) struct Steer {
     current: Option<SongItem>,
     unshuffled: Option<Vec<SongItem>>,
     shuffle: bool,
-    repeat: bool,
+    repeat: u8, // 0=off, 1=one, 2=all
     // the phone's own queue spot behind each song shown after the playing one, for jumping and removing
     spots: Vec<i64>,
 }
@@ -42,6 +42,7 @@ pub(super) fn follow(shell: &mut Shell) {
 // sets this computer's queue aside, quiets its speaker and asks the phone for news every second
 fn begin(shell: &mut Shell) {
     shell.player.set_paused(true);
+    shell.push_player_mirror(true);
     shell.steer = Some(Steer {
         queue: std::mem::take(&mut shell.queue),
         index: shell.index,
@@ -61,7 +62,10 @@ fn show(shell: &mut Shell, remote: &RemoteView) {
     steer.spots = remote.up_next.iter().map(|(spot, _)| *spot).collect();
     // the shuffle and repeat buttons light up the way the phone has them
     shell.shuffle = remote.shuffle;
-    shell.repeat = remote.repeat != 0;
+    shell.repeat = remote.repeat as u8;
+    if changed {
+        shell.translated_lyrics = None;
+    }
     shell.queue = remote.song.iter().cloned().chain(remote.up_next.iter().map(|(_, s)| s.clone())).collect();
     shell.index = 0;
     if !changed {
@@ -81,6 +85,7 @@ fn show(shell: &mut Shell, remote: &RemoteView) {
 // this computer's own queue comes back as it was, paused, so nothing starts playing by surprise
 fn end(shell: &mut Shell) {
     let Some(steer) = shell.steer.take() else { return };
+    shell.translated_lyrics = None;
     shell.queue = steer.queue;
     shell.index = steer.index;
     shell.unshuffled = steer.unshuffled;

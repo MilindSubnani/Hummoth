@@ -7,25 +7,27 @@ use crate::theme::{
     font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PANEL, PANEL_RADIUS, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY,
 };
 use crate::transport::{play_glyph, skip_glyph};
-use crate::ui::{col, div, icon, id, row, text_raw, El, Id, Ui};
+use crate::ui::{col, div, icon, id, paint, row, text_raw, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, m: &Metrics) {
     let song = shell.current.clone();
     let has_song = song.is_some();
     let liked = shell.current_liked();
-    let (url, scale, anim) = (song.as_ref().map_or("", |s| s.thumbnail.as_str()), scene.scale(), animations_enabled(&shell.settings));
-    let cover = cover_fade::cover(ui, id("pill-cover"), url, anim, |u| shell.images.get(&shell.backend, u, 44.0, 44.0, scale));
+    let url = song.as_ref().map(|song| shell.backend.downloads.song_cover(song)).unwrap_or_default();
+    let (scale, anim) = (scene.scale(), animations_enabled(&shell.settings));
+    let cover = cover_fade::cover(ui, id("pill-cover"), &url, anim, |u| shell.images.get(&shell.backend, u, 44.0, 44.0, scale));
     let (title, artist, title_color) = match &song {
         Some(s) => (s.title.clone(), s.artist_names(), TEXT),
         None => (crate::i18n::tr_str("Nothing playing").to_string(), crate::i18n::tr_str("Pick a song").to_string(), TEXT_SECONDARY),
     };
+    let corner = shell.theme.cover_corner(8.0, 22.0);
     let art = cover.stack(
         44.0,
         44.0,
-        8.0,
+        corner,
         row()
-            .radius(8.0)
+            .radius(corner)
             .center()
             .bg(SURFACE)
             .stroke(1.0, BORDER_SUBTLE)
@@ -38,7 +40,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let art = div()
         .size(44.0, 44.0)
         .no_shrink()
-        .radius(8.0)
+        .radius(corner)
         .clip()
         .child(art)
         .child(div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).bg(Color::BLACK.with_alpha(breath * (0.3 + 0.25 * pulse))));
@@ -67,6 +69,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let like_id = id("pill-like");
     let like_lit = hover(ui, like_id);
     let like_press = bounce(ui, like_id, 1.0, 0.90);
+    let motion = shell.theme.like_motion(true, anim);
     let like_btn = row()
         .id(like_id)
         .size(32.0, 32.0)
@@ -74,7 +77,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .center()
         .no_shrink()
         .bg(SURFACE_HOVER.with_alpha(like_lit))
-        .scale(like_press)
+        .scale(like_press * motion.scale).offset(motion.x, motion.y)
         .opacity(if has_song { 1.0 } else { 0.35 })
         .child(icon(
             if liked { "heartFilled" } else { "heart" },
@@ -113,7 +116,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(skip_button(ui, id("pill-prev"), true, 30.0))
         .child(play_btn)
         .child(skip_button(ui, id("pill-next"), false, 30.0))
-        .child(mode_button(ui, id("pill-repeat"), "repeat", 28.0, shell.repeat, false));
+        .child(mode_button(ui, id("pill-repeat"), if shell.repeat == 1 { "repeatOne" } else { "repeat" }, 28.0, shell.repeat != 0, false));
 
     let duration = shell.duration();
     let position = shell.position();
@@ -179,7 +182,11 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child_if(!m.compact, || volume::mini(shell, ui))
         .child(expand_btn);
 
-    let bar = row()
+    let accent = super::module_theme::accent(shell, &url);
+    let glass = shell.theme.paint_glass(accent, true);
+    let tint = shell.theme.mini_tint(accent, if glass.is_some() { Color::TRANSPARENT } else { PANEL });
+    let entrance = shell.theme.entrance(true, anim);
+    let mut bar = row()
         .id(id("pill-body"))
         .w_full()
         .h_full()
@@ -187,10 +194,14 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .gap(12.0)
         .align_center()
         .radius(PANEL_RADIUS)
-        .bg(PANEL)
+        .bg(tint)
+        .scale(entrance.scale).opacity(entrance.opacity).offset(entrance.x, entrance.y)
         .stroke(1.0, BORDER_SUBTLE)
-        .clip()
-        .child(left)
+        .clip();
+    if let Some(glass) = glass {
+        bar = bar.child(paint(move |p, rect| glass(p.scene, rect)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    }
+    let bar = bar.child(left)
         .child(center)
         .child(right);
     ui.render(scene, text_system, bar, rect);

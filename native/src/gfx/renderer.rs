@@ -357,13 +357,18 @@ impl Renderer {
 
     // compiles an agsl shader once, and asking again with the same source hands back the same one
     pub fn shader(&mut self, gpu: &Gpu, source: &str) -> Result<Rc<RuntimeShader>, String> {
+        self.shader_with_alpha(gpu, source, false)
+    }
+
+    pub(crate) fn shader_with_alpha(&mut self, gpu: &Gpu, source: &str, straight_alpha: bool) -> Result<Rc<RuntimeShader>, String> {
         let mut h = DefaultHasher::new();
         source.hash(&mut h);
+        straight_alpha.hash(&mut h);
         let key = h.finish();
         if let Some(s) = self.shaders.get(&key) {
             return Ok(s.clone());
         }
-        let shader = Rc::new(RuntimeShader::compile(gpu, &self.pipes, self.shaders.len(), source)?);
+        let shader = Rc::new(RuntimeShader::compile(gpu, &self.pipes, self.shaders.len(), source, straight_alpha)?);
         self.shaders.insert(key, shader.clone());
         Ok(shader)
     }

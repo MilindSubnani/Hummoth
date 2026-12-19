@@ -117,7 +117,10 @@ pub struct Ui {
     next_hits: Vec<Hit>,
     hot: Option<Id>,
     active: Option<Id>,
+    pressed_on: Option<Option<Id>>,
+    press_at: Option<(f32, f32)>,
     clicked: Option<Id>,
+    released_from: Option<Id>,
     focused: Option<Id>,
     selected_text: Option<Id>,
     // what a right click landed on this frame
@@ -161,7 +164,10 @@ impl Ui {
             next_hits: Vec::new(),
             hot: None,
             active: None,
+            pressed_on: None,
+            press_at: None,
             clicked: None,
+            released_from: None,
             focused: None,
             selected_text: None,
             context: None,
@@ -205,18 +211,23 @@ impl Ui {
         let pages = under(Some(Axis::Y));
 
         self.clicked = None;
+        self.released_from = None;
         self.context = if self.input.secondary { self.hot } else { None };
         self.went_back = self.input.back;
         self.lock_swipe_axis(time);
         self.track_swipe(time, rows);
         if self.input.pressed {
-            self.active = self.hot;
-            if self.focused.is_some() && self.hot != self.focused {
+            if self.pressed_on.is_none() {
+                self.press_at = pointer;
+            }
+            self.active = self.pressed_on.take().unwrap_or(self.hot);
+            if self.focused.is_some() && self.active != self.focused {
                 self.focused = None;
                 self.selected_text = None;
             }
         }
         if self.input.released {
+            self.released_from = self.active;
             if self.active.is_some() && self.active == self.hot {
                 self.clicked = self.active;
             }
@@ -341,6 +352,31 @@ impl Ui {
 
     pub fn clicked(&self, id: Id) -> bool {
         self.clicked == Some(id)
+    }
+
+    pub fn released_from(&self, id: Id) -> bool {
+        self.released_from == Some(id)
+    }
+
+    pub fn pointer_button(&mut self, down: bool) {
+        if down && !self.input.down {
+            self.press_at = self.input.pointer;
+            self.pressed_on = Some(self.input.pointer.and_then(|(x, y)| {
+                self.hits.iter().rev().find(|hit| hit.scroll.is_none() && !hit.passive && hit.rect.contains(x, y)).map(|hit| hit.id)
+            }));
+        }
+        self.input.button(down);
+    }
+
+    pub fn gesture_origin(&self, id: Id) -> Option<(f32, f32)> {
+        (self.dragging(id) || self.released_from(id)).then_some(self.press_at).flatten()
+    }
+
+    pub fn scrub_fraction(&self, id: Id) -> Option<f32> {
+        let rect = self.rect(id)?;
+        let (x, _) = self.input.pointer?;
+        (self.dragging(id) || self.released_from(id))
+            .then(|| ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0))
     }
 
     // the screen box of whatever element was clicked this frame, so detail pages can grow right out of the tapped card
@@ -655,6 +691,22 @@ fn backspaced_text(value: &str, selected: Option<Range<usize>>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scrub_released_outside_the_bar_commits_the_clamped_position() {
+        let mut ui = Ui::new();
+        let seek = super::id("test-seek");
+        let rect = Rect::new(10.0, 10.0, 100.0, 20.0);
+        ui.hits.push(super::Hit { id: seek, rect, full: rect, scroll: None, passive: false });
+        ui.input.moved(20.0, 20.0);
+        ui.pointer_button(true);
+        ui.input.moved(140.0, 35.0);
+        ui.pointer_button(false);
+        ui.begin(1.1, 0.016);
+        assert!(ui.released_from(seek));
+        assert!(!ui.clicked(seek));
+        assert_eq!(ui.scrub_fraction(seek), Some(1.0));
+    }
+
     #[test]
     fn dragging_the_thumb_maps_its_travel_onto_the_scroll() {
         // a 400 tall track with a 100 tall thumb leaves 300 to travel, over 1000 of scroll

@@ -33,6 +33,8 @@ pub struct LocalTrack {
     pub sample_rate: Option<u32>,
     pub bit_depth: Option<u8>,
     pub has_art: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 impl LocalTrack {
@@ -142,20 +144,33 @@ fn format_of(ext: &str) -> &'static str {
     }
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+fn walk(dir: &Path, out: &mut Vec<PathBuf>, inaccessible: &mut Vec<PathBuf>, depth: usize) {
     if depth > 12 || out.len() >= MAX_TRACKS {
+        inaccessible.push(dir.to_path_buf());
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+    let Ok(entries) = fs::read_dir(dir) else {
+        inaccessible.push(dir.to_path_buf());
+        return;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            inaccessible.push(dir.to_path_buf());
+            continue;
+        };
         let path = entry.path();
         let name = entry.file_name();
         if name.to_string_lossy().starts_with('.') {
             continue;
         }
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            inaccessible.push(path);
+            continue;
+        };
         if kind.is_dir() {
-            walk(&path, out, depth + 1);
+            // An absent subfolder of an accessible root was removed. A child disappearing
+            // while this walk is running can be kept until the next complete scan.
+            walk(&path, out, inaccessible, depth + 1);
         } else if kind.is_file() && is_audio_path(&path) {
             out.push(path);
         }
@@ -346,6 +361,7 @@ fn read_track(path: &Path, bytes: u64, modified: u64) -> LocalTrack {
         sample_rate: None,
         bit_depth: None,
         has_art: false,
+        offline: false,
     };
     if let Ok(tagged) = lofty::read_from_path(path) {
         let props = tagged.properties();
@@ -397,13 +413,43 @@ fn index_paths(files: Vec<PathBuf>, known: &HashMap<String, LocalTrack>) -> Hash
         }
         let modified = meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
         let id = id_for(&file);
-        let track = match known.get(&id) {
+        let mut track = match known.get(&id) {
             Some(t) if t.modified == modified && t.bytes == meta.len() => t.clone(),
             _ => read_track(&file, meta.len(), modified),
         };
+        track.offline = false;
         out.insert(id, track);
     }
     out
+}
+
+fn scan_configured(
+    mut files: Vec<PathBuf>,
+    folders: &[String],
+    extra_files: &[String],
+    known: &HashMap<String, LocalTrack>,
+) -> HashMap<String, LocalTrack> {
+    let mut inaccessible = Vec::new();
+    for folder in folders {
+        walk(Path::new(folder), &mut files, &mut inaccessible, 0);
+    }
+    for file in extra_files {
+        let path = PathBuf::from(file);
+        if path.is_file() && is_audio_path(&path) {
+            files.push(path);
+        } else {
+            inaccessible.push(path);
+        }
+    }
+    let mut scanned = index_paths(files, known);
+    for (id, previous) in known {
+        if !scanned.contains_key(id) && inaccessible.iter().any(|path| Path::new(&previous.path).starts_with(path)) {
+            let mut track = previous.clone();
+            track.offline = true;
+            scanned.insert(id.clone(), track);
+        }
+    }
+    scanned
 }
 
 impl LocalMusic {
@@ -422,34 +468,20 @@ impl LocalMusic {
         let _guard = self.scanning.lock().await;
         let known: HashMap<String, LocalTrack> = self.tracks.read().await.clone();
         let scanned = tokio::task::spawn_blocking(move || {
-            let mut files = Vec::new();
-            for folder in &folders {
-                walk(Path::new(folder), &mut files, 0);
-            }
-            for f in &extra_files {
-                let p = PathBuf::from(f);
-                if p.is_file() && is_audio_path(&p) {
-                    files.push(p);
-                }
-            }
-            index_paths(files, &known)
+            scan_configured(Vec::new(), &folders, &extra_files, &known)
         })
-        .await
-        .unwrap_or_default();
-        let count = scanned.len();
-        let index = IndexFile { tracks: scanned.values().cloned().collect() };
-        *self.tracks.write().await = scanned;
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = fs::write(&self.path, json);
+        .await;
+        match scanned {
+            Ok(scanned) => self.publish(scanned).await,
+            Err(_) => self.len().await,
         }
-        count
     }
 
     // scans user and external storage roots across the OS without copying files, returning discovered folders and total track count
     pub async fn scan_os(&self, existing_folders: Vec<String>, existing_files: Vec<String>) -> (Vec<String>, usize) {
         let _guard = self.scanning.lock().await;
         let known: HashMap<String, LocalTrack> = self.tracks.read().await.clone();
-        let (discovered_folders, scanned) = tokio::task::spawn_blocking(move || {
+        let scanned = tokio::task::spawn_blocking(move || {
             let roots = os_scan_roots();
             let mut visited = HashSet::new();
             let mut os_files = Vec::new();
@@ -457,28 +489,24 @@ impl LocalMusic {
                 walk_os(root, &mut os_files, &mut visited, 0);
             }
             let discovered = summarize_folders(&os_files, &roots);
-            // keep tracks from any already-configured folders & individual files too
-            for folder in &existing_folders {
-                walk(Path::new(folder), &mut os_files, 0);
-            }
-            for f in &existing_files {
-                let p = PathBuf::from(f);
-                if p.is_file() && is_audio_path(&p) {
-                    os_files.push(p);
-                }
-            }
-            let tracks = index_paths(os_files, &known);
+            let tracks = scan_configured(os_files, &existing_folders, &existing_files, &known);
             (discovered, tracks)
         })
-        .await
-        .unwrap_or_default();
+        .await;
+        match scanned {
+            Ok((folders, tracks)) => (folders, self.publish(tracks).await),
+            Err(_) => (Vec::new(), self.len().await),
+        }
+    }
+
+    async fn publish(&self, scanned: HashMap<String, LocalTrack>) -> usize {
         let count = scanned.len();
         let index = IndexFile { tracks: scanned.values().cloned().collect() };
         *self.tracks.write().await = scanned;
-        if let Ok(json) = serde_json::to_string(&index) {
-            let _ = fs::write(&self.path, json);
+        if let Ok(json) = serde_json::to_vec(&index) {
+            let _ = crate::storage::atomic_write(&self.path, &json);
         }
-        (discovered_folders, count)
+        count
     }
 
     pub async fn get(&self, id: &str) -> Option<LocalTrack> {
@@ -488,10 +516,7 @@ impl LocalMusic {
     // every track, by artist then album then track number, the way a folder of albums reads
     pub async fn all(&self) -> Vec<LocalTrack> {
         let mut list: Vec<LocalTrack> = self.tracks.read().await.values().cloned().collect();
-        list.sort_by(|a, b| {
-            (a.artist.to_lowercase(), a.album.to_lowercase(), a.track.unwrap_or(0), a.title.to_lowercase())
-                .cmp(&(b.artist.to_lowercase(), b.album.to_lowercase(), b.track.unwrap_or(0), b.title.to_lowercase()))
-        });
+        list.sort_by_cached_key(|track| (track.artist.to_lowercase(), track.album.to_lowercase(), track.track.unwrap_or(0), track.title.to_lowercase()));
         list
     }
 
@@ -554,6 +579,28 @@ mod tests {
             PathBuf::from("/Users/test/Music/ArtistB/02.mp3"),
             PathBuf::from("/Users/test/Downloads/track.m4a"),
         ];
-        assert_eq!(summarize_folders(&files, &roots), vec!["/Users/test/Downloads", "/Users/test/Music"]);
+        let expected: Vec<_> = ["Downloads", "Music"].map(|name| roots[0].join(name).to_string_lossy().into_owned()).into();
+        assert_eq!(summarize_folders(&files, &roots), expected);
+    }
+
+    #[tokio::test]
+    async fn inaccessible_folder_survives_restart_and_reconnect() {
+        let base = std::env::temp_dir().join(format!("mochy-local-{}", uuid::Uuid::new_v4()));
+        let source = base.join("Music");
+        let missing = base.join("Disconnected");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("Test.wav"), b"fixture for file discovery").unwrap();
+        let folders = vec![source.to_string_lossy().into_owned()];
+        let music = LocalMusic::new(&base);
+        assert_eq!(music.rescan(folders.clone(), vec![]).await, 1);
+        fs::rename(&source, &missing).unwrap();
+        assert_eq!(music.rescan(folders.clone(), vec![]).await, 1);
+        let reopened = LocalMusic::new(&base);
+        assert!(reopened.all().await[0].offline);
+        fs::rename(&missing, &source).unwrap();
+        assert_eq!(reopened.rescan(folders.clone(), vec![]).await, 1);
+        assert!(!reopened.all().await[0].offline);
+        fs::remove_file(source.join("Test.wav")).unwrap();
+        assert_eq!(reopened.rescan(folders, vec![]).await, 0);
     }
 }

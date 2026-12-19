@@ -892,13 +892,16 @@ impl InnerTube {
         let shelf = response
             .get("continuationContents")
             .get("musicPlaylistShelfContinuation");
+        if !shelf.exists() {
+            return Err("YouTube Music didn't return the next page of this playlist.".into());
+        }
         let songs = shelf
             .get("contents")
             .children("musicResponsiveListItemRenderer")
             .into_iter()
             .filter_map(|r| renderers::list_item(&r, None).and_then(|i| i.song().cloned()))
             .collect();
-        Ok((songs, shelf.continuation()))
+        Ok((songs, shelf.get("contents").continuation().or_else(|| shelf.continuation())))
     }
 
     pub async fn browse_section(
@@ -1667,6 +1670,14 @@ impl InnerTube {
         video_id: &str,
         uploaded_only: bool,
     ) -> Result<Option<String>, String> {
+        self.caption_lyrics_in(video_id, uploaded_only, None).await
+    }
+
+    pub async fn translated_caption_lyrics(&self, video_id: &str, language: &str) -> Result<Option<String>, String> {
+        self.caption_lyrics_in(video_id, false, Some(language)).await
+    }
+
+    async fn caption_lyrics_in(&self, video_id: &str, uploaded_only: bool, target: Option<&str>) -> Result<Option<String>, String> {
         let clients = [
             YouTubeClient::VISION_OS,
             YouTubeClient::IPAD_OS,
@@ -1693,43 +1704,46 @@ impl InnerTube {
                 .get("playerCaptionsTracklistRenderer")
                 .get("captionTracks")
                 .array();
-            let Some(auto_track) = tracks
+            let auto_track = tracks
                 .iter()
-                .find(|t| t.get("kind").str() == Some("asr"))
-            else {
-                continue;
-            };
-            let language = auto_track
-                .get("languageCode")
-                .string()
-                .and_then(|l| l.split('-').next().map(|s| s.to_string()));
+                .find(|t| t.get("kind").str() == Some("asr"));
+            let language = auto_track.and_then(|track| track.get("languageCode").str())
+                .and_then(|code| code.split('-').next());
             let uploaded = tracks.iter().find(|t| {
                 t.get("kind").str() != Some("asr")
-                    && t.get("languageCode")
-                        .string()
-                        .and_then(|l| l.split('-').next().map(|s| s.to_string()))
-                        == language
+                    && language.is_none_or(|code| t.get("languageCode").str()
+                        .and_then(|track_code| track_code.split('-').next()) == Some(code))
             });
-            let track = if uploaded_only {
+            let track = if let Some(target) = target {
+                tracks.iter().find(|track| track.get("languageCode").str() == Some(target))
+                    .or_else(|| tracks.iter().filter(|track| track.get("isTranslatable").bool() == Some(true))
+                        .min_by_key(|track| track.get("kind").str() == Some("asr")))
+            } else if uploaded_only {
                 uploaded
             } else {
-                uploaded.or(Some(auto_track))
+                uploaded.or(auto_track)
             };
             let Some(track) = track else {
-                return Ok(None);
+                continue;
             };
             let Some(base_url) = track.get("baseUrl").string() else {
                 continue;
             };
-            let url = if base_url.contains("fmt=") {
-                let re = Regex::new(r"fmt=[^&]+").unwrap();
-                re.replace(&base_url, "fmt=json3").to_string()
-            } else {
-                format!("{}&fmt=json3", base_url)
-            };
+            let Ok(mut url) = reqwest::Url::parse(&base_url) else { continue };
+            let mut query = url.query().unwrap_or_default().split('&')
+                .filter(|part| !part.is_empty() && !part.starts_with("fmt=") && !part.starts_with("tlang="))
+                .chain(std::iter::once("fmt=json3")).collect::<Vec<_>>().join("&");
+            if let Some(target) = target.filter(|target| track.get("languageCode").str() != Some(*target)) {
+                if target.is_empty() || !target.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-') {
+                    return Err("Invalid translation language.".into());
+                }
+                query.push_str("&tlang=");
+                query.push_str(target);
+            }
+            url.set_query(Some(&query));
             let Ok(resp) = self
                 .http
-                .get(&url)
+                .get(url)
                 .header("User-Agent", client.user_agent)
                 .timeout(Duration::from_secs(10))
                 .send()

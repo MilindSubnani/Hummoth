@@ -272,8 +272,8 @@ fn rasterize_rotated_text_rgba(phrase: &str, strip_w: f32, font_px_1x: f32, line
 }
 
 fn rasterize_rotated_marquee_rgba(name: &str, silver: bool) -> (u32, u32, f32, Vec<u8>) {
-    let display = if name.trim().is_empty() { "LISTENER" } else { name.trim() };
-    let phrase = format!("{}'s CARD   ·   ", display);
+    let display = if name.trim().is_empty() { crate::i18n::tr_str("LISTENER") } else { name.trim() };
+    let phrase = if crate::i18n::current_language() == crate::i18n::Language::Spanish { format!("TARJETA DE {display}   ·   ") } else { format!("{}'s CARD   ·   ", display) };
     let fg = if silver {
         Color::rgba(43.0 / 255.0, 43.0 / 255.0, 48.0 / 255.0, 0.78)
     } else {
@@ -492,7 +492,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
 
     let usr_row = row()
         .align_center()
-        .child(text(format!("PROFILE USR#{}", props.card_number), bold((unit * 10.5).clamp(10.0, 12.0), muted).tracking(0.06)));
+        .child(text(crate::i18n::tr((format!("PROFILE USR#{}", props.card_number)).into()).into_owned(), bold((unit * 10.5).clamp(10.0, 12.0), muted).tracking(0.06)));
 
     let name_row = if let Some(draft) = props.edit_name.as_deref_mut() {
         let (field, _, submitted) = text_field(
@@ -563,7 +563,7 @@ pub(crate) fn id_card<'a>(ui: &mut Ui, mut props: IdCardProps<'_>) -> (El<'a>, C
                         .gap(3.0)
                         .child(text("ID CARD OF", bold((unit * 9.5).clamp(9.5, 11.0), muted).tracking(0.08)))
                         .child(name_row)
-                        .child(text(format!("joined at {}", props.joined_label), bold((unit * 10.5).clamp(10.0, 12.0), primary.with_alpha(0.85)).lines(1))),
+                        .child(text(crate::i18n::tr((format!("joined at {}", crate::i18n::profile_date(&props.joined_label))).into()).into_owned(), bold((unit * 10.5).clamp(10.0, 12.0), primary.with_alpha(0.85)).lines(1))),
                 ),
         );
 
@@ -858,7 +858,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let anim = animations_enabled(&shell.settings);
     let marquee = shell.profiles.marquee_for(&card_name, false);
 
-    let greeting_name = if card_name.trim().is_empty() { "friend".to_string() } else { card_name.trim().to_string() };
+    let greeting_name = if card_name.trim().is_empty() { crate::i18n::tr_str("friend").to_string() } else { card_name.trim().to_string() };
     let dots_tex = shell.profiles.dots_tex;
     let giant_tex = shell.profiles.giant_tex;
     let card_time = ui.time();
@@ -903,7 +903,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         row()
             .w_full()
             .justify_center()
-            .child(action_pill(ui, id("pf-sync-phone"), format!("Sync from {dev_name}"), false, false))
+            .child(action_pill(ui, id("pf-sync-phone"), crate::i18n::tr((format!("Sync from {dev_name}")).into()).into_owned(), false, false))
     });
 
     // Android ProfileScreen-style dotted showcase header with giant drifting MOCHY backdrop
@@ -958,7 +958,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .align_center()
                 .gap(10.0)
                 .child(icon("mochy", 22.0, Color::WHITE))
-                .child(text(format!("Hey, {greeting_name}!"), bold(22.0, TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
+                .child(text(crate::i18n::tr((format!("Hey, {greeting_name}!")).into()).into_owned(), bold(22.0, TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
         .child_opt(sync_action);
@@ -997,7 +997,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .gap(14.0)
             .align_center()
             .child(avatar(p, 40.0))
-            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, TEXT).lines(1))).child_if(!status.is_empty(), || text(status, font(12.5, TEXT_SECONDARY))));
+            .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(p.name.clone(), bold(14.5, TEXT).lines(1))).child_if(!status.is_empty(), || text(crate::i18n::tr((status).into()), font(12.5, TEXT_SECONDARY))));
         if !here {
             r = r.child(action_pill(ui, switch, "Switch", false, false));
             if p.id != mochy_core::profiles::PRIMARY {

@@ -56,7 +56,7 @@ impl Shell {
             current_index,
             queue_total: self.queue.len(),
             shuffle: self.shuffle,
-            repeat: if self.repeat { 2 } else { 0 },
+            repeat: self.repeat,
             volume: volume.clamp(0.0, 100.0),
             seeking: false,
             playback_error,
@@ -231,12 +231,12 @@ impl Shell {
                 answer(state_json(self), reply);
             }
             McpCommand::SetRepeat { mode, reply } => {
-                let on = mode != 0;
+                let mode = mode.clamp(0, 2) as u8;
                 if self.steered().is_some() {
                     self.backend
-                        .link_remote_command("repeat", Some(if on { 1.0 } else { 0.0 }));
+                        .link_remote_command("repeat", Some(mode as f64));
                 } else {
-                    self.repeat = on;
+                    self.repeat = mode;
                 }
                 answer(state_json(self), reply);
             }

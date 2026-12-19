@@ -10,6 +10,50 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
+const PUBLIC_CATALOG: &str = "https://raw.githubusercontent.com/realidkroo/Mochy-Music/main/modules/catalog.json";
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CatalogEntry {
+    pub url: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: Option<String>,
+}
+
+pub async fn catalog(http: &reqwest::Client) -> Result<Vec<CatalogEntry>, String> {
+    const LIMIT: usize = 256 * 1024;
+    let no_connection = "Couldn't load the module catalog. Check your connection and try again.";
+    let mut response = http.get(PUBLIC_CATALOG).timeout(ASK_TIMEOUT).send().await.map_err(|_| no_connection)?
+        .error_for_status().map_err(|_| no_connection)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| no_connection)? {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err("Couldn't read the module catalog.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    parse_catalog(&bytes)
+}
+
+fn parse_catalog(bytes: &[u8]) -> Result<Vec<CatalogEntry>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let json: Value = serde_json::from_slice(bytes).map_err(|_| "Couldn't read the module catalog.")?;
+    let entries = json["modules"].as_array().ok_or("Couldn't read the module catalog.")?;
+    Ok(entries.iter().filter_map(|entry| {
+        let mut item: CatalogEntry = serde_json::from_value(entry.clone()).ok()?;
+        let url = reqwest::Url::parse(&item.url).ok()?;
+        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() || !seen.insert(url.clone()) {
+            return None;
+        }
+        if item.name.trim().is_empty() {
+            item.name = item.url.clone();
+        }
+        Some(item)
+    }).collect())
+}
 
 // a setting a module asks people for, every value goes along as a query parameter on each call
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -51,6 +95,8 @@ pub struct Module {
     // bundled .agsl shader path inside dir, when the zip supplies one
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Value>,
     pub enabled: bool,
     pub added_at: i64,
 }
@@ -67,6 +113,38 @@ impl Module {
 
     pub fn has_shader(&self) -> bool {
         self.shader.is_some()
+    }
+
+    pub fn theme_asset(&self, relative: &str) -> Option<PathBuf> {
+        let root = Path::new(self.dir.as_deref()?).canonicalize().ok()?;
+        let path = safe_join(&root, relative)?.canonicalize().ok()?;
+        (path.starts_with(root) && path.is_file()).then_some(path)
+    }
+
+    pub fn theme_shaders(&self) -> std::collections::BTreeSet<&str> {
+        fn collect<'a>(value: &'a Value, shaders: &mut std::collections::BTreeSet<&'a str>) {
+            match value {
+                Value::Object(fields) => {
+                    if let Some(path) = fields.get("shader").and_then(Value::as_str) {
+                        shaders.insert(path);
+                    }
+                    for child in fields.values() {
+                        collect(child, shaders);
+                    }
+                }
+                Value::Array(children) => {
+                    for child in children {
+                        collect(child, shaders);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut shaders = std::collections::BTreeSet::new();
+        if let Some(theme) = &self.theme {
+            collect(theme, &mut shaders);
+        }
+        shaders
     }
 
     fn has_http_endpoint(&self, resource: &str) -> bool {
@@ -128,8 +206,30 @@ pub fn load(dir: &Path) -> Vec<Module> {
 
 pub fn save(dir: &Path, modules: &[Module]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(modules).map_err(|_| "Couldn't save the modules.".to_string())?;
-    let tmp = store_path(dir).with_extension("json.tmp");
-    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, store_path(dir))).map_err(|_| "Couldn't save the modules.".to_string())
+    crate::storage::atomic_write(&store_path(dir), json.as_bytes()).map_err(|_| "Couldn't save the modules.".to_string())
+}
+
+pub fn replace(dir: &Path, modules: &mut Vec<Module>, replacement: Module) -> Result<(), String> {
+    let mut next = modules.clone();
+    next.retain(|module| module.id != replacement.id);
+    if replacement.enabled && replacement.theme.is_some() {
+        for module in next.iter_mut().filter(|module| module.theme.is_some()) {
+            module.enabled = false;
+        }
+    }
+    next.push(replacement);
+    let replacement = next.last().expect("the replacement was just added");
+    if let Err(error) = save(dir, &next) {
+        if !modules.iter().any(|module| module.dir == replacement.dir) {
+            remove_files(replacement);
+        }
+        return Err(error);
+    }
+    for previous in modules.iter().filter(|module| module.id == replacement.id && module.dir != replacement.dir) {
+        remove_files(previous);
+    }
+    *modules = next;
+    Ok(())
 }
 
 // cleans up extracted zip files when a module is removed or replaced
@@ -192,7 +292,7 @@ pub fn install_file(data_dir: &Path, path: &Path) -> Result<Module, String> {
     parse_manifest(&m, &base, None, label)
 }
 
-// unpacks a .zip module archive into <data_dir>/modules/<id>/ and parses its manifest.json
+// Each candidate gets its own directory until the registry commits the replacement.
 pub fn install_zip(data_dir: &Path, zip_bytes: &[u8], source_label: Option<&str>) -> Result<Module, String> {
     let raw_entries = zip_entries(zip_bytes).ok_or("That file isn't a valid .zip archive (or it's too large).")?;
     // filter macOS resource forks, normalize slashes, and drop any unsafe zip-slip paths up front
@@ -231,40 +331,38 @@ pub fn install_zip(data_dir: &Path, zip_bytes: &[u8], source_label: Option<&str>
         .filter(|s| !s.is_empty())
         .ok_or("This module's manifest.json has no id.")?;
     let safe_id = sanitize_id(raw_id);
-    let dest = modules_dir(data_dir).join(&safe_id);
-    let _ = std::fs::remove_dir_all(&dest);
+    let dest = modules_dir(data_dir).join(format!("{}-{}", safe_id.chars().take(60).collect::<String>(), uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dest).map_err(|_| "Couldn't create the module folder.".to_string())?;
 
-    let mut extracted_files = Vec::new();
-    for (rel, data) in &entries {
-        let Some(target) = safe_join(&dest, rel) else { continue };
-        if let Some(parent) = target.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::write(&target, data).is_ok() {
+    let result = (|| {
+        let mut extracted_files = Vec::new();
+        for (rel, data) in &entries {
+            let Some(target) = safe_join(&dest, rel) else { continue };
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| "Couldn't extract the module files.".to_string())?;
+            }
+            std::fs::write(&target, data).map_err(|_| "Couldn't extract the module files.".to_string())?;
             extracted_files.push((rel.clone(), target));
         }
-    }
-
-    let bundled_shader = find_bundled_shader(&m, &dest, &extracted_files);
-    let base = manifest_base(&m).unwrap_or_default();
-    let module = match parse_manifest(&m, &base, Some(&dest), source_label.or(Some("zip"))) {
-        Ok(mut module) => {
-            module.dir = Some(dest.to_string_lossy().into_owned());
-            if let Some(shader) = bundled_shader {
-                module.shader = Some(shader.to_string_lossy().into_owned());
-                if !module.resources.iter().any(|r| r == "shader") {
-                    module.resources.push("shader".into());
-                }
+        let bundled_shader = find_bundled_shader(&m, &dest, &extracted_files);
+        let base = manifest_base(&m).unwrap_or_default();
+        let mut module = parse_manifest(&m, &base, Some(&dest), source_label.or(Some("zip")))?;
+        if module.theme.is_none() && bundled_shader.is_none() && base.is_empty() && module.endpoints.is_empty() {
+            return Err("This zip module's manifest has no supported theme, base URL, endpoints, or shader.".into());
+        }
+        module.dir = Some(dest.to_string_lossy().into_owned());
+        if let Some(shader) = bundled_shader {
+            module.shader = Some(shader.to_string_lossy().into_owned());
+            if !module.resources.iter().any(|r| r == "shader") {
+                module.resources.push("shader".into());
             }
-            module
         }
-        Err(err) => {
-            let _ = std::fs::remove_dir_all(&dest);
-            return Err(err);
-        }
-    };
-    Ok(module)
+        Ok(module)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+    result
 }
 
 fn common_root_prefix(entries: &[(String, Vec<u8>)]) -> Option<String> {
@@ -291,7 +389,7 @@ fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." || part.contains(':') || part.contains('\0') {
+        if part.ends_with(['.', ' ']) || part.contains([':', '\\', '\0']) {
             return None;
         }
         out.push(part);
@@ -353,35 +451,28 @@ fn parse_manifest(m: &Value, base: &str, extracted_dir: Option<&Path>, source_la
         || m.get("player").is_some()
         || m.get("players").is_some()
         || m.get("shader").is_some();
-    let has_zip_shader = extracted_dir.is_some_and(|dir| {
-        std::fs::read_dir(dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("agsl")))
-    }) || m.get("shader").is_some()
-        || m.pointer("/look/shader").is_some();
+    let theme_sections = ["look", "appBackground", "glass", "bar", "mini", "player", "players", "pages", "font", "actions", "sheet"];
+    let theme = extracted_dir.filter(|_| theme_sections.iter().any(|key| {
+        m.get(key).is_some_and(|v| v.as_object().is_some_and(|v| !v.is_empty())
+            || v.as_array().is_some_and(|v| !v.is_empty()))
+    })).map(|_| Value::Object(theme_sections.into_iter()
+        .filter_map(|key| Some((key.to_owned(), m.get(key)?.clone()))).collect()));
     // a website's own install manifest has a name too, but nothing a music app can use
     let pwa = ["start_url", "display", "short_name", "icons"].iter().any(|k| m.get(*k).is_some());
     if pwa && resources.is_empty() && !has_look {
         return Err("That's a website, not a Mochy module.".into());
     }
-    if resources.is_empty() && has_look && !has_zip_shader {
-        return Err("This module only changes how the app looks, which the desktop app doesn't do.".into());
+    if resources.is_empty() && has_look && extracted_dir.is_none() {
+        return Err("Import appearance modules as a .zip with their assets.".into());
     }
     let raw_id = text("id").ok_or("This module's manifest has no id.")?;
     let name = text("name").unwrap_or_else(|| raw_id.clone());
     // a manifest that lists nothing is taken as a song source when it has an HTTP base, like the phone does
-    if resources.is_empty() {
-        if is_http(base) || !endpoints.is_empty() {
-            resources = vec!["search".into(), "stream".into()];
-        } else if has_zip_shader {
-            resources = vec!["shader".into()];
-        }
+    if resources.is_empty() && (is_http(base) || !endpoints.is_empty()) && theme.is_none() {
+        resources = vec!["search".into(), "stream".into()];
     }
-    if !is_http(base) && endpoints.is_empty() && !has_zip_shader {
-        return Err("This zip module's manifest has no base URL, endpoints, or shader.".into());
+    if !is_http(base) && endpoints.is_empty() && theme.is_none() && extracted_dir.is_none() {
+        return Err("This module's manifest has no base URL or endpoints.".into());
     }
     let settings = m
         .get("settings")
@@ -443,6 +534,7 @@ fn parse_manifest(m: &Value, base: &str, extracted_dir: Option<&Path>, source_la
         endpoints,
         dir: None,
         shader: None,
+        theme,
         enabled: true,
         added_at: chrono::Utc::now().timestamp_millis(),
     })
@@ -535,6 +627,24 @@ fn norm(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn public_catalog_keeps_valid_modules_and_accepts_an_empty_catalog() {
+        let entries = super::parse_catalog(br#"{"modules":[
+            {"name":"Example","url":"https://example.org/manifest.json","author":"Maintainer"},
+            {"url":"https://example.org/manifest.json"},
+            {"url":"https://example.org/extra.zip"},
+            {"url":"http://example.org/insecure.zip"},
+            {"url":"file:///tmp/module.zip"},
+            {"url":"https://name@example.org/private.zip"},
+            null
+        ]}"#).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "Example");
+        assert_eq!(entries[1].name, "https://example.org/extra.zip");
+        assert!(super::parse_catalog(br#"{"modules":[]}"#).unwrap().is_empty());
+        assert!(super::parse_catalog(br#"{"error":"unavailable"}"#).is_err());
+    }
+
     use super::*;
 
     fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -618,5 +728,34 @@ mod tests {
         remove_files(&module);
         assert!(module.dir.as_deref().is_some_and(|p| !Path::new(p).exists()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replacing_a_module_keeps_the_old_files_until_the_registry_is_saved() {
+        let root = std::env::temp_dir().join(format!("mochy-replace-{}", uuid::Uuid::new_v4()));
+        let manifest = br#"{"id":"example","baseUrl":"https://example.com"}"#;
+        let valid = make_stored_zip(&[("manifest.json", manifest)]);
+        let invalid = make_stored_zip(&[("manifest.json", br#"{"id":"example"}"#)]);
+        let mut modules = Vec::new();
+        replace(&root, &mut modules, install_zip(&root, &valid, None).unwrap()).unwrap();
+        let original = PathBuf::from(modules[0].dir.as_ref().unwrap());
+        assert!(install_zip(&root, &invalid, None).is_err());
+        assert!(original.join("manifest.json").is_file());
+
+        let registry = store_path(&root);
+        let previous = root.join("previous.json");
+        std::fs::rename(&registry, &previous).unwrap();
+        std::fs::create_dir(&registry).unwrap();
+        let candidate = install_zip(&root, &valid, None).unwrap();
+        let candidate_dir = PathBuf::from(candidate.dir.as_ref().unwrap());
+        assert!(replace(&root, &mut modules, candidate).is_err());
+        assert!(!candidate_dir.exists());
+        assert!(original.is_dir());
+        std::fs::remove_dir(&registry).unwrap();
+        std::fs::rename(previous, registry).unwrap();
+
+        replace(&root, &mut modules, install_zip(&root, &valid, None).unwrap()).unwrap();
+        assert!(!original.exists());
+        assert_eq!(load(&root)[0].dir, modules[0].dir);
     }
 }

@@ -201,6 +201,7 @@ impl LibraryPage {
             .gap(10.0)
             .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
+            .child(super::downloads::button(ui, id("library-downloads"), "Downloads"))
             .child(new_btn);
         page = page.child(header_row).child(toolbar);
         let Some(snap) = &this.snapshot else {
@@ -324,7 +325,7 @@ fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
-        .child(text(crate::i18n::tr(format!("{} so far", recap.month_label).into()), bold(12.0, TEXT_SECONDARY)))
+        .child(text(crate::i18n::tr(format!("{} so far", crate::i18n::recap_month(&recap.month_label)).into()), bold(12.0, TEXT_SECONDARY)))
         .child(numbers)
         .child_if(!artists.is_empty(), || text(crate::i18n::tr(format!("Most played: {artists}").into()), font(12.5, TEXT_SECONDARY).lines(1)));
     let body = if wide { row().w_full().gap(20.0).align_center().child(words).child(stack) } else { row().w_full().child(words) };
@@ -368,7 +369,7 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
                         .min_w(0.0)
                         .gap(2.0)
                         .child(text(title, bold(14.5, TEXT).lines(1)))
-                        .child(text(count, font(12.0, TEXT_SECONDARY).lines(1))),
+                        .child(text(crate::i18n::tr(count.into()), font(12.0, TEXT_SECONDARY).lines(1))),
                 ),
         );
     }
@@ -801,11 +802,12 @@ fn style_label(style: CoverStyle) -> &'static str {
 }
 
 fn song_count(count: usize) -> String {
-    match count {
+    let label: String = match count {
         0 => "No songs yet".into(),
         1 => "1 song".into(),
         n => format!("{n} songs"),
-    }
+    };
+    crate::i18n::tr((label).into()).into_owned()
 }
 
 fn library_summary(snap: &LibrarySnapshot) -> String {
@@ -819,11 +821,11 @@ fn library_summary(snap: &LibrarySnapshot) -> String {
         1 => Some("1 liked song".to_string()),
         n => Some(format!("{n} liked songs")),
     };
-    match (playlists, liked) {
+    match (playlists.map(|p| crate::i18n::tr((p).into()).into_owned()), liked.map(|l| crate::i18n::tr((l).into()).into_owned())) {
         (Some(p), Some(l)) => format!("{p} · {l}"),
         (Some(p), None) => p,
         (None, Some(l)) => l,
-        (None, None) => "Your playlists and liked songs".into(),
+        (None, None) => crate::i18n::tr_str("Your playlists and liked songs").into(),
     }
 }
 

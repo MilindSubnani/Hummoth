@@ -49,7 +49,7 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     }
 
     let pick = |from: usize, to: usize| -> Vec<Shown> {
-        shell.queue.iter().enumerate().take(to).skip(from).map(|(i, s)| Shown { at: i, key: id(&s.id), title: s.title.clone(), artist: s.artist_names(), thumbnail: s.thumbnail.clone() }).collect()
+        shell.queue.iter().enumerate().take(to).skip(from).map(|(i, s)| Shown { at: i, key: id(&s.id), title: s.title.clone(), artist: s.artist_names(), thumbnail: shell.backend.downloads.song_cover(s) }).collect()
     };
     let history = pick(shell.index.saturating_sub(HISTORY), shell.index);
     let now = pick(shell.index, shell.index + 1);
@@ -67,7 +67,7 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     for item in now {
         list = list.child(song_row(shell, ui, scale, item, 1.0, true, None));
     }
-    let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle(ui, id("fpq-repeat"), "repeat", shell.repeat));
+    let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle_repeat(ui, id("fpq-repeat"), shell.repeat));
     list = list.child(heading("Playing next", Some(toggles)));
     if upcoming.is_empty() {
         list = list.child(text("Nothing's queued after this song yet.", font(14.0, Color::WHITE.with_alpha(0.6))).margin(6.0, 0.0, 0.0, 6.0));
@@ -170,6 +170,22 @@ fn clear_button<'a>(ui: &mut Ui) -> El<'a> {
 fn toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.06, 0.92);
+    row()
+        .id(me)
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .center()
+        .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.1 * lit) })
+        .scale(press)
+        .child(icon(glyph, 14.0, if on { Color::BLACK } else { TEXT }))
+}
+
+// toggle for repeat with three states (0=off, 1=one, 2=all)
+fn toggle_repeat<'a>(ui: &mut Ui, me: Id, mode: u8) -> El<'a> {
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.06, 0.92);
+    let on = mode != 0;
+    let glyph = if mode == 1 { "repeatOne" } else { "repeat" };
     row()
         .id(me)
         .size(32.0, 32.0)

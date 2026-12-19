@@ -151,7 +151,7 @@ impl LyricsService {
             return Vec::new();
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Option<LyricsCandidate>>();
-        let mut handles = Vec::new();
+        let mut handles = tokio::task::JoinSet::new();
 
         for &provider in providers {
             let rank = full_order
@@ -162,10 +162,10 @@ impl LyricsService {
             let http = self.http.clone();
             let it = self.innertube.clone();
             let tx_clone = tx.clone();
-            handles.push(tokio::spawn(async move {
+            handles.spawn(async move {
                 let res = Self::ask(provider, &q, rank, &http, &it).await;
                 let _ = tx_clone.send(res);
-            }));
+            });
         }
         drop(tx);
 
@@ -212,10 +212,6 @@ impl LyricsService {
                     }
                 }
             }
-        }
-
-        for h in handles {
-            h.abort();
         }
 
         found

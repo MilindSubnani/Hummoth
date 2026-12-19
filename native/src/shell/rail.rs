@@ -3,11 +3,22 @@
 use super::{Shell, Tab};
 use crate::backend::CollectionId;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
+const NAV_IDS: [&str; 5] = ["nav-home", "nav-library", "nav-local", "nav-downloads", "nav-search"];
+
+pub(super) fn dragged_destination(shell: &Shell, ui: &Ui) -> Option<Id> {
+    if !shell.theme.nav_draggable() || shell.settings_ui.open || shell.full_open
+        || !NAV_IDS.iter().any(|name| ui.released_from(id(name))) {
+        return None;
+    }
+    let (x, y) = ui.input.pointer?;
+    NAV_IDS.into_iter().map(id).find(|key| ui.rect(*key).is_some_and(|rect| rect.contains(x, y)))
+}
+
 use crate::pages::Opened;
 use crate::theme::{
     bold, font, BORDER_SUBTLE, PANEL, PANEL_RADIUS, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY,
 };
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Ui};
 use crate::widgets::{bounce, hover};
 
 pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32) {
@@ -50,10 +61,11 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let nav = col()
         .w_full()
         .gap(4.0)
-        .child(nav_row(ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, expanded, label_alpha))
-        .child(nav_row(ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, expanded, label_alpha));
+        .child(nav_row(shell, ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, expanded, label_alpha))
+        .child(nav_row(shell, ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, expanded, label_alpha))
+        .child(nav_row(shell, ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, expanded, label_alpha))
+        .child(nav_row(shell, ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, expanded, label_alpha))
+        .child(nav_row(shell, ui, id("nav-downloads"), "Downloads", "download", shell.tab == Tab::Downloads, expanded, label_alpha));
 
     let mut playlists = col()
         .scroll_y(id("rail-scroll"))
@@ -137,15 +149,24 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
 
     let footer = col().w_full().gap(4.0).child(gear_btn).child(profile_btn);
 
-    let rail = col()
+    let glass = shell.theme.paint_glass(super::module_theme::accent(shell, ""), false);
+    let mut rail = col()
         .w_full()
         .h_full()
         .pad(top_pad, 8.0, 10.0, 8.0)
         .radius(PANEL_RADIUS)
-        .bg(PANEL)
+        .bg(if glass.is_some() { Color::TRANSPARENT } else { PANEL })
         .stroke(1.0, BORDER_SUBTLE)
-        .clip()
-        .child(header)
+        .clip();
+    if let Some(glass) = glass {
+        rail = rail.child(paint(move |p, rect| glass(p.scene, rect)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    }
+    let selected = [Tab::Home, Tab::Search, Tab::Library, Tab::Local, Tab::Downloads].iter().position(|tab| *tab == shell.tab);
+    let nav_top = top_pad + if expanded { 32.0 } else { 70.0 } + 21.0;
+    if let Some(bar) = selected.and_then(|index| shell.theme.bar(index, nav_top)) {
+        rail = rail.child(bar);
+    }
+    let rail = rail.child(header)
         .child(divider())
         .child(nav)
         .child(divider())
@@ -155,10 +176,13 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     ui.render(scene, text_system, rail, rect);
 }
 
-fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, expanded: bool, label_alpha: f32) -> El<'a> {
+#[allow(clippy::too_many_arguments)]
+fn nav_row<'a>(shell: &Shell, ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, expanded: bool, label_alpha: f32) -> El<'a> {
     let h = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.96);
-    let bg = if selected { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
+    let pose = shell.theme.nav_pose(ui, me, selected, super::settings_prefs::animations_enabled(&shell.settings));
+    let target = shell.theme.nav_draggable() && ui.hovered(me) && NAV_IDS.iter().any(|key| ui.dragging(id(key)));
+    let bg = if target || selected { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
     let fg = if selected { TEXT } else { TEXT_SECONDARY.lerp(TEXT, h) };
     row()
         .id(me)
@@ -172,7 +196,7 @@ fn nav_row<'a>(ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, se
         .no_shrink()
         .bg(bg)
         .scale(press)
-        .child(row().size(20.0, 20.0).center().no_shrink().child(icon(glyph, 17.0, fg)))
+        .child(row().size(20.0, 20.0).center().no_shrink().child(icon(glyph, 17.0, fg).scale(pose.scale).offset(pose.x, pose.y).opacity(pose.opacity)))
         .child_if(expanded, || text(label, bold(13.0, fg).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
 }
 
