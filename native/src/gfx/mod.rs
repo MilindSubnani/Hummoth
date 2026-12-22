@@ -113,26 +113,45 @@ fn gpu_attempts(windows: bool, requested: Option<wgpu::Backends>, env_power: Opt
     if force_software {
         return vec![GpuAttempt { backends: wgpu::Backends::PRIMARY, power: wgpu::PowerPreference::None, fallback: true }];
     }
+    // opengl before software so gpus without vulkan (intel hd 2000/3000 and similar) still draw on the gpu instead of llvmpipe
     vec![
         GpuAttempt { backends: wgpu::Backends::PRIMARY, power: pref, fallback: false },
         GpuAttempt { backends: wgpu::Backends::PRIMARY, power: alt, fallback: false },
+        GpuAttempt { backends: wgpu::Backends::GL, power: pref, fallback: false },
         GpuAttempt { backends: wgpu::Backends::PRIMARY, power: wgpu::PowerPreference::None, fallback: true },
     ]
 }
 
-// builds one isolated backend instance and defaults dx12 to windows builtin fxc so stray dxcompiler dlls on path never break startup
+// the gl backend needs the window's display connection up front or it refuses the surface
+fn instance_with_display<D>(backends: wgpu::Backends, display: D) -> wgpu::Instance
+where
+    D: winit::raw_window_handle::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+{
+    configure_instance(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(display)), backends)
+}
+
 fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
-    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    configure_instance(wgpu::InstanceDescriptor::new_without_display_handle_from_env(), backends)
+}
+
+// builds one isolated backend instance and defaults dx12 to windows builtin fxc so stray dxcompiler dlls on path never break startup
+fn configure_instance(mut desc: wgpu::InstanceDescriptor, backends: wgpu::Backends) -> wgpu::Instance {
     desc.backends = backends;
     desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc.with_env();
     wgpu::Instance::new(desc)
 }
 
 fn device_for(adapter: &wgpu::Adapter, on_error: Arc<dyn Fn(String) + Send + Sync>) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    // the ui uses no compute, so gl 3.3 / gles 3.0 gpus without compute shaders get the webgl2 limits instead of failing
+    let base_limits = if adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) {
+        wgpu::Limits::downlevel_defaults()
+    } else {
+        wgpu::Limits::downlevel_webgl2_defaults()
+    };
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("mochy"),
         required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        required_limits: base_limits.using_resolution(adapter.limits()),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         trace: wgpu::Trace::Off,
@@ -147,13 +166,13 @@ impl Gpu {
     // opens a window surface and gpu together, falling through backends cleanly when a driver or virtual display adapter refuses
     pub fn open_window<W>(window: W, prefs: &GpuPrefs, log: Arc<dyn Fn(&str) + Send + Sync>) -> Result<(Self, wgpu::Surface<'static>), String>
     where
-        W: Into<wgpu::SurfaceTarget<'static>> + Clone,
+        W: Into<wgpu::SurfaceTarget<'static>> + winit::raw_window_handle::HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
         let requested = prefs.backends.or_else(|| wgpu::Backends::from_env().filter(|b| !b.is_empty()));
         let attempts = gpu_attempts(cfg!(target_os = "windows"), requested, wgpu::PowerPreference::from_env(), prefs.software);
         let mut last_err = String::from("No compatible graphics adapter found.");
         for attempt in attempts {
-            let instance = instance_for(attempt.backends);
+            let instance = instance_with_display(attempt.backends, window.clone());
             let surface = match instance.create_surface(window.clone()) {
                 Ok(s) => s,
                 Err(e) => {
@@ -175,6 +194,11 @@ impl Gpu {
                     continue;
                 }
             };
+            if !attempt.fallback && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+                last_err = String::from("Only a software renderer was found.");
+                log(&format!("gpu try {:?} skipped software adapter {}", attempt.backends, adapter.get_info().name));
+                continue;
+            }
             if surface.get_capabilities(&adapter).formats.is_empty() {
                 last_err = String::from("This graphics adapter has no supported window formats.");
                 log(&format!("gpu try {:?} (fallback={}) had no surface formats", attempt.backends, attempt.fallback));
@@ -218,6 +242,10 @@ impl Gpu {
                     continue;
                 }
             };
+            if !attempt.fallback && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+                last_err = String::from("Only a software renderer was found.");
+                continue;
+            }
             match device_for(&adapter, Arc::new(|msg| eprintln!("{msg}"))) {
                 Ok((device, queue)) => return Ok(Self { instance, adapter, device, queue }),
                 Err(e) => last_err = e,
@@ -261,10 +289,13 @@ mod tests {
     #[test]
     fn non_windows_keeps_primary_backends_with_fallback() {
         let plan = gpu_attempts(false, None, None, false);
-        assert_eq!(plan.len(), 3);
-        assert!(plan.iter().all(|a| a.backends == wgpu::Backends::PRIMARY));
+        assert_eq!(plan.len(), 4);
+        assert_eq!(plan[0].backends, wgpu::Backends::PRIMARY);
         assert!(!plan[0].fallback);
-        assert!(plan[2].fallback);
+        assert_eq!(plan[2].backends, wgpu::Backends::GL);
+        assert!(!plan[2].fallback);
+        assert_eq!(plan[3].backends, wgpu::Backends::PRIMARY);
+        assert!(plan[3].fallback);
     }
 
     #[test]
