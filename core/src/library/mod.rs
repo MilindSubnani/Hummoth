@@ -408,6 +408,7 @@ pub struct LibrarySnapshot {
 pub struct Library {
     path: PathBuf,
     data: RwLock<StoreData>,
+    needs_recovery: std::sync::atomic::AtomicBool,
 }
 
 impl Library {
@@ -419,26 +420,32 @@ impl Library {
 
     // opens a library at a specific path without touching the user's real store
     pub fn open(path: PathBuf) -> Arc<Self> {
-        let data: StoreData = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let loaded = Self::read_store(&path);
+        let needs_recovery = std::sync::atomic::AtomicBool::new(loaded.is_err());
 
         Arc::new(Self {
             path,
-            data: RwLock::new(data),
+            data: RwLock::new(loaded.ok().flatten().unwrap_or_default()),
+            needs_recovery,
         })
+    }
+
+    fn read_store(path: &Path) -> std::io::Result<Option<StoreData>> {
+        match fs::read(path) {
+            Ok(raw) => serde_json::from_slice(&raw).map(Some).map_err(std::io::Error::other),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     // re-reads the library from disk, replacing what's in memory
     pub async fn reload(&self) {
-        let Ok(raw) = fs::read_to_string(&self.path) else {
-            return;
-        };
-        let Ok(parsed) = serde_json::from_str::<StoreData>(&raw) else {
-            return;
-        };
-        *self.data.write().await = parsed;
+        let mut data = self.data.write().await;
+        let loaded = Self::read_store(&self.path);
+        self.needs_recovery.store(loaded.is_err(), std::sync::atomic::Ordering::Relaxed);
+        if let Ok(Some(parsed)) = loaded {
+            *data = parsed;
+        }
     }
 
     fn now_ms() -> i64 {
@@ -485,18 +492,29 @@ impl Library {
         }
     }
 
-    async fn save(&self, store: &StoreData) {
-        if let Some(dir) = self.path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(store) {
-            // swap through a temp file so another app reading the library never sees half a write
-            let tmp = self.path.with_extension("json.tmp");
-            if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, &self.path).is_ok() {
-                return;
+    fn save(&self, store: &StoreData) -> Result<(), String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let io_error = |e| format!("Couldn't save the library: {e}");
+        let json = serde_json::to_vec_pretty(store).map_err(|e| format!("Couldn't encode the library: {e}"))?;
+        if self.needs_recovery.load(Relaxed) {
+            match fs::read(&self.path) {
+                Ok(bytes) => {
+                    let backup = self.path.with_extension(format!("recovery-{}.json", uuid::Uuid::new_v4()));
+                    crate::storage::atomic_write(&backup, &bytes).map_err(io_error)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error(e)),
             }
-            let _ = fs::write(&self.path, json);
         }
+        crate::storage::atomic_write(&self.path, &json).map_err(io_error)?;
+        self.needs_recovery.store(false, Relaxed);
+        Ok(())
+    }
+
+    fn commit(&self, current: &mut StoreData, next: StoreData) -> Result<(), String> {
+        self.save(&next)?;
+        *current = next;
+        Ok(())
     }
 
     fn upsert_song<'a>(store: &'a mut StoreData, song: &SongItem) -> &'a mut LibrarySong {
@@ -549,8 +567,9 @@ impl Library {
         }
     }
 
-    pub async fn toggle_like(&self, song: SongItem) -> bool {
-        let mut store = self.data.write().await;
+    pub async fn toggle_like(&self, song: SongItem) -> Result<bool, String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let now = Self::now_ms();
         let entry = Self::upsert_song(&mut store, &song);
         let is_liked = if entry.liked_at.is_some() {
@@ -563,13 +582,14 @@ impl Library {
         if Self::journaled(&song) {
             Self::journal(&mut store, if is_liked { "like" } else { "unlike" }, &song.id, now, 0);
         }
-        self.save(&store).await;
-        is_liked
+        self.commit(&mut current, store)?;
+        Ok(is_liked)
     }
 
     // at is when it started, the same moment record_listen later sends to the devices, so a play that comes back from one is known as this one
-    pub async fn record_play(&self, song: SongItem, at: i64) {
-        let mut store = self.data.write().await;
+    pub async fn record_play(&self, song: SongItem, at: i64) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let entry = Self::upsert_song(&mut store, &song);
         entry.last_played_at = Some(at);
         entry.play_count += 1;
@@ -578,7 +598,8 @@ impl Library {
             played_at: at,
             play_time: 0,
         });
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
     fn pending_path(&self) -> PathBuf {
@@ -601,29 +622,33 @@ impl Library {
     }
 
     // a song the app closed in the middle of last time, counted now as the listen it was
-    pub async fn finish_pending_listen(&self) {
-        let pending = self.read_pending();
-        let _ = fs::remove_file(self.pending_path());
-        if let Some(p) = pending {
-            self.record_listen(p.song, p.started_at, p.listened_ms).await;
+    pub async fn finish_pending_listen(&self) -> Result<(), String> {
+        if let Some(p) = self.read_pending() {
+            self.record_listen(p.song, p.started_at, p.listened_ms).await?;
+        }
+        Ok(())
+    }
+
+    fn clear_pending_listen(&self, song_id: &str, started_at: i64) {
+        if self.read_pending().is_some_and(|p| p.started_at == started_at && p.song.id == song_id) {
+            let _ = fs::remove_file(self.pending_path());
         }
     }
 
     // a play that's over, how long it was really heard, which is what the other devices count towards their stats
-    pub async fn record_listen(&self, song: SongItem, started_at: i64, listened_ms: i64) {
-        // this listen is over, so what was saved of it while it played isn't needed any more
-        if self.read_pending().is_some_and(|p| p.started_at == started_at && p.song.id == song.id) {
-            let _ = fs::remove_file(self.pending_path());
-        }
+    pub async fn record_listen(&self, song: SongItem, started_at: i64, listened_ms: i64) -> Result<(), String> {
         let skipped = is_skip(&song, listened_ms);
         if listened_ms < 5_000 && !skipped {
-            return;
+            self.clear_pending_listen(&song.id, started_at);
+            return Ok(());
         }
-        let mut store = self.data.write().await;
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         // the play it started with; one that already has its time was counted by an earlier call (a checkpoint racing the song's end)
         let event = store.events.iter().rposition(|e| e.song_id == song.id && e.played_at == started_at);
         if event.is_some_and(|i| store.events[i].play_time > 0) {
-            return;
+            self.clear_pending_listen(&song.id, started_at);
+            return Ok(());
         }
         if skipped {
             let artists = song.artists.iter().map(|a| a.name.clone()).collect();
@@ -643,7 +668,9 @@ impl Library {
                 Self::journal(&mut store, "play", &song.id, started_at, listened_ms);
             }
         }
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        self.clear_pending_listen(&song.id, started_at);
+        Ok(())
     }
 
     // what the recommendations need, read in one go so home builds its rows without holding the library
@@ -738,18 +765,21 @@ impl Library {
     }
 
     // entries every device already has can go
-    pub async fn prune_journal(&self, delivered_to_all: u64) {
-        let mut store = self.data.write().await;
+    pub async fn prune_journal(&self, delivered_to_all: u64) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let before = store.journal.len();
         store.journal.retain(|e| e.seq > delivered_to_all);
         if store.journal.len() != before {
-            self.save(&store).await;
+            self.commit(&mut current, store)?;
         }
+        Ok(())
     }
 
     // folds in a paired device's library, its likes and plays count here, its playlists show read-only, and a like it took back is taken back here too
-    pub async fn apply_remote(&self, device_id: &str, device_name: &str, remote: RemoteLibrary, last_sync_at: i64) -> usize {
-        let mut store = self.data.write().await;
+    pub async fn apply_remote(&self, device_id: &str, device_name: &str, remote: RemoteLibrary, last_sync_at: i64) -> Result<usize, String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let now = Self::now_ms();
         let mut referenced: HashSet<String> = HashSet::new();
         referenced.extend(remote.liked.iter().map(|(id, _)| id.clone()));
@@ -794,30 +824,32 @@ impl Library {
         store.mirrored.retain(|p| p.device_id != device_id);
         let mdir = self.mirrored_covers_dir();
         let mut kept_covers: HashSet<String> = HashSet::new();
+        let mut new_covers = Vec::new();
         for p in remote.playlists {
             let ids: Vec<String> = p.song_ids.into_iter().filter(|id| store.songs.contains_key(id)).collect();
             if ids.is_empty() {
                 continue;
             }
             let cover = if let Some(bytes) = p.cover_bytes.filter(|b| !b.is_empty()) {
-                let _ = fs::create_dir_all(&mdir);
                 let safe_dev: String = device_id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
                 let safe_pid: String = p.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
                 let ext = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) { "png" } else if bytes.starts_with(b"RIFF") { "webp" } else { "jpg" };
-                let dest = mdir.join(format!("{safe_dev}.{safe_pid}.{ext}"));
-                if fs::write(&dest, &bytes).is_ok() {
-                    let s = dest.to_string_lossy().into_owned();
-                    kept_covers.insert(s.clone());
-                    Some(s)
+                let fingerprint = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, ring::digest::digest(&ring::digest::SHA256, &bytes));
+                let dest = mdir.join(format!("{safe_dev}.{safe_pid}.{fingerprint}.{ext}"));
+                if dest.is_file() {
+                    Some(dest.to_string_lossy().into_owned())
+                } else if crate::storage::atomic_write(&dest, &bytes).is_ok() {
+                    new_covers.push(dest.clone());
+                    Some(dest.to_string_lossy().into_owned())
                 } else {
                     p.cover
                 }
             } else {
-                if let Some(c) = &p.cover {
-                    kept_covers.insert(c.clone());
-                }
                 p.cover
             };
+            if let Some(c) = &cover {
+                kept_covers.insert(c.clone());
+            }
             store.mirrored.push(MirroredPlaylist {
                 id: format!("link:{}:{}", device_id, p.id),
                 device_id: device_id.to_string(),
@@ -828,12 +860,6 @@ impl Library {
                 description: p.description,
             });
         }
-        for old in old_covers {
-            if !kept_covers.contains(&old) && Path::new(&old).starts_with(&mdir) {
-                let _ = fs::remove_file(&old);
-            }
-        }
-
         let mut have: HashSet<(String, i64)> = store.events.iter().map(|e| (e.song_id.clone(), e.played_at)).collect();
         let mut added = Vec::new();
         for (id, at, play_time) in remote.events {
@@ -856,13 +882,24 @@ impl Library {
             let drop = store.events.len() - MAX_EVENTS;
             store.events.drain(..drop);
         }
-        self.save(&store).await;
-        changed
+        if let Err(error) = self.commit(&mut current, store) {
+            for cover in new_covers {
+                let _ = fs::remove_file(cover);
+            }
+            return Err(error);
+        }
+        for old in old_covers {
+            if !kept_covers.contains(&old) && Path::new(&old).parent() == Some(mdir.as_path()) {
+                let _ = fs::remove_file(old);
+            }
+        }
+        Ok(changed)
     }
 
     // a device pushed what happened on it, the songs it mentions, its plays, its likes and unlikes
-    pub async fn apply_changes(&self, changes: IncomingChanges) {
-        let mut store = self.data.write().await;
+    pub async fn apply_changes(&self, changes: IncomingChanges) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let now = Self::now_ms();
         for song in &changes.songs {
             Self::upsert_song(&mut store, song);
@@ -893,7 +930,8 @@ impl Library {
             store.events.push(PlayEvent { song_id: id, played_at: at, play_time });
         }
         store.events.sort_by_key(|e| e.played_at);
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
     // this library for another computer running mochy, likes, playlists and the last months of plays
@@ -948,25 +986,27 @@ impl Library {
         serde_json::json!({ "songs": songs, "liked": liked, "playlists": playlists, "events": events })
     }
 
-    pub async fn forget_device(&self, device_id: &str) {
-        let mut store = self.data.write().await;
+    pub async fn forget_device(&self, device_id: &str) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let mdir = self.mirrored_covers_dir();
-        for p in store.mirrored.iter().filter(|p| p.device_id == device_id) {
-            if let Some(c) = &p.cover {
-                if Path::new(c).starts_with(&mdir) {
-                    let _ = fs::remove_file(c);
-                }
-            }
-        }
+        let covers: Vec<_> = store.mirrored.iter().filter(|p| p.device_id == device_id).filter_map(|p| p.cover.clone()).collect();
         store.mirrored.retain(|p| p.device_id != device_id);
         let prefix = format!("link:{device_id}:");
         store.shown_mirrored.retain(|id| !id.starts_with(&prefix));
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        for cover in covers {
+            if Path::new(&cover).parent() == Some(mdir.as_path()) {
+                let _ = fs::remove_file(cover);
+            }
+        }
+        Ok(())
     }
 
     // puts a device's playlist among the listener's own playlists, or takes it back out; true when it's now shown
-    pub async fn toggle_in_my_playlists(&self, id: &str) -> bool {
-        let mut store = self.data.write().await;
+    pub async fn toggle_in_my_playlists(&self, id: &str) -> Result<bool, String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let shown = if let Some(at) = store.shown_mirrored.iter().position(|s| s == id) {
             store.shown_mirrored.remove(at);
             false
@@ -974,13 +1014,14 @@ impl Library {
             store.shown_mirrored.push(id.to_string());
             true
         };
-        self.save(&store).await;
-        shown
+        self.commit(&mut current, store)?;
+        Ok(shown)
     }
 
     // the id is picked before the playlist exists, so a generated cover previewed while it's being made looks the same once it's saved
-    pub async fn create_playlist(&self, id: String, name: String, description: Option<String>, cover: Option<String>) -> LocalPlaylist {
-        let mut store = self.data.write().await;
+    pub async fn create_playlist(&self, id: String, name: String, description: Option<String>, cover: Option<String>) -> Result<LocalPlaylist, String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         let playlist = LocalPlaylist {
             id,
             name,
@@ -992,73 +1033,83 @@ impl Library {
             extra: HashMap::new(),
         };
         store.playlists.push(playlist.clone());
-        self.save(&store).await;
-        playlist
+        self.commit(&mut current, store)?;
+        Ok(playlist)
     }
 
     // saves a generated style key or picked cover path, or clears it back to the songs' covers
-    pub async fn set_playlist_cover(&self, id: &str, cover: Option<String>) -> bool {
+    pub async fn set_playlist_cover(&self, id: &str, cover: Option<String>) -> Result<bool, String> {
         let next = cover.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
         let old = {
-            let mut store = self.data.write().await;
+            let mut current = self.data.write().await;
+            let mut store = current.clone();
             let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) else {
-                return false;
+                return Ok(false);
             };
             let prev = p.cover.clone();
             p.cover = next.clone();
-            self.save(&store).await;
+            self.commit(&mut current, store)?;
             prev
         };
         if old != next {
             self.remove_managed_cover(old.as_deref());
         }
-        true
+        Ok(true)
     }
 
-    pub async fn edit_playlist(&self, id: &str, name: String, description: Option<String>) {
-        let mut store = self.data.write().await;
+    pub async fn edit_playlist(&self, id: &str, name: String, description: Option<String>) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
             p.name = name;
             p.description = description;
-            self.save(&store).await;
+            self.commit(&mut current, store)?;
         }
+        Ok(())
     }
 
     // a song dragged onto another's spot in one of your playlists, found by id since the page leaves out songs the library no longer has
-    pub async fn move_in_playlist(&self, id: &str, song_id: &str, onto: &str) {
-        let mut store = self.data.write().await;
-        let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) else { return };
-        let (Some(from), Some(to)) = (p.song_ids.iter().position(|s| s == song_id), p.song_ids.iter().position(|s| s == onto)) else { return };
+    pub async fn move_in_playlist(&self, id: &str, song_id: &str, onto: &str) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
+        let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) else { return Ok(()) };
+        let (Some(from), Some(to)) = (p.song_ids.iter().position(|s| s == song_id), p.song_ids.iter().position(|s| s == onto)) else { return Ok(()) };
         if from == to {
-            return;
+            return Ok(());
         }
         let song = p.song_ids.remove(from);
         p.song_ids.insert(to, song);
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
-    pub async fn toggle_pin(&self, id: &str) {
-        let mut store = self.data.write().await;
+    pub async fn toggle_pin(&self, id: &str) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == id) {
             p.is_pinned = !p.is_pinned;
-            self.save(&store).await;
+            self.commit(&mut current, store)?;
         }
+        Ok(())
     }
 
-    pub async fn delete_playlist(&self, id: &str) {
+    pub async fn delete_playlist(&self, id: &str) -> Result<(), String> {
         let old = {
-            let mut store = self.data.write().await;
+            let mut current = self.data.write().await;
+            let mut store = current.clone();
             let prev = store.playlists.iter().find(|p| p.id == id).and_then(|p| p.cover.clone());
             store.playlists.retain(|p| p.id != id);
-            self.save(&store).await;
+            self.commit(&mut current, store)?;
             prev
         };
         self.remove_managed_cover(old.as_deref());
+        Ok(())
     }
 
     // songs into a playlist, a whole album or playlist at once, saved once instead of once per song, and songs already there are left where they are
-    pub async fn add_all_to_playlist(&self, songs: Vec<SongItem>, playlist_id: &str) {
-        let mut store = self.data.write().await;
+    pub async fn add_all_to_playlist(&self, songs: Vec<SongItem>, playlist_id: &str) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         for song in &songs {
             Self::upsert_song(&mut store, song);
         }
@@ -1069,31 +1120,40 @@ impl Library {
                 }
             }
         }
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
-    pub async fn remove_from_playlist(&self, song_id: &str, playlist_id: &str) {
-        let mut store = self.data.write().await;
+    pub async fn remove_from_playlist(&self, song_id: &str, playlist_id: &str) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         if let Some(p) = store.playlists.iter_mut().find(|p| p.id == playlist_id) {
             p.song_ids.retain(|id| id != song_id);
         }
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
-    pub async fn clear_history(&self) {
-        let mut store = self.data.write().await;
+    pub async fn clear_history(&self) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         store.events.clear();
         for song in store.songs.values_mut() {
             song.last_played_at = None;
             song.play_count = 0;
         }
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
-    pub async fn save_session(&self, session: PlayerSession) {
+    pub async fn save_session(&self, session: PlayerSession) -> Result<(), String> {
         let mut store = self.data.write().await;
-        store.session = Some(session);
-        self.save(&store).await;
+        let previous = store.session.replace(session);
+        let result = self.save(&store);
+        if result.is_err() {
+            store.session = previous;
+        }
+        result
     }
 
     pub async fn get_session(&self) -> Option<PlayerSession> {
@@ -1104,15 +1164,22 @@ impl Library {
         self.data.read().await.settings.clone()
     }
 
-    pub async fn update_settings(&self, settings: AppSettings) -> AppSettings {
+    pub async fn update_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
         let mut store = self.data.write().await;
-        store.settings = settings.clone();
-        self.save(&store).await;
-        settings
+        let previous = std::mem::replace(&mut store.settings, settings.clone());
+        if let Err(error) = self.save(&store) {
+            store.settings = previous;
+            return Err(error);
+        }
+        Ok(settings)
     }
 
     pub fn store_size_bytes(&self) -> u64 {
         fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+    }
+
+    pub fn needs_recovery(&self) -> bool {
+        self.needs_recovery.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub async fn export_json(&self) -> Result<String, String> {
@@ -1135,6 +1202,7 @@ impl Library {
 
     pub async fn import_json(&self, raw: &str) -> Result<LibrarySnapshot, String> {
         let mut parsed: StoreData = serde_json::from_str(raw).map_err(|e| format!("Invalid backup file: {}", e))?;
+        let mut imported_covers = Vec::new();
         if let Some(serde_json::Value::Object(map)) = parsed.extra.remove("playlistCoverData") {
             let dir = self.covers_dir();
             let _ = fs::create_dir_all(&dir);
@@ -1142,9 +1210,10 @@ impl Library {
                 if let Some(uri) = map.get(&p.id).and_then(|v| v.as_str()) {
                     if let Some((bytes, ext)) = decode_data_uri(uri) {
                         let safe: String = p.id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-                        let dest = dir.join(format!("img.{safe}.restored.{ext}"));
-                        if fs::write(&dest, &bytes).is_ok() {
+                        let dest = dir.join(format!("img.{safe}.restored-{}.{ext}", uuid::Uuid::new_v4()));
+                        if crate::storage::atomic_write(&dest, &bytes).is_ok() {
                             p.cover = Some(dest.to_string_lossy().into_owned());
+                            imported_covers.push(dest);
                         }
                     }
                 }
@@ -1152,8 +1221,12 @@ impl Library {
         }
         {
             let mut store = self.data.write().await;
-            *store = parsed;
-            self.save(&store).await;
+            if let Err(error) = self.commit(&mut store, parsed) {
+                for cover in imported_covers {
+                    let _ = fs::remove_file(cover);
+                }
+                return Err(error);
+            }
         }
         Ok(self.snapshot().await)
     }
@@ -1380,15 +1453,17 @@ impl Library {
     }
 
     // saves or clears a per-song lyrics timing offset in milliseconds
-    pub async fn set_lyrics_offset(&self, song_id: &str, offset_ms: i32) {
+    pub async fn set_lyrics_offset(&self, song_id: &str, offset_ms: i32) -> Result<(), String> {
         let clamped = offset_ms.clamp(-15_000, 15_000);
-        let mut store = self.data.write().await;
+        let mut current = self.data.write().await;
+        let mut store = current.clone();
         if clamped == 0 {
             store.lyrics_offsets.remove(song_id);
         } else {
             store.lyrics_offsets.insert(song_id.to_string(), clamped);
         }
-        self.save(&store).await;
+        self.commit(&mut current, store)?;
+        Ok(())
     }
 
     pub async fn songs_by_ids(&self, ids: &[String]) -> Vec<SongItem> {
@@ -1508,6 +1583,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_write_keeps_in_memory_and_persisted_favorites() {
+        let dir = temp_dir("blocked-save");
+        let path = dir.join("Library.json");
+        let lib = Library::open(path.clone());
+        assert!(lib.toggle_like(yt_song("existing", 90)).await.unwrap());
+        let previous = dir.join("previous.json");
+        fs::rename(&path, &previous).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(lib.toggle_like(yt_song("unsaved", 90)).await.is_err());
+        assert!(!lib.is_liked("unsaved").await);
+        assert!(lib.is_liked("existing").await);
+        fs::remove_dir(&path).unwrap();
+        fs::rename(previous, &path).unwrap();
+        assert!(Library::open(path).is_liked("existing").await);
+    }
+
+    #[tokio::test]
+    async fn preserves_the_original_bytes_of_a_corrupt_library() {
+        let dir = temp_dir("recovery");
+        let path = dir.join("Library.json");
+        let corrupt = b"{\"playlists\":[";
+        fs::write(&path, corrupt).unwrap();
+        let lib = Library::open(path.clone());
+        assert!(lib.needs_recovery());
+        lib.toggle_like(yt_song("new", 90)).await.unwrap();
+        assert!(Library::open(path).is_liked("new").await);
+        let backup = fs::read_dir(dir).unwrap().flatten().find(|entry| entry.file_name().to_string_lossy().contains("recovery-")).unwrap();
+        assert_eq!(fs::read(backup.path()).unwrap(), corrupt);
+    }
+
+    #[tokio::test]
     async fn a_device_playlist_stays_in_my_playlists_across_syncs() {
         let dir = temp_dir("shown-mirrored");
         let path = dir.join("Library.json");
@@ -1528,21 +1634,21 @@ mod tests {
             playlists: vec![RemotePlaylist { id: "gym".into(), name: "Gym".into(), song_ids: vec!["s1".into()], cover: None, description: None, cover_bytes: None }],
             ..RemoteLibrary::default()
         };
-        lib.apply_remote("phone", "Pixel", remote(), 0).await;
+        lib.apply_remote("phone", "Pixel", remote(), 0).await.unwrap();
         let id = "link:phone:gym";
         assert!(!lib.snapshot().await.device_playlists[0].in_my_playlists);
 
-        assert!(lib.toggle_in_my_playlists(id).await);
-        lib.apply_remote("phone", "Pixel", remote(), 1).await;
+        assert!(lib.toggle_in_my_playlists(id).await.unwrap());
+        lib.apply_remote("phone", "Pixel", remote(), 1).await.unwrap();
         assert!(lib.snapshot().await.device_playlists[0].in_my_playlists, "a sync replaces the mirrors but keeps the choice");
         assert!(Library::open(path.clone()).snapshot().await.device_playlists[0].in_my_playlists, "the choice is saved");
 
-        assert!(!lib.toggle_in_my_playlists(id).await);
+        assert!(!lib.toggle_in_my_playlists(id).await.unwrap());
         assert!(!lib.snapshot().await.device_playlists[0].in_my_playlists);
 
-        lib.toggle_in_my_playlists(id).await;
-        lib.forget_device("phone").await;
-        lib.apply_remote("phone", "Pixel", remote(), 2).await;
+        lib.toggle_in_my_playlists(id).await.unwrap();
+        lib.forget_device("phone").await.unwrap();
+        lib.apply_remote("phone", "Pixel", remote(), 2).await.unwrap();
         assert!(!lib.snapshot().await.device_playlists[0].in_my_playlists, "unpairing clears the device's choices");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1569,7 +1675,7 @@ mod tests {
         assert_eq!(snap.playlists.len(), 1);
         assert_eq!(snap.playlists[0].cover, None);
 
-        assert!(lib.set_playlist_cover("p1", Some("bl".into())).await);
+        assert!(lib.set_playlist_cover("p1", Some("bl".into())).await.unwrap());
         let reloaded = Library::open(path.clone());
         let snap2 = reloaded.snapshot().await;
         assert_eq!(snap2.playlists[0].cover.as_deref(), Some("bl"));
@@ -1587,7 +1693,7 @@ mod tests {
         let dir = temp_dir("cleanup");
         let path = dir.join("Library.json");
         let lib = Library::open(path.clone());
-        let created = lib.create_playlist(new_playlist_id(), "Road trip".into(), None, None).await;
+        let created = lib.create_playlist(new_playlist_id(), "Road trip".into(), None, None).await.unwrap();
 
         let covers = lib.covers_dir();
         fs::create_dir_all(&covers).unwrap();
@@ -1596,14 +1702,14 @@ mod tests {
         fs::write(&first, b"a").unwrap();
         fs::write(&second, b"b").unwrap();
 
-        assert!(lib.set_playlist_cover(&created.id, Some(first.to_string_lossy().into_owned())).await);
+        assert!(lib.set_playlist_cover(&created.id, Some(first.to_string_lossy().into_owned())).await.unwrap());
         assert!(first.exists());
 
-        assert!(lib.set_playlist_cover(&created.id, Some(second.to_string_lossy().into_owned())).await);
+        assert!(lib.set_playlist_cover(&created.id, Some(second.to_string_lossy().into_owned())).await.unwrap());
         assert!(!first.exists());
         assert!(second.exists());
 
-        assert!(lib.set_playlist_cover(&created.id, None).await);
+        assert!(lib.set_playlist_cover(&created.id, None).await.unwrap());
         assert!(!second.exists());
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(saved["playlists"][0].get("cover").is_none());
@@ -1630,10 +1736,10 @@ mod tests {
         let dir = temp_dir("listen");
         let lib = Library::open(dir.join("Library.json"));
         let at = Library::now_ms() - 120_000;
-        lib.record_play(yt_song("a", 200), at).await;
-        lib.record_listen(yt_song("a", 200), at, 95_000).await;
+        lib.record_play(yt_song("a", 200), at).await.unwrap();
+        lib.record_listen(yt_song("a", 200), at, 95_000).await.unwrap();
         // a checkpoint that lost the race with the song's end doesn't count it twice
-        lib.record_listen(yt_song("a", 200), at, 95_000).await;
+        lib.record_listen(yt_song("a", 200), at, 95_000).await.unwrap();
         let (entries, _, _) = lib.journal_since(0).await;
         assert_eq!(entries.len(), 1);
         assert_eq!((entries[0].at, entries[0].play_time), (at, 95_000));
@@ -1644,7 +1750,7 @@ mod tests {
         drop(store);
         // the same play coming back from the phone is the one already here
         let remote = RemoteLibrary { events: vec![("a".into(), at, 95_000)], ..Default::default() };
-        lib.apply_remote("phone", "Phone", remote, 1).await;
+        lib.apply_remote("phone", "Phone", remote, 1).await.unwrap();
         assert_eq!(lib.data.read().await.events.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1656,17 +1762,17 @@ mod tests {
         let at = Library::now_ms() - 60_000;
         {
             let lib = Library::open(path.clone());
-            lib.record_play(yt_song("b", 240), at).await;
+            lib.record_play(yt_song("b", 240), at).await.unwrap();
             lib.checkpoint_listen(&PendingListen { song: yt_song("b", 240), started_at: at, listened_ms: 60_000 });
         }
         let lib = Library::open(path);
-        lib.finish_pending_listen().await;
+        lib.finish_pending_listen().await.unwrap();
         let (entries, _, _) = lib.journal_since(0).await;
         assert_eq!(entries.len(), 1);
         assert_eq!((entries[0].song_id.as_str(), entries[0].at, entries[0].play_time), ("b", at, 60_000));
         assert!(!dir.join("PendingListen.json").exists());
         // nothing left over to count again
-        lib.finish_pending_listen().await;
+        lib.finish_pending_listen().await.unwrap();
         assert_eq!(lib.journal_since(0).await.0.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1682,7 +1788,7 @@ mod tests {
             events: vec![("c".into(), now - 1_000, 120_000), ("d".into(), now - 2_000, 0)],
             ..Default::default()
         };
-        lib.apply_remote("phone", "Phone", remote, 0).await;
+        lib.apply_remote("phone", "Phone", remote, 0).await.unwrap();
         let recap = lib.snapshot().await.recap;
         // start of month could fall between the two, only check when both are in it
         if recap.plays == 2 {

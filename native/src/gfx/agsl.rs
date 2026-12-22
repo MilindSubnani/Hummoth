@@ -40,6 +40,10 @@ const TYPE_MAP: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn transpile(source: &str) -> Result<Transpiled, String> {
+    transpile_with_alpha(source, false)
+}
+
+pub(crate) fn transpile_with_alpha(source: &str, straight_alpha: bool) -> Result<Transpiled, String> {
     let clean = strip_comments(source);
     let (body, decls) = pull_uniforms(&clean);
 
@@ -94,6 +98,10 @@ pub(crate) fn transpile(source: &str) -> Result<Transpiled, String> {
     glsl.push_str(&body);
     glsl.push_str("\nvoid main() {\n    _agsl_frag_coord = _agsl_p;\n");
     glsl.push_str(if takes_coord { "    _agsl_out = _agsl_main(_agsl_p);\n" } else { "    _agsl_out = _agsl_main();\n" });
+    // The compositor expects premultiplied RGB even from modules using straight colors.
+    if straight_alpha {
+        glsl.push_str("    _agsl_out.rgb *= _agsl_out.a;\n");
+    }
     glsl.push_str("}\n");
     Ok(Transpiled { glsl, inputs })
 }

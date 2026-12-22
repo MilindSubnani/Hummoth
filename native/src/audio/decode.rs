@@ -7,7 +7,7 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
@@ -26,11 +26,11 @@ const CHUNK: usize = 1024;
 const NEXT_READY_BYTES: usize = 192 * 1024;
 
 pub(crate) enum Command {
-    Load { buffer: Arc<StreamBuffer>, gain: f32, duration: f64 },
+    Load { buffer: Arc<StreamBuffer>, gain: f32, duration: f64, position: f64, generation: u64 },
     // the song to fade into (or follow with no gap) once this one nears its end
     Queue { buffer: Arc<StreamBuffer>, gain: f32, duration: f64 },
     Unqueue,
-    Seek(f64),
+    Seek(f64, Option<Sender<bool>>),
     Stop,
 }
 
@@ -129,19 +129,30 @@ pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: 
 impl Decoder {
     fn obey(&mut self, command: Command) {
         match command {
-            Command::Load { buffer, gain, duration } => {
+            Command::Load { buffer, gain, duration, position, generation } => {
                 self.ready.clear();
                 self.fade = None;
                 self.queued = None;
+                self.current = None;
                 self.flush(0.0);
                 self.shared.decoded_all.store(false, Ordering::Release);
                 self.shared.ended.store(false, Ordering::Release);
                 self.current = match open(buffer.clone(), self.rate) {
-                    Ok(session) => {
+                    Ok(mut session) => {
+                        if position > 0.0 && !session.seek(position) {
+                            if !buffer.dropped() {
+                                self.shared.fail("Couldn't start this song at the requested position.".into());
+                            }
+                            return;
+                        }
+                        if position > 0.0 {
+                            self.flush(position);
+                        }
                         if let Ok(mut slot) = self.shared.decoded.lock() {
                             *slot = session.meta.clone();
                         }
-                        Some(Track { session, buffer, gain, duration, frames: 0 })
+                        self.shared.loaded_generation.store(generation, Ordering::Release);
+                        Some(Track { session, buffer, gain, duration, frames: (position * self.rate as f64) as u64 })
                     }
                     // a song skipped while it was still opening goes quietly, or its error would land on the next one
                     Err(e) => {
@@ -162,7 +173,7 @@ impl Decoder {
                     self.queued = None;
                 }
             }
-            Command::Seek(seconds) => {
+            Command::Seek(seconds, result) => {
                 // a switch the speaker hasn't reached yet happens now, so the ui and the sound agree on which song this seek is in
                 if self.shared.switch_at.swap(u64::MAX, Ordering::AcqRel) != u64::MAX {
                     self.shared.switched.store(true, Ordering::Release);
@@ -171,13 +182,19 @@ impl Decoder {
                 if let Some(fade) = self.fade.take() {
                     self.queued = Some(Queued { buffer: fade.next.buffer, gain: fade.next.gain, duration: fade.next.duration });
                 }
+                let mut positioned = false;
                 if let Some(track) = &mut self.current {
                     self.ready.clear();
-                    track.session.seek(seconds);
-                    track.frames = (seconds * self.rate as f64) as u64;
-                    self.flush(seconds);
-                    self.shared.decoded_all.store(false, Ordering::Release);
-                    self.shared.ended.store(false, Ordering::Release);
+                    if track.session.seek(seconds) {
+                        track.frames = (seconds * self.rate as f64) as u64;
+                        self.flush(seconds);
+                        self.shared.decoded_all.store(false, Ordering::Release);
+                        self.shared.ended.store(false, Ordering::Release);
+                        positioned = !self.shared.flush.load(Ordering::Acquire);
+                    }
+                }
+                if let Some(result) = result {
+                    let _ = result.send(positioned);
                 }
             }
             Command::Stop => {
@@ -360,6 +377,12 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
+pub(super) fn verify(buffer: Arc<StreamBuffer>) -> Result<(), String> {
+    let mut decoder = open(buffer, 48_000)?;
+    decoder.next_stereo().filter(|samples| !samples.is_empty())
+        .map(|_| ()).ok_or_else(|| "The downloaded file has no playable audio.".into())
+}
+
 fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
     let failed = buffer.clone();
     let source = MediaSourceStream::new(Box::new(Reader::new(buffer)), MediaSourceStreamOptions::default());
@@ -397,16 +420,16 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
 }
 
 impl Session {
-    fn seek(&mut self, seconds: f64) {
-        let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else { return };
-        if let Ok(seeked) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
-            self.skip = seeked.required_ts.get().saturating_sub(seeked.actual_ts.get()) as u64;
-        }
+    fn seek(&mut self, seconds: f64) -> bool {
+        let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else { return false };
+        let Ok(seeked) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) else { return false };
+        self.skip = seeked.required_ts.get().saturating_sub(seeked.actual_ts.get()) as u64;
         self.decoder.reset();
         self.pending.clear();
         if let Some(r) = &mut self.resampler {
             r.reset();
         }
+        true
     }
 
     // the next stretch of the song as interleaved stereo at the speaker's rate, or none at the end

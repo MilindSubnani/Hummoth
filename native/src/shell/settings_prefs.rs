@@ -113,7 +113,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Autoplay", keywords: "endless radio infinite continue", cat: Category::Playback, sub: None },
     SearchEntry { title: "Crossfade", keywords: "transition gapless fade blend mix audio lab", cat: Category::AudioLab, sub: Some("transition") },
     SearchEntry { title: "Lyrics source", keywords: "provider auto apple musixmatch lrclib", cat: Category::NowPlaying, sub: None },
-    SearchEntry { title: "Player style", keywords: "square cover edge full player look lyrics fade", cat: Category::NowPlaying, sub: None },
+    SearchEntry { title: "Player style", keywords: "square cover edge full player look lyrics fade estilo del reproductor cuadrado de borde a borde", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Discord", keywords: "rich presence status rpc", cat: Category::Integrations, sub: Some("discord") },
     SearchEntry { title: "Last.fm", keywords: "scrobble lastfm audioscrobbler", cat: Category::Integrations, sub: Some("lastfm") },
     SearchEntry { title: "ListenBrainz", keywords: "scrobble listenbrainz", cat: Category::Integrations, sub: Some("listenbrainz") },
@@ -129,7 +129,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
-    SearchEntry { title: "Language", keywords: "language korean english 한국어 언어", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Language", keywords: "language idioma langue sistema korean english spanish french portuguese 한국어 언어 español français português", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Background restriction", keywords: "background ram memory battery sleep light low power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Hide explicit songs", keywords: "explicit filter home", cat: Category::Behavior, sub: None },
     #[cfg(target_os = "linux")]
@@ -298,7 +298,7 @@ pub(crate) fn hangul_readings(s: &AppSettings) -> bool {
     pref_bool(s, &["nowPlaying", "hangulReadings"], crate::i18n::korean())
 }
 
-// "system", "en" or "ko"
+// "system", "en", "ko", "es", "fr", "pt-BR"
 pub(crate) fn language(s: &AppSettings) -> &str {
     pref_str(s, &["behavior", "language"], "system")
 }
@@ -457,8 +457,9 @@ pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
     SEARCH_INDEX
         .iter()
         .filter(|e| {
+            let translated = |s: &str| crate::i18n::tr_exact(s).is_some_and(|t| t.to_lowercase().contains(&q));
             let ko = |s: &str| crate::i18n::ko(s).is_some_and(|k| k.contains(&q));
-            e.title.to_lowercase().contains(&q) || e.keywords.to_lowercase().contains(&q) || e.cat.label().to_lowercase().contains(&q) || ko(e.title) || ko(e.cat.label())
+            e.title.to_lowercase().contains(&q) || e.keywords.to_lowercase().contains(&q) || e.cat.label().to_lowercase().contains(&q) || translated(e.title) || translated(e.cat.label()) || ko(e.title) || ko(e.cat.label())
         })
         .collect()
 }
@@ -466,6 +467,21 @@ pub(crate) fn search_matches(query: &str) -> Vec<&'static SearchEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_default_preserves_explicit_languages_and_player_style() {
+        let mut s = AppSettings::default();
+        assert_eq!(language(&s), "system");
+        assert!(square_player(&s));
+        set_pref(&mut s, &["nowPlaying", "squarePlayer"], json!(false));
+        for code in ["es", "en", "ko", "fr", "pt-BR", "system"] {
+            set_pref(&mut s, &["behavior", "language"], json!(code));
+            assert_eq!(language(&s), code);
+            assert!(!square_player(&s));
+        }
+        assert!(search_matches("cuadrado").iter().any(|e| e.title == "Player style"));
+        assert!(search_matches("idioma").iter().any(|e| e.title == "Language"));
+    }
 
     #[test]
     fn search_finds_settings_across_categories() {

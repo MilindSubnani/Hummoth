@@ -236,12 +236,12 @@ fn build_details<'a>(
             .find(|a| a.id == artist.id || a.name.eq_ignore_ascii_case(&artist.name))
             .and_then(|a| a.image_url.as_deref());
         let badge = detail_image(covers, avatar_url, 13.0, "artist");
-        nav_group = nav_group.child(menu_detail_row(ui, id_at("sd-artist", i), format!("View {}", artist.name), true, badge, false));
+        nav_group = nav_group.child(menu_detail_row(ui, id_at("sd-artist", i), crate::i18n::tr((format!("View {}", artist.name)).into()).into_owned(), true, badge, false));
         nav_rows += 1;
     }
     if let Some(album) = &song.album {
         let badge = detail_image(covers, Some(&song.thumbnail), 6.0, "album");
-        nav_group = nav_group.child(menu_detail_row(ui, id("sd-album-row"), format!("View {}", album.name), true, badge, false));
+        nav_group = nav_group.child(menu_detail_row(ui, id("sd-album-row"), crate::i18n::tr((format!("View {}", album.name)).into()).into_owned(), true, badge, false));
         nav_rows += 1;
     }
 
@@ -546,7 +546,7 @@ fn build_stream<'a>(
     };
     // a song streaming from a paired phone says which one
     let quality_sub = match meta.and_then(|m| m.device.as_deref()) {
-        Some(device) => format!("From {device} · {quality_sub}"),
+        Some(device) => crate::i18n::tr((format!("From {device} · {quality_sub}")).into()).into_owned(),
         None => quality_sub,
     };
 
@@ -581,7 +581,7 @@ fn build_stream<'a>(
 // a steered phone's stream info, the cards it worked out itself shown as they came
 fn build_remote_stream<'a>(ui: &mut Ui, covers: &mut Covers<'_>, song: &SongItem, phone: &str, stream: &serde_json::Value) -> (Vec<El<'a>>, f32) {
     let provider = stream.get("provider").and_then(|v| v.as_str()).unwrap_or("its own player");
-    let from = format!("Playing on {phone} from {provider}");
+    let from = crate::i18n::tr((format!("Playing on {phone} from {provider}")).into()).into_owned();
     let cards = stream
         .get("cards")
         .and_then(|c| c.as_array())
@@ -625,7 +625,7 @@ fn card_stack<'a>(cards: Vec<(String, Vec<(String, String)>)>) -> El<'a> {
             .gap(3.0)
             .radius(16.0)
             .bg(TILE)
-            .child(text(title, bold(15.5, TEXT)).margin(0.0, 0.0, 4.0, 0.0));
+            .child(text(crate::i18n::tr((title).into()), bold(15.5, TEXT)).margin(0.0, 0.0, 4.0, 0.0));
         for (label, val) in lines {
             card = card.child(
                 row()
@@ -633,8 +633,8 @@ fn card_stack<'a>(cards: Vec<(String, Vec<(String, String)>)>) -> El<'a> {
                     .gap(8.0)
                     .py(1.5)
                     .align_start()
-                    .child(text(label, font(12.0, MUTED)).w_pct(0.40).no_shrink())
-                    .child(text(val, font(12.0, TEXT).line_height(1.3)).grow(1.0).min_w(0.0)),
+                    .child(text(crate::i18n::tr((label).into()), font(12.0, MUTED)).w_pct(0.40).no_shrink())
+                    .child(text(crate::i18n::tr((val).into()), font(12.0, TEXT).line_height(1.3)).grow(1.0).min_w(0.0)),
             );
         }
         stack = stack.child(card);
@@ -720,10 +720,10 @@ fn build_stat_cards(song: &SongItem, meta: Option<&StreamMeta>, stats: Option<&A
 
         let mut chain = Vec::new();
         if let Some(bands) = st.eq_bands {
-            chain.push(format!("Equalizer ({bands} bands)"));
+            chain.push(crate::i18n::tr((format!("Equalizer ({bands} bands)")).into()).into_owned());
         }
         if st.crossfade_secs > 0.05 {
-            chain.push(format!("Crossfade ({:.0}s)", st.crossfade_secs));
+            chain.push(crate::i18n::tr((format!("Crossfade ({:.0}s)", st.crossfade_secs)).into()).into_owned());
         }
         let dsp = vec![
             ("PCM format", "32-bit float".into()),
@@ -737,7 +737,7 @@ fn build_stat_cards(song: &SongItem, meta: Option<&StreamMeta>, stats: Option<&A
         if let Some(dev) = &st.output_device {
             out_lines.push(("Device", dev.clone()));
         }
-        out_lines.push(("Stream", format!("32-bit float · {} · {}", khz(st.output_rate), channel_name(st.output_channels))));
+        out_lines.push(("Stream", crate::i18n::tr((format!("32-bit float · {} · {}", khz(st.output_rate), channel_name(st.output_channels))).into()).into_owned()));
         out_lines.push(("Buffer", "~500 ms".into()));
         out.push(("Output".into(), out_lines));
     }

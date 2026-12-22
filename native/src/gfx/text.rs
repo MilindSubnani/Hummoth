@@ -148,6 +148,10 @@ pub struct TextSystem {
     fonts: FontSystem,
     // background thread loads system fallback fonts so the window opens immediately with embedded inter
     pending_fonts: Option<mpsc::Receiver<FontSystem>>,
+    module_font_paths: Vec<std::path::PathBuf>,
+    module_font_faces: Vec<fontdb::ID>,
+    module_font_family: Option<String>,
+    use_module_font: bool,
     swash: SwashCache,
     mask_alloc: AtlasAllocator,
     color_alloc: AtlasAllocator,
@@ -199,6 +203,10 @@ impl TextSystem {
         Self {
             fonts,
             pending_fonts,
+            module_font_paths: Vec::new(),
+            module_font_faces: Vec::new(),
+            module_font_family: None,
+            use_module_font: false,
             swash: SwashCache::new(),
             mask_alloc: AtlasAllocator::new(size2(MASK_ATLAS as i32, MASK_ATLAS as i32)),
             color_alloc: AtlasAllocator::new(size2(COLOR_ATLAS as i32, COLOR_ATLAS as i32)),
@@ -225,18 +233,9 @@ impl TextSystem {
             Ok(full) => {
                 self.fonts = full;
                 self.pending_fonts = None;
-                // font ids change between databases, so clear cached shapes and rasterized glyphs once
-                self.layouts.clear();
-                self.measures.clear();
-                self.min_widths.clear();
-                self.glyphs.clear();
-                self.masks.clear();
-                self.mask_alloc.clear();
-                self.color_alloc.clear();
-                self.clear_mask = true;
-                self.clear_color = true;
-                self.uploads.clear();
-                self.swash = SwashCache::new();
+                self.module_font_faces.clear();
+                self.load_module_fonts();
+                self.reset_shapes();
                 true
             }
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -245,6 +244,62 @@ impl TextSystem {
             }
             Err(mpsc::TryRecvError::Empty) => false,
         }
+    }
+
+    pub(crate) fn set_module_fonts(&mut self, paths: &[std::path::PathBuf], enabled: bool) {
+        if self.module_font_paths != paths {
+            {
+                let db = self.fonts.db_mut();
+                for face in self.module_font_faces.drain(..) {
+                    db.remove_face(face);
+                }
+            }
+            self.module_font_paths = paths.to_vec();
+            self.load_module_fonts();
+            self.reset_shapes();
+        }
+        if self.use_module_font != enabled {
+            self.use_module_font = enabled;
+            self.layouts.clear();
+            self.measures.clear();
+            self.min_widths.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn module_family(&self) -> Option<&str> {
+        self.module_font_family.as_deref()
+    }
+
+    fn load_module_fonts(&mut self) {
+        self.module_font_family = None;
+        let db = self.fonts.db_mut();
+        for path in &self.module_font_paths {
+            if !std::fs::metadata(path).is_ok_and(|meta| meta.len() <= 12 * 1024 * 1024) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else { continue };
+            let faces = db.load_font_source(fontdb::Source::Binary(Arc::new(bytes)));
+            if self.module_font_family.is_none() {
+                self.module_font_family = faces.first().and_then(|id| db.face(*id))
+                    .and_then(|face| face.families.first()).map(|family| family.0.clone());
+            }
+            self.module_font_faces.extend(faces);
+        }
+    }
+
+    fn reset_shapes(&mut self) {
+        self.layouts.clear();
+        self.measures.clear();
+        self.min_widths.clear();
+        self.glyphs.clear();
+        self.masks.clear();
+        self.mask_alloc.clear();
+        self.color_alloc.clear();
+        self.clear_mask = true;
+        self.clear_color = true;
+        self.uploads.clear();
+        self.swash = SwashCache::new();
     }
 
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> (f32, f32) {
@@ -442,11 +497,13 @@ impl TextSystem {
         if let (Some(lines), Some(_)) = (style.max_lines, style.max_width) {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
+        let family = self.module_font_family.as_deref().filter(|_| self.use_module_font);
         let weight = match style.weight {
+            Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
             Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
             Weight::Bold => cosmic_text::Weight::BOLD,
         };
-        let attrs = Attrs::new().family(Family::Name(INTER_FAMILY)).weight(weight).letter_spacing(style.tracking);
+        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(INTER_FAMILY))).weight(weight).letter_spacing(style.tracking);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -471,11 +528,13 @@ impl TextSystem {
         if let (Some(lines), Some(_)) = (style.max_lines, style.max_width) {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
+        let family = self.module_font_family.as_deref().filter(|_| self.use_module_font);
         let weight = match style.weight {
+            Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
             Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
             Weight::Bold => cosmic_text::Weight::BOLD,
         };
-        let attrs = Attrs::new().family(Family::Name(INTER_FAMILY)).weight(weight).letter_spacing(style.tracking);
+        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(INTER_FAMILY))).weight(weight).letter_spacing(style.tracking);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),

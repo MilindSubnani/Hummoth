@@ -100,12 +100,11 @@ impl Home {
     }
 
     fn rebuild_rows(&mut self) {
-        let Feed::Ready(page) = &self.feed else {
-            self.rows.clear();
-            self.rows_built = false;
-            return;
+        let sections = match &self.feed {
+            Feed::Ready(page) => page.sections.as_slice(),
+            _ => &[],
         };
-        self.rows = arrange_rows(&page.sections, self.library.as_ref(), &self.recommended);
+        self.rows = arrange_rows(sections, self.library.as_ref(), &self.recommended);
         self.rows_built = true;
     }
 
@@ -148,7 +147,9 @@ impl Home {
                 page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg))
                     .children((0..3).map(|i| skeleton_shelf(i, frame)))
             }
-            Feed::Failed => page.child(failed(ui, frame)),
+            Feed::Failed => page.child(failed(ui, frame)).children(
+                self.rows.iter().enumerate().map(|(i, row)| shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref())),
+            ),
             Feed::Ready(home) => {
                 let hero_h = Hero::height(viewport_h);
                 let hero = self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time);
@@ -200,14 +201,22 @@ fn skeleton_shelf<'a>(index: usize, frame: &Frame) -> El<'a> {
 
 // said plainly, with a way to try again
 fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
-    let retry = id("home-retry");
-    let press = bounce(ui, retry, 1.04, 0.94);
+    let button = |ui: &mut Ui, key, label, color| {
+        let ink = if key == "home-retry" { ACCENT_INK } else { TEXT };
+        let key = id(key);
+        let press = bounce(ui, key, 1.04, 0.94);
+        row().id(key).h(34.0).px(18.0).radius(17.0).bg(color).scale(press).child(text(label, bold(13.0, ink)))
+    };
     col()
         .gap(8.0)
         .pad(frame.top + 12.0, frame.gutter, 0.0, frame.content_x)
         .child(text("Couldn't load your home.", bold(20.0, TEXT)))
         .child(text("Check your connection and try again.", font(14.0, TEXT_SECONDARY)))
-        .child(row().id(retry).self_start().h(34.0).px(18.0).radius(17.0).margin(8.0, 0.0, 0.0, 0.0).bg(ACCENT).scale(press).child(text("Try again", bold(13.0, ACCENT_INK))))
+        .child(row().wrap().gap(8.0).margin(8.0, 0.0, 0.0, 0.0)
+            .child(button(ui, "home-retry", "Try again", ACCENT))
+            .child(button(ui, "home-offline-library", "Library", SURFACE))
+            .child(button(ui, "home-offline-local", "Local", SURFACE))
+            .child(button(ui, "home-offline-downloads", "Downloads", SURFACE)))
 }
 
 // says hello with the name from this computer's account, or a plain welcome when there's no name
@@ -304,6 +313,8 @@ mod tests {
         };
         let feed = vec![FeedSection { title: "Quick picks".into(), label: None, thumbnail: None, more_browse_id: None, more_params: None, items: vec![YTItem::Song(song("y1"))] }];
         let rows = arrange_rows(&feed, Some(&snap), &Recommended::default());
+        let offline = arrange_rows(&[], Some(&snap), &Recommended::default());
+        assert_eq!(offline, rows[..rows.len() - 1]);
         let summary: Vec<(Kind, Look)> = rows.iter().map(|r| (r.kind, r.look)).collect();
         assert_eq!(
             summary,

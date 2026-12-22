@@ -548,7 +548,7 @@ impl SearchPage {
         let mut grid = col().w_full().gap(22.0);
         let mut n = 0usize;
         for section in sections.iter().take(3) {
-            let mut rows = col().w_full().gap(10.0).child(text(section.title.clone(), bold(16.0, TEXT_SECONDARY)));
+            let mut rows = col().w_full().gap(10.0).child(text(crate::i18n::tr(section.title.clone().into()), bold(16.0, TEXT_SECONDARY)));
             for chunk in section.items.chunks(cols) {
                 let mut r = row().w_full().gap(12.0);
                 for item in chunk {
@@ -622,7 +622,7 @@ impl SearchPage {
                             })
                             .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
                         )
-                        .child(text(item.title.clone(), bold(14.5, TEXT).lines(2)).max_w(title_max_w).absolute(Some(14.0), Some(right_pad), None, Some(16.0)));
+                        .child(text(crate::i18n::tr(item.title.clone().into()), bold(14.5, TEXT).lines(2)).max_w(title_max_w).absolute(Some(14.0), Some(right_pad), None, Some(16.0)));
                     r = r.child(card);
                 }
                 for _ in chunk.len()..cols {
@@ -658,7 +658,7 @@ impl SearchPage {
             .stroke(1.0, BORDER_SUBTLE)
             .child(icon("arrowLeft", 14.0, TEXT))
             .child(text("Search", bold(13.0, TEXT)));
-        let mut body = col().w_full().gap(16.0).child(back).child(text(cat.title.clone(), bold(28.0, TEXT)));
+        let mut body = col().w_full().gap(16.0).child(back).child(text(crate::i18n::tr(cat.title.clone().into()), bold(28.0, TEXT)));
         match &cat.items {
             None => body = body.child(text("Opening...", font(14.0, TEXT_SECONDARY))),
             Some(Err(message)) => body = body.child(text(crate::i18n::tr(message.clone().into()), font(14.0, TEXT_SECONDARY))),
@@ -716,7 +716,7 @@ fn section_header<'a>(ui: &mut Ui, title: &str, has_more: bool) -> El<'a> {
         .w_full()
         .align_center()
         .margin(14.0, 0.0, 4.0, 4.0)
-        .child(text(title.to_string(), bold(17.0, TEXT_SECONDARY)).grow(1.0).min_w(0.0));
+        .child(text(crate::i18n::tr(title.to_string().into()), bold(17.0, TEXT_SECONDARY)).grow(1.0).min_w(0.0));
     if let Some(chip_idx) = chip {
         let me = id_at("search-see-all", chip_idx);
         let lit = hover(ui, me);
@@ -1104,8 +1104,8 @@ fn item_subtitle(item: &YTItem) -> String {
                 (true, Some(alb)) => format!("{names} · {alb}"),
                 (true, None) => names,
                 (false, Some(alb)) => alb.to_string(),
-                (false, None) if s.is_video() => "Video".into(),
-                (false, None) => "Song".into(),
+                (false, None) if s.is_video() => crate::i18n::tr_str("Video").into(),
+                (false, None) => crate::i18n::tr_str("Song").into(),
             }
         }
         YTItem::Album(a) => {
@@ -1116,12 +1116,12 @@ fn item_subtitle(item: &YTItem) -> String {
                 None => names,
             }
         }
-        YTItem::Artist(a) => a.subtitle.clone().unwrap_or_else(|| "Artist".into()),
+        YTItem::Artist(a) => a.subtitle.clone().unwrap_or_else(|| crate::i18n::tr_str("Artist").into()),
         YTItem::Playlist(p) => match (&p.author, &p.song_count_text) {
-            (Some(a), Some(c)) if !a.is_empty() && !c.is_empty() => format!("{a} · {c}"),
+            (Some(a), Some(c)) if !a.is_empty() && !c.is_empty() => format!("{a} · {}", crate::i18n::tr(c.as_str().into())),
             (Some(a), _) if !a.is_empty() => a.clone(),
-            (_, Some(c)) if !c.is_empty() => c.clone(),
-            _ => "Playlist".into(),
+            (_, Some(c)) if !c.is_empty() => crate::i18n::tr(c.as_str().into()).into_owned(),
+            _ => crate::i18n::tr_str("Playlist").into(),
         },
     }
 }
@@ -1257,11 +1257,11 @@ fn playlist_summary_to_item(pl: &PlaylistSummary) -> YTItem {
         _ => None,
     });
     let count = pl.song_ids.len();
-    let count_text = if count == 1 { "1 song".to_string() } else { format!("{count} songs") };
+    let count_text = crate::i18n::tr((if count == 1 { "1 song".to_string() } else { format!("{count} songs") }).into()).into_owned();
     YTItem::Playlist(PlaylistItem {
         id: pl.id.clone(),
         title: pl.name.clone(),
-        author: pl.device_name.clone().or_else(|| Some("Your playlist".into())),
+        author: pl.device_name.clone().or_else(|| Some(crate::i18n::tr_str("Your playlist").into())),
         song_count_text: Some(count_text),
         thumbnail: picked_cover.or_else(|| pl.covers.first().cloned()),
     })
@@ -1335,6 +1335,7 @@ mod tests {
         assert!(match_library(Some(&snap), &[], "beyonce", 4, false).is_empty());
 
         let local = vec![LocalTrack {
+            offline: false,
             id: "pc01".into(),
             path: "/music/nujabes.flac".into(),
             title: "Aruarian Dance".into(),

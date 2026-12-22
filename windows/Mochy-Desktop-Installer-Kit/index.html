@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mochy Desktop — Installer</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+ <div class="window">
+ <header class="titlebar"><img class="logo" src="assets/logo.png" alt=""><strong>Mochy Desktop</strong><span id="titleLabel">Installer</span><div class="window-controls"><span aria-hidden="true">−</span><span aria-hidden="true">□</span><button id="windowClose" type="button" title="Close" aria-label="Close">×</button></div></header>
+ <main class="main">
+  <div class="visual" aria-hidden="true"><video id="mascotA" muted playsinline preload="metadata" poster="assets/poster.png"></video><video id="mascotB" muted playsinline preload="metadata" poster="assets/poster.png"></video></div>
+  <section class="panel">
+   <nav id="steps" class="steps"></nav>
+   <div id="content" class="content"></div>
+   <footer id="footer" class="footer"></footer>
+   <canvas id="confetti" aria-hidden="true"></canvas>
+  </section>
+ </main></div>
+ <div class="meta" id="meta"><span id="demo">Installation preview · No files are installed</span><button id="restart" type="button">Restart demo</button></div>
+</div>
+<script type="module" src="src/ui.mjs"></script>
+</body>
+</html>

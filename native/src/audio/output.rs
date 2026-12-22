@@ -88,6 +88,13 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
     let mut equalizer = super::eq::Equalizer::new(rate, channels);
     // frames taken out of the ring since it was made, played or dropped, matching the decoder's count of frames put in
     let mut consumed: u64 = 0;
+    let mut source_phase = 0.0_f64;
+    let mut low = 0.0_f32;
+    let mut upper_mid = 0.0_f32;
+    let smoothing = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / rate as f32).exp();
+    let low_step = smoothing(180.0);
+    let mid_step = smoothing(2500.0);
+    let mut meters = [0.0_f32; 4];
 
     let callback_shared = shared.clone();
     let callback = move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
@@ -101,6 +108,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             }
             consumed += (queued / ch) as u64;
             shared.played.store(0, Ordering::Release);
+            source_phase = 0.0;
             shared.flush.store(false, Ordering::Release);
         }
         let frames = out.len() / ch;
@@ -108,28 +116,68 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         // a paused speaker that has already faded out takes nothing from the ring, so the song waits where it was
         if paused && level <= 0.0 {
             out.fill(0.0);
+            shared.theme_audio.store(0, Ordering::Relaxed);
+            meters = [0.0; 4];
             return;
         }
         let target_gain = f32::from_bits(shared.gain.load(Ordering::Acquire));
         let available = (ring.slots() / ch) * ch;
-        let n = available.min(out.len());
+        let rate = f64::from(f32::from_bits(shared.playback_rate.load(Ordering::Relaxed)));
+        let needed = ((source_phase + frames as f64 * rate).ceil() as usize + 1).saturating_mul(ch);
+        let read = available.min(needed);
         let step_level = if paused { -1.0 / FADE_FRAMES } else { 1.0 / FADE_FRAMES };
         let step_gain = (target_gain - gain) / frames.max(1) as f32;
-        if let Ok(chunk) = ring.read_chunk(n) {
+        let mut n = 0;
+        let mut taken = 0;
+        if let Ok(chunk) = ring.read_chunk(read) {
             let (a, b) = chunk.as_slices();
-            for (i, sample) in a.iter().chain(b.iter()).enumerate() {
-                if i % ch == 0 {
-                    level = (level + step_level).clamp(0.0, 1.0);
-                    gain += step_gain;
+            let source_frames = read / ch;
+            let eof = shared.decoded_all.load(Ordering::Acquire);
+            let sample = |index: usize| if index < a.len() { a[index] } else { b[index - a.len()] };
+            let measure = shared.measure_theme_audio.load(Ordering::Relaxed);
+            let mut energy = [0.0_f32; 4];
+            for frame in out[..frames * ch].chunks_exact_mut(ch) {
+                let index = source_phase as usize;
+                let fraction = source_phase.fract() as f32;
+                if index >= source_frames || (!eof && fraction > 0.0 && index + 1 == source_frames) {
+                    break;
                 }
-                out[i] = sample * level * gain;
+                let next = (index + 1).min(source_frames - 1);
+                level = (level + step_level).clamp(0.0, 1.0);
+                gain += step_gain;
+                for (channel, target) in frame.iter_mut().enumerate() {
+                    let from = sample(index * ch + channel);
+                    let to = sample(next * ch + channel);
+                    let input = from + (to - from) * fraction;
+                    if measure && channel == 0 {
+                        low += low_step * (input - low);
+                        upper_mid += mid_step * (input - upper_mid);
+                        for (sum, band) in energy.iter_mut().zip([low, upper_mid - low, input - upper_mid, input]) {
+                            *sum += band * band;
+                        }
+                    }
+                    *target = input * level * gain;
+                }
+                source_phase += rate;
+                n += ch;
             }
-            chunk.commit_all();
+            if measure {
+                for (meter, sum) in meters.iter_mut().zip(energy) {
+                    let rms = (sum / frames.max(1) as f32).sqrt();
+                    *meter += ((rms * 3.0).min(1.0) - *meter) * 0.45;
+                }
+                shared.theme_audio.store(u32::from_le_bytes(meters.map(|v| (v * 255.0) as u8)), Ordering::Relaxed);
+            } else {
+                meters = [0.0; 4];
+                shared.theme_audio.store(0, Ordering::Relaxed);
+            }
+            taken = (source_phase as usize).min(source_frames) as u64;
+            source_phase -= taken as f64;
+            chunk.commit(taken as usize * ch);
         }
         equalizer.process(&shared.eq, &mut out[..n]);
         out[n..].fill(0.0);
         gain = target_gain;
-        let taken = (n / ch) as u64;
         // the next song starts somewhere in these frames, and from there on the position counts it
         let switch_at = shared.switch_at.load(Ordering::Acquire);
         if switch_at != u64::MAX && consumed + taken >= switch_at {

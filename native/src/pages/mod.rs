@@ -3,6 +3,7 @@
 pub mod artist;
 pub mod artwork;
 pub mod collection;
+pub mod downloads;
 pub mod hero;
 pub mod home;
 pub mod library;

@@ -14,6 +14,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stream::StreamBuffer;
 
+pub(crate) fn verify_download(path: std::path::PathBuf) -> Result<(), String> {
+    let buffer = StreamBuffer::from_file(path).ok_or("Couldn't open the downloaded audio.")?;
+    decode::verify(buffer)
+}
+
 // half a second of sound queued ahead of the speaker
 const RING_SECONDS: f32 = 0.5;
 
@@ -68,8 +73,13 @@ pub(crate) struct Shared {
     pub paused: AtomicBool,
     // the volume as f32 bits, while each song's own loudness evening is applied by the decoder
     pub gain: AtomicU32,
+    pub playback_rate: AtomicU32,
+    pub measure_theme_audio: AtomicBool,
+    pub theme_audio: AtomicU32,
     // frames the speaker has played since the position was last set
     pub played: AtomicU64,
+    pub load_generation: AtomicU64,
+    pub loaded_generation: AtomicU64,
     // where in the song that counting started, in milliseconds
     pub base_ms: AtomicU64,
     // set by the decoder after a seek or a new song, and the speaker drops everything queued and clears it
@@ -94,7 +104,12 @@ impl Default for Shared {
         Self {
             paused: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
+            playback_rate: AtomicU32::new(1.0f32.to_bits()),
+            measure_theme_audio: AtomicBool::new(false),
+            theme_audio: AtomicU32::new(0),
             played: AtomicU64::new(0),
+            load_generation: AtomicU64::new(0),
+            loaded_generation: AtomicU64::new(0),
             base_ms: AtomicU64::new(0),
             flush: AtomicBool::new(false),
             decoded_all: AtomicBool::new(false),
@@ -134,6 +149,7 @@ pub struct Player {
     current: Option<Song>,
     queued: Option<Song>,
     volume: f32,
+    transfer_muted: bool,
     eq: eq::EqSettings,
     device_checked: Instant,
     // the speaker's beat count last seen and when it last moved
@@ -152,6 +168,24 @@ impl Default for Player {
 }
 
 impl Player {
+    pub fn set_playback_rate(&self, rate: f32) {
+        let rate = if rate.is_finite() { rate.clamp(0.5, 2.0) } else { 1.0 };
+        self.shared.playback_rate.store(rate.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn playback_rate(&self) -> f32 {
+        f32::from_bits(self.shared.playback_rate.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn measure_theme_audio(&self, enabled: bool) {
+        self.shared.measure_theme_audio.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn theme_audio(&self) -> [f32; 4] {
+        let levels = self.shared.theme_audio.load(Ordering::Relaxed).to_le_bytes();
+        levels.map(|level| f32::from(level) / 255.0)
+    }
+
     pub fn new() -> Self {
         Self {
             shared: Arc::new(Shared::default()),
@@ -160,6 +194,7 @@ impl Player {
             current: None,
             queued: None,
             volume: 1.0,
+            transfer_muted: false,
             eq: eq::EqSettings::default(),
             device_checked: Instant::now(),
             heard: (0, Instant::now()),
@@ -187,21 +222,26 @@ impl Player {
 
     // starts a downloaded (or downloading) song from the top, and loudness_db is youtube's measure used to even songs out
     pub fn load(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>) {
-        self.start(Song { source, duration, gain: evening(loudness_db) });
+        self.load_at(source, duration, loudness_db, 0.0);
+    }
+
+    pub fn load_at(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, position: f64) {
+        let position = if duration > 0.0 { position.clamp(0.0, (duration - 0.05).max(0.0)) } else { position.max(0.0) };
+        self.start(Song { source, duration, gain: evening(loudness_db) }, position);
     }
 
     // starts the song that was queued to follow right now from its top, false when there wasn't one
     pub fn play_queued(&mut self) -> bool {
         match self.queued.take() {
             Some(song) => {
-                self.start(song);
+                self.start(song, 0.0);
                 true
             }
             None => false,
         }
     }
 
-    fn start(&mut self, song: Song) {
+    fn start(&mut self, song: Song, position: f64) {
         let waiting = self.stalled.take();
         if let Err(e) = self.ensure_output() {
             // an output that's mid-switch (bluetooth the system made default a moment early) gets the same retries as a playing song
@@ -214,17 +254,16 @@ impl Player {
             self.let_go(Some(&song.source));
             self.shared.paused.store(false, Ordering::Release);
             self.current = Some(song);
-            self.stalled = Some(Stalled { at: 0.0, since, tried: now });
+            self.stalled = Some(Stalled { at: position, since, tried: now });
             return;
         }
         if let Ok(mut e) = self.shared.error.lock() {
             *e = None;
         }
         self.let_go(Some(&song.source));
-        let duration = song.duration;
         self.shared.paused.store(false, Ordering::Release);
         self.shared.switched.store(false, Ordering::Release);
-        self.send(Command::Load { buffer: song.source.clone(), gain: song.gain, duration });
+        self.send_load(&song, position);
         self.current = Some(song);
     }
 
@@ -284,12 +323,22 @@ impl Player {
     }
 
     pub fn seek(&mut self, seconds: f64) {
+        self.request_seek(seconds, None);
+    }
+
+    pub fn seek_for_handoff(&mut self, seconds: f64) -> mpsc::Receiver<bool> {
+        let (result, receiver) = mpsc::channel();
+        self.request_seek(seconds, Some(result));
+        receiver
+    }
+
+    fn request_seek(&mut self, seconds: f64, result: Option<Sender<bool>>) {
         let seconds = seconds.clamp(0.0, self.duration().max(0.0));
         if let Some(stalled) = &mut self.stalled {
             stalled.at = seconds;
         }
         self.shared.ended.store(false, Ordering::Release);
-        self.send(Command::Seek(seconds));
+        self.send(Command::Seek(seconds, result));
     }
 
     // the equalizer takes effect within one audio callback, with no gap in the sound
@@ -312,7 +361,16 @@ impl Player {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
-        self.shared.gain.store(self.volume.to_bits(), Ordering::Release);
+        self.shared.gain.store(self.effective_volume().to_bits(), Ordering::Release);
+    }
+
+    pub fn mute_transfer(&mut self, muted: bool) {
+        self.transfer_muted = muted;
+        self.shared.gain.store(self.effective_volume().to_bits(), Ordering::Release);
+    }
+
+    fn effective_volume(&self) -> f32 {
+        if self.transfer_muted { 0.0 } else { self.volume }
     }
 
     // seconds into the song, from what the speaker has actually played
@@ -320,9 +378,14 @@ impl Player {
         if let Some(stalled) = &self.stalled {
             return stalled.at;
         }
+        if self.current.is_none() {
+            return 0.0;
+        }
         let rate = self.output.as_ref().map_or(48_000, |o| o.rate) as f64;
         let base = self.shared.base_ms.load(Ordering::Acquire) as f64 / 1000.0;
-        (base + self.shared.played.load(Ordering::Acquire) as f64 / rate).min(self.duration().max(0.0))
+        let position = base + self.shared.played.load(Ordering::Acquire) as f64 / rate;
+        let duration = self.duration();
+        if duration > 0.0 { position.min(duration) } else { position }
     }
 
     pub fn duration(&self) -> f64 {
@@ -360,7 +423,13 @@ impl Player {
 
     // a song is loaded and asked to play, but nothing has reached the speaker yet
     pub fn buffering(&self) -> bool {
-        self.current.is_some() && !self.paused() && self.shared.played.load(Ordering::Acquire) == 0 && self.error().is_none()
+        self.current.is_some() && !self.paused() && !self.has_played_samples() && self.error().is_none()
+    }
+
+    pub fn has_played_samples(&self) -> bool {
+        self.shared.loaded_generation.load(Ordering::Acquire) == self.shared.load_generation.load(Ordering::Acquire)
+            && !self.shared.flush.load(Ordering::Acquire)
+            && self.shared.played.load(Ordering::Acquire) > 0
     }
 
     // true once, when the song has played to its end
@@ -438,8 +507,7 @@ impl Player {
         }
         self.stalled = None;
         if let Some(song) = self.current.clone() {
-            self.send(Command::Load { buffer: song.source, gain: song.gain, duration: song.duration });
-            self.send(Command::Seek(at));
+            self.send_load(&song, at);
         }
         if let Some(next) = self.queued.clone() {
             self.send(Command::Queue { buffer: next.source, gain: next.gain, duration: next.duration });
@@ -461,7 +529,7 @@ impl Player {
     fn fresh_shared(&self) -> Arc<Shared> {
         let fresh = Arc::new(Shared::default());
         fresh.paused.store(self.paused(), Ordering::Release);
-        fresh.gain.store(self.volume.to_bits(), Ordering::Release);
+        fresh.gain.store(self.effective_volume().to_bits(), Ordering::Release);
         fresh.crossfade_ms.store(self.shared.crossfade_ms.load(Ordering::Acquire), Ordering::Release);
         fresh.eq.set(self.eq.clone());
         fresh
@@ -471,6 +539,12 @@ impl Player {
         if let Some(c) = &self.commands {
             let _ = c.send(command);
         }
+    }
+
+    fn send_load(&self, song: &Song, position: f64) {
+        let position = if song.duration > 0.0 { position.min((song.duration - 0.05).max(0.0)) } else { position };
+        let generation = self.shared.load_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.send(Command::Load { buffer: song.source.clone(), gain: song.gain, duration: song.duration, position, generation });
     }
 
     // the speaker and the decoder thread start with the first song, not with the app

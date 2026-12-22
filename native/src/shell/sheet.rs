@@ -1,6 +1,6 @@
 // the sheet every menu shares, the phone's song menu look (YouTubeSongMenu.kt), big cards up top and groups of rows under, rising from the button or pointer that opened it
 
-use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, pref_bool, set_pref, yt_video_enabled};
+use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
@@ -39,6 +39,7 @@ pub(crate) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
+    ImportLyrics,
     Download,
     PlayNext,
     AddToPlaylist,
@@ -60,6 +61,15 @@ enum Act {
     SleepTimer,
     Output,
     InMyPlaylists,
+    Equalizer,
+    StreamInfo,
+    Rewind,
+    Forward,
+    ThemeSettings,
+    RelatedSearch,
+    Repeat,
+    Speed,
+    Translation,
 }
 
 // one card or row, what it does, its icon and its words
@@ -79,6 +89,9 @@ pub(super) enum Page {
     StreamInfo,
     SleepTimer,
     Output,
+    Repeat,
+    Speed,
+    Translation,
 }
 
 // what to do with a list of songs once they're here
@@ -135,7 +148,7 @@ impl SheetState {
         match self.page {
             Page::AboutSource => self.page = Page::AboutSong,
             Page::AboutSong | Page::StreamInfo => self.page = Page::SongDetails,
-            Page::SongDetails | Page::SleepTimer | Page::Output if self.return_to_actions => self.page = Page::Actions,
+            Page::SongDetails | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation if self.return_to_actions => self.page = Page::Actions,
             Page::Playlists | Page::Delete => self.page = Page::Actions,
             _ => self.open = false,
         }
@@ -236,13 +249,53 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 vec![Item(Act::StartRadio, "radio", "Start radio"), Item(Act::AddToQueue, "queueMusic", "Add to queue")],
             ];
             if from_player {
-                groups.push(vec![
+                let mut themed = Vec::new();
+                for entry in shell.theme.player_menu() {
+                    let item = match (entry["action"].as_str(), entry["sheet"].as_str(), entry["page"].as_str()) {
+                        (Some("equalizer"), _, _) => Item(Act::Equalizer, "graphicEq", "Equalizer"),
+                        (_, _, Some(_)) => Item(Act::ThemeSettings, "settings", "Theme settings"),
+                        (_, Some("sleepTimer"), _) => Item(Act::SleepTimer, "clock", "Sleep timer"),
+                        (_, Some("output"), _) => Item(Act::Output, "volume", "Device output"),
+                        (_, Some("speed"), _) if shell.steer.is_none() => Item(Act::Speed, "play", "Playback speed"),
+                        (_, Some("lyricsTranslation"), _) => Item(Act::Translation, "lyrics", "Translate lyrics"),
+                        _ => continue,
+                    };
+                    if !themed.iter().any(|other: &Item| other.0 == item.0) {
+                        themed.push(item);
+                    }
+                }
+                for (action, item) in [
+                    ("streamInfo", Item(Act::StreamInfo, "info", "Stream info")),
+                    ("rewind", Item(Act::Rewind, "prev", "Back 10 seconds")),
+                    ("forward", Item(Act::Forward, "next", "Forward 10 seconds")),
+                ] {
+                    if shell.theme.declares_action(action) {
+                        themed.push(item);
+                    }
+                }
+                if shell.theme.related_search().is_some() {
+                    themed.push(Item(Act::RelatedSearch, "search", "Find live versions"));
+                }
+                let mut defaults = vec![
+                    Item(Act::Repeat, "repeat", "Repeat"),
+                    Item(Act::Translation, "lyrics", "Translate lyrics"),
                     Item(Act::SongDetails, "info", "Song details"),
                     Item(Act::ToggleYtVideo, "play", "YouTube video"),
                     Item(Act::ToggleHqCovers, "sparkles", "High quality covers"),
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
                     Item(Act::Output, "volume", "Device output"),
-                ]);
+                ];
+                if shell.steer.is_none() {
+                    defaults.insert(1, Item(Act::Speed, "play", "Playback speed"));
+                }
+                let extra = defaults.into_iter().filter(|item| !themed.iter().any(|theme| theme.0 == item.0)).collect();
+                if !themed.is_empty() {
+                    groups.push(themed);
+                }
+                groups.push(extra);
+            }
+            if !crate::system::MOBILE {
+                groups.push(vec![Item(Act::ImportLyrics, "lyrics", "Import lyrics")]);
             }
             let mut take_out = Vec::new();
             if playlist.is_some() {
@@ -335,6 +388,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         }
         Page::SleepTimer => super::sleep_timer::clicks(shell, ui),
         Page::Output => super::play_on::clicks(shell, ui),
+        Page::Repeat | Page::Speed | Page::Translation => playback_option_clicks(shell, ui),
     }
 }
 
@@ -346,8 +400,12 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         Act::AddToPlaylist => Some(Page::Playlists),
         Act::Delete => Some(Page::Delete),
         Act::SongDetails => Some(Page::SongDetails),
+        Act::StreamInfo => Some(Page::StreamInfo),
         Act::SleepTimer => Some(Page::SleepTimer),
         Act::Output => Some(Page::Output),
+        Act::Repeat => Some(Page::Repeat),
+        Act::Speed => Some(Page::Speed),
+        Act::Translation => Some(Page::Translation),
         _ => None,
     };
     if let Some(page) = next_page {
@@ -397,13 +455,36 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     }
     shell.sheet.open = false;
     match (act, &target) {
+        (Act::Equalizer, _) => shell.open_settings(Some("audiolab"), Some("eq")),
+        (Act::ThemeSettings, _) => {
+            let page = shell.theme.player_menu().find_map(|entry| entry["page"].as_str()).map(str::to_owned);
+            if let Some(page) = page {
+                shell.open_settings(Some("modules"), Some(&page));
+            }
+        }
+        (Act::Rewind, _) => shell.seek((shell.position() - 10.0).max(0.0)),
+        (Act::Forward, _) => shell.seek((shell.position() + 10.0).min(shell.duration())),
+        (Act::RelatedSearch, Target::Song { song, .. }) => {
+            if let Some(query) = shell.theme.related_search() {
+                let query = query.replace("{title}", &song.title).replace("{artist}", &song.artist_names());
+                shell.full_open = false;
+                shell.close_route();
+                shell.close_artist();
+                shell.snapshot_search(&query);
+            }
+        }
+        (Act::ImportLyrics, Target::Song { song, .. }) => shell.backend.import_lyrics(song.clone()),
         (Act::Download, Target::Song { song, .. }) => match song.source.as_deref() {
             Some(s) if s.starts_with("link:") => {
                 shell.backend.save_from_device(song.clone());
                 shell.toast("Copying from the phone...".into());
             }
-            Some("local") => shell.toast("This song is already on this computer.".into()),
-            _ => shell.toast("Downloads aren't available on desktop yet.".into()),
+            Some("local") | Some(crate::downloads::SOURCE) => shell.toast("This song is already on this computer.".into()),
+            _ if crate::downloads::supported(song) => {
+                shell.backend.download_song(song.clone(), high_quality_stream(&shell.settings));
+                shell.show_downloads();
+            }
+            _ => shell.toast("This source doesn't support offline downloads.".into()),
         },
         (Act::PlayNext, Target::Song { song, .. }) => {
             let again = shell.current.as_ref().is_some_and(|c| c.id == song.id);
@@ -653,7 +734,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     scrim(ui, scene, text_system, id("sheet-scrim"), open, w, h);
     let width = match page {
         Page::Actions | Page::Playlists | Page::Delete => WIDTH,
-        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output => 320.0,
+        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation => 320.0,
         Page::AboutSong | Page::StreamInfo => 360.0,
     }
     .min((w - 32.0).max(260.0));
@@ -667,16 +748,29 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         },
         Page::SleepTimer => super::sleep_timer::build(shell, ui, show_back),
         Page::Output => super::play_on::build(shell, ui, show_back),
+        Page::Repeat | Page::Speed | Page::Translation => playback_options(shell, ui, page),
     };
-    let clamped = ph.min((h - 32.0).max(240.0));
-    let (rect, rise) = place(ui, anchor, at, w, h, width, clamped);
-    let scrollable = ph > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer);
+    let draggable = shell.theme.active() && anchor == id("fp-more");
+    let handle = id("theme-sheet-handle");
+    let handle_height = if draggable { 18.0 } else { 0.0 };
+    let clamped = (ph + handle_height).min((h - 32.0).max(240.0));
+    let (mut rect, rise) = place(ui, anchor, at, w, h, width, clamped);
+    if draggable {
+        let delta = ui.gesture_origin(handle).zip(ui.input.pointer)
+            .map_or(0.0, |((_, from), (_, to))| (to - from).max(0.0));
+        if ui.dragging(handle) { rect.y += delta.min(h * 0.6); }
+        if ui.released_from(handle) && delta >= 44.0 { shell.sheet.close(); }
+    }
+    let scrollable = ph + handle_height > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer);
     let inner = if scrollable {
         col().scroll_y(id("sheet-scroll")).w_full().grow(1.0).min_h(0.0).gap(GAP).children(body)
     } else {
         col().w_full().gap(GAP).children(body)
     };
-    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD, blur_enabled(&shell.settings)).child(inner);
+    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD, blur_enabled(&shell.settings))
+        .child_if(draggable, || row().id(handle).w_full().h(handle_height).no_shrink().center()
+            .child(div().size(32.0, 4.0).radius(2.0).bg(Color::WHITE.with_alpha(0.30))))
+        .child(inner);
     ui.render(scene, text_system, sheet, rect);
 }
 
@@ -689,6 +783,85 @@ fn actions<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32
         body.push(group.iter().fold(col().radius(16.0).bg(TILE).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
     }
     (body, ph)
+}
+
+const RATES: [(f32, &str); 7] = [
+    (0.5, "0.5×"), (0.75, "0.75×"), (1.0, "1×"), (1.25, "1.25×"),
+    (1.5, "1.5×"), (1.75, "1.75×"), (2.0, "2×"),
+];
+const LANGUAGES: [(&str, &str); 6] = [
+    ("es", "Español"), ("en", "English"), ("pt", "Português"),
+    ("fr", "Français"), ("ja", "日本語"), ("ko", "한국어"),
+];
+const REPEAT_CHOICES: [u8; 3] = [super::playback::REPEAT_OFF, super::playback::REPEAT_ALL, super::playback::REPEAT_ONE];
+
+pub(super) fn open_translation(shell: &mut Shell, anchor: Id) {
+    let Some(song) = shell.current.clone() else { return };
+    open(shell, Target::Song { song, playlist: None, queued: None }, anchor, None);
+    shell.sheet.page = Page::Translation;
+    shell.sheet.return_to_actions = false;
+}
+
+fn playback_option_clicks(shell: &mut Shell, ui: &Ui) {
+    match shell.sheet.page {
+        Page::Repeat => {
+            if let Some(mode) = REPEAT_CHOICES.iter().enumerate().find_map(|(i, mode)| ui.clicked(id_at("repeat-menu-choice", i)).then_some(*mode)) {
+                shell.set_repeat(mode);
+            }
+        }
+        Page::Speed if shell.steer.is_none() => {
+            if let Some(rate) = RATES.iter().enumerate().find_map(|(i, (rate, _))| ui.clicked(id_at("speed-menu-choice", i)).then_some(*rate)) {
+                shell.player.set_playback_rate(rate);
+                set_pref(&mut shell.settings, &["playback", "speed"], json!(rate));
+                shell.backend.update_settings(shell.settings.clone());
+            }
+        }
+        Page::Translation => {
+            if ui.clicked(id("translation-original")) {
+                shell.translated_lyrics = None;
+            } else if let Some(language) = LANGUAGES.iter().enumerate().find_map(|(i, (language, _))| ui.clicked(id_at("translation-language", i)).then_some(*language)) {
+                if let Some(song) = shell.current.clone() {
+                    shell.translated_lyrics = Some((language, super::LyricsState::Finding));
+                    shell.backend.translate_lyrics(song, language);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn playback_options<'a>(shell: &Shell, ui: &mut Ui, page: Page) -> (Vec<El<'a>>, f32) {
+    use super::settings::action_pill;
+    let mut options = row().wrap().gap(7.0);
+    let (title, note) = match page {
+        Page::Repeat => {
+            for (i, mode) in REPEAT_CHOICES.into_iter().enumerate() {
+                options = options.child(action_pill(ui, id_at("repeat-menu-choice", i), super::playback::repeat_label(mode), false, shell.repeat == mode));
+            }
+            ("Repeat", "")
+        }
+        Page::Speed => {
+            for (i, (rate, label)) in RATES.into_iter().enumerate() {
+                options = options.child(action_pill(ui, id_at("speed-menu-choice", i), label, false, shell.player.playback_rate() == rate));
+            }
+            ("Playback speed", "Changing speed also changes pitch.")
+        }
+        _ => {
+            let translated = shell.translated_lyrics.as_ref();
+            options = options.child(action_pill(ui, id("translation-original"), "Original", false, translated.is_none()));
+            for (i, (code, label)) in LANGUAGES.into_iter().enumerate() {
+                let selected = translated.is_some_and(|(language, _)| *language == code);
+                options = options.child(action_pill(ui, id_at("translation-language", i), label, false, selected));
+            }
+            let loading = translated.is_some_and(|(_, lyrics)| matches!(lyrics, super::LyricsState::Finding));
+            ("Translate lyrics", if loading { "Loading translated captions…" } else { "Uses available YouTube captions for this song." })
+        }
+    };
+    let mut body = vec![head(ui, title), options];
+    if !note.is_empty() {
+        body.push(text(note, font(13.0, TEXT_SECONDARY)));
+    }
+    (body, if page == Page::Translation { 205.0 } else { 175.0 })
 }
 
 // the playlist picker, a new one made from these songs up top, then yours
@@ -815,7 +988,7 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
                 .radius(999.0)
                 .no_shrink()
                 .bg(if active { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.1) })
-                .child(text(label, bold(11.0, if active { Color::BLACK } else { TEXT_SECONDARY }))),
+                .child(text(crate::i18n::tr((label).into()), bold(11.0, if active { Color::BLACK } else { TEXT_SECONDARY }))),
         );
     }
     line

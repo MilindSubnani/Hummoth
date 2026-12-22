@@ -31,7 +31,6 @@ pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, Gly
 pub use text::{Align, TextStyle, TextSystem, Weight};
 pub(crate) use text::{Laid, INTER_BOLD};
 
-#[cfg(test)]
 pub(crate) fn agsl_check(source: &str) -> Result<(), String> {
     let t = agsl::transpile(source)?;
     let module = wgpu::naga::front::glsl::Frontend::default()

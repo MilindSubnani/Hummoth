@@ -46,6 +46,11 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         return;
     }
     let Some(song) = shell.current.clone() else { return };
+    if ui.clicked(id("lm-translate")) {
+        let anchor = shell.lyrics_menu.take().unwrap_or(id("fp-lyrics-src"));
+        super::sheet::open_translation(shell, anchor);
+        return;
+    }
     if ui.clicked(id("lm-off-m500")) {
         shell.adjust_lyrics_offset(Some(-500));
         return;
@@ -68,6 +73,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("lm-auto")) {
         shell.lyrics_menu = None;
+        shell.translated_lyrics = None;
         shell.lyrics = LyricsState::Finding;
         shell.lyrics_source = None;
         shell.backend.lyrics(song, LyricsPick::Auto);
@@ -81,6 +87,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     let order = shell.settings.ordered_enabled_providers();
     if let Some(p) = order.iter().enumerate().find(|(i, _)| ui.clicked(id_at("lm-src", *i))).map(|(_, p)| *p) {
         shell.lyrics_menu = None;
+        shell.translated_lyrics = None;
         shell.lyrics = LyricsState::Finding;
         shell.lyrics_source = Some(p);
         shell.backend.lyrics(song, LyricsPick::Provider(p));
@@ -110,14 +117,14 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let scanning = shell.lyrics_scanning;
     let current_name = match &shell.lyrics {
         LyricsState::Found(l) => l.provider_name.clone(),
-        LyricsState::Finding => "Looking...".into(),
-        _ => "None found".into(),
+        LyricsState::Finding => crate::i18n::tr_str("Looking...").into(),
+        _ => crate::i18n::tr_str("None found").into(),
     };
     let song_offset = shell.song_lyrics_offset_ms();
     let total_offset = shell.lyrics_offset_ms();
 
     let list_h = (order.len() as f32 * ROW_H).min((h * 0.44).max(150.0));
-    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 8.0 + ROW_H;
+    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 16.0 + ROW_H * 2.0;
     let (rect, rise) = place(ui, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
 
     let header = row()
@@ -252,6 +259,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(offset_card)
         .child(auto)
         .child(list)
+        .child(super::settings::action_pill(ui, id("lm-translate"), "Translate lyrics", false, false))
         .child(footer);
     ui.render(scene, text_system, panel, rect);
 }

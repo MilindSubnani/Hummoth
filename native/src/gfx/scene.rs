@@ -475,6 +475,14 @@ impl Scene {
 
     // draws a sub-region of an image (or flips it vertically by passing v0 > v1, for the blurred cover reflection)
     pub fn image_uv(&mut self, image: ImageId, rect: Rect, uv: [f32; 4], radius: f32, opacity: f32) {
+        self.picture(image, rect, uv, radius, opacity, 0.0);
+    }
+
+    pub fn image_rotated(&mut self, image: ImageId, rect: Rect, rotation: f32, opacity: f32) {
+        self.picture(image, rect, [0.0, 0.0, 1.0, 1.0], 0.0, opacity, rotation);
+    }
+
+    fn picture(&mut self, image: ImageId, rect: Rect, uv: [f32; 4], radius: f32, opacity: f32, rotation: f32) {
         let s = self.scale;
         let (clip, clip_radius) = self.clip();
         let quad = Quad {
@@ -482,7 +490,7 @@ impl Scene {
             radii: [radius * s; 4],
             color: [opacity, opacity, opacity, opacity],
             color2: [0.0; 4],
-            grad: [0.0; 4],
+            grad: [rotation, 0.0, 0.0, 0.0],
             uv,
             clip,
             params: [KIND_IMAGE, 0.0, clip_radius, 0.0],

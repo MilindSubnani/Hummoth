@@ -30,6 +30,10 @@ mod settings;
 mod smtc_bridge;
 mod settings_integrations;
 mod settings_modules;
+mod module_theme;
+mod module_pages;
+mod module_motion;
+mod module_editor;
 mod settings_prefs;
 mod playlist_form;
 mod sheet;
@@ -81,6 +85,7 @@ pub enum Tab {
     Home,
     Library,
     Local,
+    Downloads,
     Search,
 }
 
@@ -98,7 +103,7 @@ pub struct Shell {
     pub sidebar_open: bool,
     pub pane: Option<PaneTab>,
     pub shuffle: bool,
-    pub repeat: bool,
+    pub repeat: u8, // 0=off, 1=repeat one, 2=repeat all
     pub mac: bool,
     // the iphone layout, the page full screen with a mini player and tabs at its foot, and the screen edges the system keeps
     pub phone: bool,
@@ -122,6 +127,7 @@ pub struct Shell {
     queue: Vec<SongItem>,
     index: usize,
     lyrics: LyricsState,
+    translated_lyrics: Option<(&'static str, LyricsState)>,
     pub player: Player,
     // the last playback error already shown, so the same one isn't raised every frame
     reported: Option<String>,
@@ -136,6 +142,7 @@ pub struct Shell {
     pub(crate) update: update::UpdateState,
     pub(crate) profiles: profiles::ProfilesUi,
     pub(crate) modules: settings_modules::ModulesUi,
+    theme: module_theme::Theme,
     pub(crate) mcp_status: mochy_core::mcp::McpStatus,
     pub(crate) mcp_advanced: bool,
     // the lyrics source people picked for this song (none is automatic), and which sources have lyrics for it
@@ -303,12 +310,13 @@ impl Shell {
         backend.home();
         backend.library();
         backend.local_tracks();
+        backend.modules();
         Ok(Self {
             tab: Tab::Home,
             sidebar_open: false,
             pane: None,
             shuffle: false,
-            repeat: false,
+            repeat: 0, // 0=off, 1=repeat one, 2=repeat all
             mac: cfg!(target_os = "macos"),
             phone: cfg!(target_os = "ios"),
             insets: Insets::default(),
@@ -324,6 +332,7 @@ impl Shell {
             queue: Vec::new(),
             index: 0,
             lyrics: LyricsState::Nothing,
+            translated_lyrics: None,
             player: Player::new(),
             reported: None,
             play: PlayQueue::default(),
@@ -333,6 +342,7 @@ impl Shell {
             integrations: Integrations::default(),
             update: update::UpdateState::default(),
             modules: settings_modules::ModulesUi::default(),
+            theme: module_theme::Theme::default(),
             mcp_status: mochy_core::mcp::McpStatus::default(),
             mcp_advanced: false,
             profiles: {
@@ -423,6 +433,9 @@ impl Shell {
                 (settings_prefs::Category::AudioLab, "eq") => self.settings_ui.audio_lab_sub = Some("eq"),
                 (settings_prefs::Category::AudioLab, "quality") => self.settings_ui.audio_lab_sub = Some("quality"),
                 (settings_prefs::Category::AudioLab, "transition") => self.settings_ui.audio_lab_sub = Some("transition"),
+                (settings_prefs::Category::Modules, page) => {
+                    self.modules.theme_page = self.theme.module_id().map(|module| (module.to_owned(), page.to_owned()));
+                }
                 (settings_prefs::Category::Devices, "add") => {
                     self.settings_ui.devices.sub = devices::DevicesSub::Add;
                     self.backend.link_open_pairing();
@@ -458,8 +471,12 @@ impl Shell {
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
         self.player.set_eq(settings_prefs::build_eq_settings(&self.settings));
         self.player.set_crossfade(settings_prefs::crossfade_secs(&self.settings));
+        self.player.set_playback_rate(settings_prefs::pref_f32(&self.settings, &["playback", "speed"], 1.0));
         self.player.set_output(play_on::picked_output(self));
         self.restore_volume();
+        if self.steer.is_none() {
+            self.repeat = settings_prefs::pref_f32(&self.settings, &["playback", "repeat"], 0.0).clamp(0.0, 2.0) as u8;
+        }
     }
 
     pub(crate) fn current_liked(&self) -> bool {
@@ -489,6 +506,7 @@ impl Shell {
         let now = self.clock_at;
         let song_id = self.current.as_ref().map(|s| s.id.as_str()).unwrap_or("");
         let mut sig = (self.playing() as u64) ^ ((self.index as u64) << 2) ^ ((self.queue.len() as u64) << 16) ^ ((self.current_liked() as u64) << 1) ^ (((self.player.volume() * 100.0).round() as u64) << 40);
+        sig ^= (self.local_playback_ready() as u64) << 56;
         for b in song_id.bytes() {
             sig = (sig ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
@@ -499,6 +517,11 @@ impl Shell {
             self.mirror_pushed_at = now;
             self.backend.link_update_player(remote::build_mirror(self));
         }
+    }
+
+    fn local_playback_ready(&self) -> bool {
+        self.player.has_song() && self.play.want_now.is_none() && self.player.has_played_samples()
+            && !self.player.output_stalled() && self.player.error().is_none()
     }
 
     // takes in whatever the backend finished since the last frame, capping gpu texture uploads per frame when max_uploads is above 0
@@ -691,6 +714,7 @@ impl Shell {
             }
         }
         self.take_side_replies();
+        self.theme.sync(&self.modules.list, gpu, renderer);
         self.pump_mcp();
     }
 
@@ -723,11 +747,30 @@ impl Shell {
                     self.lyrics_source = picked;
                 }
             }
+            Reply::ImportedLyrics { song, lyrics } => {
+                if self.current.as_ref().is_some_and(|current| crate::downloads::lyric_key(current) == crate::downloads::lyric_key(&song)) {
+                    self.lyrics = LyricsState::Found(lyrics);
+                    self.lyrics_source = Some(LyricsProvider::Module);
+                }
+                self.toast("Lyrics imported and available offline.".into());
+            }
+            Reply::TranslatedLyrics { song_id, language, lyrics } => {
+                if self.current.as_ref().is_some_and(|song| song.id == song_id)
+                    && self.translated_lyrics.as_ref().is_some_and(|(wanted, _)| *wanted == language)
+                {
+                    if let Some(lyrics) = lyrics {
+                        self.translated_lyrics = Some((language, LyricsState::Found(lyrics)));
+                    } else {
+                        self.translated_lyrics = None;
+                        self.toast("No translated YouTube captions are available for this song.".into());
+                    }
+                }
+            }
             Reply::LyricsScan { song_id, found } => {
                 self.lyrics_scanning = false;
                 self.lyrics_found = Some((song_id, found));
             }
-            Reply::Stream { song_id, result } => self.accept_stream(song_id, result),
+            Reply::Stream { song_id, handoff, result } => self.accept_stream(song_id, handoff, result),
             Reply::Next { song_id, result } => self.accept_next(song_id, result),
             Reply::More { seed, result } => self.accept_more(seed, result),
             Reply::Collection { id, result } => {
@@ -786,6 +829,7 @@ impl Shell {
                 self.modules.adding = false;
                 self.modules.list = list;
             }
+            Reply::ModuleCatalog(result) => self.modules.accept_catalog(result),
             Reply::McpStatus(status) => {
                 self.mcp_status = status;
             }
@@ -1060,7 +1104,7 @@ impl Shell {
         if self.buffering() {
             return Some(Duration::ZERO);
         }
-        let synced_lyrics = matches!(&self.lyrics, LyricsState::Found(f) if f.is_synced);
+        let synced_lyrics = matches!(self.shown_lyrics(), LyricsState::Found(f) if f.is_synced);
         // the phone's player only moves its lyrics while they're the view showing
         let lyrics_shown = !self.queue_open && (!self.phone || self.lyrics_open);
         if self.full_open {
@@ -1078,6 +1122,9 @@ impl Shell {
             });
         };
         if self.full_open {
+            if self.theme.has_animation() && settings_prefs::animations_enabled(&self.settings) {
+                push(Duration::from_millis(33));
+            }
             // the backdrop warp drifts gently over a 48px cover, so 30hz playing and 20hz paused look just as liquid at half the gpu cost
             if self.settings.animated_backgrounds && self.yt_video_image.is_none() {
                 push(Duration::from_millis(if self.playing() { 33 } else { 50 }));
@@ -1090,6 +1137,9 @@ impl Shell {
             }
         }
         if !self.full_open && self.tab == Tab::Home && self.route.is_none() {
+            if self.theme.has_animation() && settings_prefs::animations_enabled(&self.settings) {
+                push(Duration::from_millis(50));
+            }
             if matches!(self.home.feed, Feed::Loading) {
                 return Some(Duration::ZERO);
             }
@@ -1134,6 +1184,13 @@ impl Shell {
     pub fn open_menu_for_current(&mut self) {
         if let Some(song) = self.current.clone() {
             sheet::open(self, sheet::Target::Song { song, playlist: None, queued: None }, id("fp-more"), None);
+        }
+    }
+
+    pub(super) fn shown_lyrics(&self) -> &LyricsState {
+        match &self.translated_lyrics {
+            Some((_, translated @ LyricsState::Found(_))) => translated,
+            _ => &self.lyrics,
         }
     }
 
@@ -1342,6 +1399,10 @@ impl Shell {
         );
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
+        self.theme.apply_fonts(text, full > 0.5);
+        self.theme.tick(time, self.current.as_ref().map(|song| song.id.as_str()), full > 0.001, self.playing(), self.current_liked());
+        self.player.measure_theme_audio(self.theme.has_animation() && full > 0.001
+            && settings_prefs::animations_enabled(&self.settings));
 
         scene.background = BG;
         if !self.onboarding.covers_app() {
@@ -1353,6 +1414,7 @@ impl Shell {
             } else if full < 0.999 {
                 scene.fill(main, PANEL_RADIUS, PANEL);
                 scene.push_clip(main, PANEL_RADIUS);
+                module_theme::home(self, scene, main, time);
                 self.page(ui, scene, text, main, PAGE_PAD_X, &m, time);
                 scene.pop_clip();
                 scene.stroke(main, PANEL_RADIUS, 1.0, BORDER_SUBTLE);
@@ -1496,6 +1558,8 @@ impl Shell {
         } else if self.search.category.is_some() && self.tab == Tab::Search {
             self.search.category = None;
         } else if self.tab == Tab::Local && self.local.step_back() {
+        } else if self.tab == Tab::Downloads {
+            self.tab = Tab::Library;
         } else if self.library.picker_open() {
             self.library.close_picker();
         } else {
@@ -1504,25 +1568,46 @@ impl Shell {
         true
     }
 
+    pub(super) fn show_downloads(&mut self) {
+        self.tab = Tab::Downloads;
+        self.full_open = false;
+        self.close_route();
+        self.close_artist();
+    }
+
+    pub(crate) fn play_first_download(&mut self) -> bool {
+        let songs: Vec<_> = self.backend.downloads.rows().iter().filter_map(crate::downloads::offline_song).collect();
+        if songs.is_empty() {
+            return false;
+        }
+        self.play_list_local(songs, 0);
+        true
+    }
+
     fn handle_clicks(&mut self, ui: &mut Ui) {
+        let dragged = rail::dragged_destination(self, ui);
+        let nav = |ui: &Ui, name| dragged == Some(id(name)) || ui.clicked(id(name));
         if ui.went_back() {
             self.step_back();
         }
-        if ui.clicked(id("nav-home")) || ui.clicked(id("corner-logo")) {
+        if nav(ui, "nav-home") || ui.clicked(id("corner-logo")) {
             self.tab = Tab::Home;
             self.close_route();
             self.close_artist();
         }
-        if ui.clicked(id("nav-library")) {
+        if nav(ui, "nav-library") || ui.clicked(id("home-offline-library")) {
             self.tab = Tab::Library;
             self.close_route();
             self.close_artist();
         }
-        if ui.clicked(id("nav-local")) {
+        if nav(ui, "nav-local") || ui.clicked(id("home-offline-local")) {
             self.tab = Tab::Local;
             self.close_route();
             self.close_artist();
             self.backend.local_tracks();
+        }
+        if nav(ui, "nav-downloads") || ui.clicked(id("library-downloads")) || ui.clicked(id("home-offline-downloads")) {
+            self.show_downloads();
         }
         if ui.clicked(id("rail-liked")) {
             self.tab = Tab::Library;
@@ -1534,7 +1619,7 @@ impl Shell {
         if ui.clicked(id("rail-new")) {
             playlist_form::open_new(self, Vec::new());
         }
-        if ui.clicked(id("nav-search")) {
+        if nav(ui, "nav-search") {
             self.tab = Tab::Search;
             self.focus_search = true;
             self.close_route();
@@ -1572,10 +1657,12 @@ impl Shell {
         if ui.clicked(id("fp-repeat")) {
             self.toggle_repeat();
         }
-        if ui.clicked(id("fp-seek")) {
-            if let (Some(r), Some((x, _))) = (ui.rect(id("fp-seek")), ui.input.pointer) {
-                let at = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                self.seek(at * self.duration());
+        if ui.clicked(id("theme-fp-like")) {
+            self.toggle_like();
+        }
+        if ui.released_from(id("fp-seek")) {
+            if let Some(at) = ui.scrub_fraction(id("fp-seek")) {
+                self.seek(f64::from(at) * self.duration());
             }
         }
         if ui.clicked(id("fp-queue")) {
@@ -1622,10 +1709,9 @@ impl Shell {
             self.next();
         }
         // the progress line along the pill's foot, a click there jumps to that point in the song
-        if ui.clicked(id("pill-seek")) {
-            if let (Some(r), Some((x, _))) = (ui.rect(id("pill-seek")), ui.input.pointer) {
-                let at = ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                self.seek(at * self.duration());
+        if ui.released_from(id("pill-seek")) {
+            if let Some(at) = ui.scrub_fraction(id("pill-seek")) {
+                self.seek(f64::from(at) * self.duration());
             }
         }
         if let Some(i) = (0..self.queue.len()).find(|i| ui.clicked(id_at("queue-row", *i))) {
@@ -1860,6 +1946,9 @@ impl Shell {
         let clicked_rect = ui.clicked_rect().or_else(|| ui.input.pointer.map(|(x, y)| Rect::new(x - 84.0, y - 84.0, 168.0, 168.0)));
         match self.tab {
             Tab::Home => {
+                if module_pages::home(self, ui, scene, text, main, content_x, m.gutter) {
+                    return;
+                }
                 let playing = self.playing();
                 match self.home.update_hero(ui, main.h, self.current.as_ref(), playing, time) {
                     HeroAction::Play(song) => self.pick(song),
@@ -1925,6 +2014,40 @@ impl Shell {
                     LocalAction::RemoveFile(file) => self.backend.remove_local_file(file),
                 }
                 self.follow(picks, ui, clicked_rect);
+            }
+            Tab::Downloads => {
+                use crate::pages::downloads::{self, Action};
+                let entries = self.backend.downloads.rows();
+                let playlists = self.backend.downloads.playlists();
+                let mut covers = Covers::new(&mut self.images, &self.backend, scene.scale());
+                let (view, action) = downloads::view(ui, &mut covers, &entries, &playlists, content_x, m.gutter, (m.width, m.height));
+                ui.render(scene, text, view, main);
+                match action {
+                    Some(Action::Play(songs, index)) => {
+                        if self.steer.is_some() {
+                            self.backend.link_remote_stop();
+                            if let Some(state) = &mut self.link_state {
+                                state.remote = None;
+                            }
+                            steer::follow(self);
+                        }
+                        self.play_list_local(songs, index);
+                    }
+                    Some(Action::Remove { id, cancel }) => self.backend.remove_download(id, cancel),
+                    Some(Action::Retry(song)) => self.backend.download_song(song, settings_prefs::high_quality_stream(&self.settings)),
+                    Some(Action::RetryPlaylist(playlist)) => self.backend.download_playlist(playlist, None, settings_prefs::high_quality_stream(&self.settings)),
+                    Some(Action::RetryLyrics(id)) => {
+                        self.backend.retry_download_lyrics(id);
+                        self.toast("Looking for missing lyrics…".into());
+                    }
+                    Some(Action::SaveCovers) => {
+                        self.backend.save_download_covers();
+                        self.toast("Saving missing covers…".into());
+                    }
+                    Some(Action::ImportLyrics(song)) => self.backend.import_lyrics(song),
+                    Some(Action::Ungroup(id)) => self.backend.ungroup_download(id),
+                    None => {}
+                }
             }
             Tab::Search => {
                 if std::mem::take(&mut self.focus_search) {
@@ -2018,6 +2141,15 @@ impl Shell {
             Action::Shuffle => {
                 self.play_list(songs, 0);
                 self.set_shuffle(true);
+            }
+            Action::Download => {
+                if let (CollectionId::Playlist(id), Some(Ok(collection))) = (reload, self.route.as_ref().and_then(|page| page.loaded.as_ref())) {
+                    self.backend.download_playlist(crate::downloads::DownloadPlaylist {
+                        id, title: collection.title.clone(), songs, cover: collection.cover.clone(), cover_file: None,
+                    }, collection.continuation.clone(), settings_prefs::high_quality_stream(&self.settings));
+                    self.show_downloads();
+                    self.toast("Preparing playlist download…".into());
+                }
             }
             Action::Menu(i, at_pointer) => {
                 if let Some(song) = songs.get(i).cloned() {

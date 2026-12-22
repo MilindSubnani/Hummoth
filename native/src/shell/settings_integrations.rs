@@ -150,7 +150,7 @@ fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'sta
                 .min_w(0.0)
                 .gap(3.0)
                 .child(row().gap(7.0).align_center().child(text(title, bold(15.5, TEXT))).child_if(live, || div().size(7.0, 7.0).radius(3.5).bg(GREEN)))
-                .child(text(line, font(12.5, TEXT_SECONDARY).lines(1))),
+                .child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(1))),
         )
         .child(icon("chevron", 15.0, TEXT_SECONDARY))
 }
@@ -249,9 +249,9 @@ fn chip<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str, active: bool) -
 fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let sample = SongItem {
         id: "dQw4w9WgXcQ".into(),
-        title: "Song name".into(),
-        artists: vec![ArtistRef { name: "Artist".into(), id: None }],
-        album: Some(AlbumRef { id: String::new(), name: "Album".into() }),
+        title: crate::i18n::tr_str("Song name").into(),
+        artists: vec![ArtistRef { name: crate::i18n::tr_str("Artist").into(), id: None }],
+        album: Some(AlbumRef { id: String::new(), name: crate::i18n::tr_str("Album").into() }),
         duration: Some(214),
         thumbnail: String::new(),
         explicit: false,
@@ -469,15 +469,15 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         let mut status_card = card_group()
             .pad(14.0, 14.0, 14.0, 14.0)
             .gap(8.0)
-            .child(text(status_line, bold(13.5, TEXT)));
+            .child(text(crate::i18n::tr((status_line).into()), bold(13.5, TEXT)));
 
         if !st.failure.is_empty() {
             status_card = status_card.child(row().child(action_pill(ui, id("mcp-retry"), "Retry", false, false)));
         }
         if !st.last_tool.is_empty() {
-            let suffix = if st.last_failed { " (failed)" } else { "" };
+            let suffix = if st.last_failed { crate::i18n::tr_str(" (failed)") } else { "" };
             status_card = status_card.child(text(
-                format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms),
+                crate::i18n::tr((format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms)).into()),
                 font(12.5, TEXT_SECONDARY),
             ));
         }
@@ -501,7 +501,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             let cfg = exe
                 .as_deref()
                 .map(mochy_core::mcp::mcp_config_json)
-                .unwrap_or_else(|| "Could not find Mochy Desktop's executable path.".into());
+                .unwrap_or_else(|| crate::i18n::tr_str("Could not find Mochy Desktop's executable path.").into());
             setup_card = setup_card
                 .child(text(cfg, font(12.0, TEXT).line_height(1.35)))
                 .child(row().child(action_pill(ui, id("mcp-json"), "Copy JSON config", false, false)));

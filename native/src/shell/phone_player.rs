@@ -246,13 +246,13 @@ fn lyrics_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         bloom_shader: shell.lyrics_bloom.clone(),
         edge_fade: false,
     };
-    if let Some(t) = lyrics::clicked_time(ui, &look, &shell.lyrics) {
+    if let Some(t) = lyrics::clicked_time(ui, &look, shell.shown_lyrics()) {
         shell.seek_to_lyric(t);
     }
     let now = shell.lyrics_clock();
-    let sung = lyrics::sung_line(&shell.lyrics, now);
-    lyrics::follow(ui, &look, &shell.lyrics, sung);
-    let words = col().w_full().h_full().opacity(shown).offset(0.0, 18.0 * (1.0 - shown)).child(lyrics::view(ui, &shell.lyrics, sung, &look, now));
+    let sung = lyrics::sung_line(shell.shown_lyrics(), now);
+    lyrics::follow(ui, &look, shell.shown_lyrics(), sung);
+    let words = col().w_full().h_full().opacity(shown).offset(0.0, 18.0 * (1.0 - shown)).child(lyrics::view(ui, shell.shown_lyrics(), sung, &look, now));
     ui.render(scene, text_system, words, area);
 }
 
@@ -289,7 +289,9 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(round_button(ui, prev_id, prev_glyph, 56.0))
         .child(round_button(ui, play_id, play_glyph, 70.0))
         .child(round_button(ui, next_id, next_glyph, 56.0))
-        .child(mode_pill_button(ui, id("fp-repeat"), "repeat", shell.repeat));
+        .child(mode_pill_button(ui, id("fp-repeat"),
+    if shell.repeat == 1 { "repeatOne" } else { "repeat" },
+    shell.repeat != 0));
     col().w_full().h_full().child(line).child(times).child(transport)
 }
 
@@ -297,11 +299,11 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
 fn bottom_row<'a>(shell: &mut Shell, ui: &mut Ui, peek: f32) -> El<'a> {
     let line_id = id("fpp-lyric-line");
     let lit = hover(ui, line_id);
-    let label = match (lyrics::sung_text(&shell.lyrics, shell.lyrics_clock()), &shell.lyrics) {
+    let label = match (lyrics::sung_text(shell.shown_lyrics(), shell.lyrics_clock()), shell.shown_lyrics()) {
         (Some(words), _) => words.to_string(),
-        (None, LyricsState::Found(_)) => "Lyrics".to_string(),
-        (None, LyricsState::Finding) => "Looking for lyrics...".to_string(),
-        _ => "No lyrics for this one".to_string(),
+        (None, LyricsState::Found(_)) => crate::i18n::tr_str("Lyrics").to_string(),
+        (None, LyricsState::Finding) => crate::i18n::tr_str("Looking for lyrics...").to_string(),
+        _ => crate::i18n::tr_str("No lyrics for this one").to_string(),
     };
     let line = row()
         .id(line_id)

@@ -62,9 +62,8 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     let steering = shell.steered().map(|r| r.id.clone());
     if ui.clicked(id("po-here")) {
-        if steering.is_some() {
-            shell.backend.link_remote_stop();
-            shell.toast("Back to playing on this computer.".into());
+        if let Some(id) = steering {
+            shell.backend.link_take_over(id);
         }
         return;
     }
@@ -82,13 +81,12 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
 // what plays here moves over from the same spot in the same song, and the player steers that device from then on
 fn hand_over(shell: &mut Shell, device: &DeviceView) {
     let songs = if shell.current.is_some() { shell.queue.clone() } else { Vec::new() };
-    shell.backend.link_hand_over(device.id.clone(), songs, shell.index, shell.position());
-    shell.toast(format!("Playing on {}.", device.name));
+    shell.backend.link_hand_over(device.id.clone(), songs, shell.index, shell.position(), !shell.playing());
 }
 
 pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec<El<'a>>, f32) {
     let steered = shell.steered().map(|r| (r.id.clone(), r.name.clone(), r.volume.is_some()));
-    let here_name = shell.link_state.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| "This computer".into());
+    let here_name = shell.link_state.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| crate::i18n::tr_str("This computer").into());
     let output = shell.player.stats().and_then(|s| s.output_device);
     let devices = targets(shell);
     let now = ui.time();

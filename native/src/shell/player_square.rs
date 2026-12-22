@@ -54,11 +54,14 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     // the card rises with the transport the same way the edge to edge look's title settles
     let lift = card.lift_room * controls_vis;
-    let rect = Rect::new(card.x, card.y - lift, side, side);
+    let rect = shell.theme.placement(0).apply(Rect::new(card.x, card.y - lift, side, side), w, h);
     let still = cover_fade::cover(ui, id("fp-cover"), url, anim, |u| shell.images.get(&shell.backend, u, side, side, s));
     let live = shell.yt_video_image.or(shell.canvas_image);
     let live_fade = ui.flag(sub(id("fp-canvas-fade"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
-    scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.45));
+    let pose = shell.theme.entrance(false, anim);
+    scene.push_transform(pose.scale, (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5), (pose.x, pose.y));
+    scene.push_opacity(pose.opacity);
+    scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.42));
     if still.gap() > 0.001 && live_fade < 0.999 {
         scene.fill(rect, RADIUS, SURFACE);
     }
@@ -68,11 +71,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if let Some(cv) = live.filter(|_| live_fade > 0.001) {
         scene.image(cv, rect, RADIUS, live_fade);
     }
-    scene.stroke(rect, RADIUS, 1.0, Color::WHITE.with_alpha(0.10));
+    scene.stroke(rect, RADIUS, 0.75, Color::WHITE.with_alpha(0.08));
+    scene.pop_opacity();
+    scene.pop_transform();
 
-    let top = rect.bottom() + INFO_GAP;
+    let top = card.y - lift + side + INFO_GAP;
     let info = info(shell, ui, side, controls_vis);
-    ui.render(scene, text_system, info, Rect::new(card.x, top, side, (h - top).max(0.0)));
+    ui.render(scene, text_system, info, shell.theme.placement(1).apply(Rect::new(card.x, top, side, (h - top).max(0.0)), w, h));
 }
 
 // the times over the seek bar, the title and who sang it centred under that, and the transport when it's awake
@@ -95,7 +100,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
 
     col()
         .w_full()
-        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(ui, progress).margin(4.0, 0.0, 0.0, 0.0)))
+        .child(col().w_full().px(inset).child(time_row(position, duration)).child(seek_line(shell, ui, progress).margin(4.0, 0.0, 0.0, 0.0)))
         .child(
             col()
                 .id(info_id)
@@ -106,6 +111,7 @@ fn info<'a>(shell: &mut Shell, ui: &mut Ui, side: f32, controls_vis: f32) -> El<
                 .radius(12.0)
                 .bg(Color::WHITE.with_alpha(0.09 * lit))
                 .scale(press)
+                .child(super::module_theme::title_effect(shell, ui))
                 .child(text(title, bold(15.5, TEXT).tracking(-0.02).lines(1).align(Align::Center)).w_full())
                 .child(text(from, font(14.0, Color::WHITE.with_alpha(0.68)).lines(1).align(Align::Center)).w_full()),
         )

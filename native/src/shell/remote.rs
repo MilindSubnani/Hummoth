@@ -20,14 +20,19 @@ pub(super) fn build_mirror(shell: &Shell) -> PlayerMirror {
     let up_next: Vec<SongItem> = shell.queue.iter().skip(shell.index + 1).take(15).cloned().collect();
     PlayerMirror {
         song: shell.current.clone(),
-        playing: shell.playing(),
+        playing: shell.playing() && !shell.play.handoff_staged,
+        ready: shell.local_playback_ready(),
+        handoff: shell.play.handoff.clone(),
+        handoff_error: shell.play.handoff_error.clone(),
         position: shell.player.position(),
         duration: shell.player.duration(),
         index: shell.index,
         up_next,
+        queue: shell.queue.clone(),
         liked: shell.current_liked(),
         shuffle: shell.shuffle,
-        repeat: shell.repeat,
+        // PlayerMirror expects bool: true if any repeat mode is active
+        repeat: shell.repeat != 0,
         volume: shell.player.volume(),
         stream: super::song_details::stream_wire(shell),
     }
@@ -36,7 +41,6 @@ pub(super) fn build_mirror(shell: &Shell) -> PlayerMirror {
 // runs a link command a paired phone sent to steer this computer
 pub(super) fn handle_command(shell: &mut Shell, cmd: serde_json::Value) {
     let kind = cmd.get("type").and_then(|v| v.as_str()).unwrap_or_default();
-    let from = cmd.get("from").and_then(|v| v.as_str()).unwrap_or("Paired device");
     match kind {
         "play" => {
             let songs: Vec<SongItem> = cmd
@@ -48,11 +52,43 @@ pub(super) fn handle_command(shell: &mut Shell, cmd: serde_json::Value) {
             }
             let index = cmd.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let pos = cmd.get("position").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            shell.play_list_local(songs, index);
-            if pos > 0.5 {
-                shell.seek_here(pos);
+            shell.play.seek_on_load = None;
+            // The state message may still be queued while a paired phone brings playback back.
+            if shell.steer.is_some() {
+                if let Some(state) = &mut shell.link_state {
+                    state.remote = None;
+                }
+                super::steer::follow(shell);
             }
-            shell.toast(format!("Playing from {from}."));
+            let staged = cmd["staged"].as_bool().unwrap_or(false);
+            let transfer = cmd["handoff"].as_str().map(|token| (token.to_owned(), staged));
+            shell.play_list_here(songs, index, transfer);
+            if pos.is_finite() && pos > 0.0 {
+                if let Some(song_id) = shell.play.want_now.clone() {
+                    shell.play.seek_on_load = Some((song_id, pos));
+                } else {
+                    shell.seek_here(pos);
+                }
+            }
+        }
+        "finishHandoff" if shell.play.handoff.as_deref() == cmd["handoff"].as_str() && shell.play.handoff.is_some() => {
+            if let (Some(position), Some(playing)) = (cmd.pointer("/activate/0").and_then(|v| v.as_f64()), cmd.pointer("/activate/1").and_then(|v| v.as_bool())) {
+                if shell.play.handoff_staged {
+                    shell.player.set_paused(true);
+                    shell.play.handoff_seek = Some((shell.player.seek_for_handoff(position), playing));
+                    return;
+                }
+            } else {
+                shell.play.want_now = None;
+                shell.play.seek_on_load = None;
+                shell.player.stop();
+            }
+            // Keep the acknowledgement visible until the next track starts.
+            shell.play.handoff_staged = false;
+            shell.play.handoff_seek = None;
+            shell.play.handoff_error = None;
+            shell.player.mute_transfer(false);
+            shell.play.handoff_finished = true;
         }
         "next" => {
             let songs: Vec<SongItem> = cmd
@@ -106,7 +142,14 @@ fn control(shell: &mut Shell, cmd: &serde_json::Value) {
                 shell.player.set_paused(false);
             }
         }
-        "pause" => shell.player.set_paused(true),
+        "pause" => {
+            let song_matches = cmd["expectedSong"].as_str()
+                .is_none_or(|id| shell.current.as_ref().is_some_and(|song| song.id == id));
+            let index_matches = cmd["expectedIndex"].as_u64().is_none_or(|index| index as usize == shell.index);
+            if song_matches && index_matches && shell.steer.is_none() {
+                shell.player.set_paused(true);
+            }
+        }
         "next" => shell.next(),
         "previous" => shell.previous(),
         "seek" => {
@@ -128,7 +171,8 @@ fn control(shell: &mut Shell, cmd: &serde_json::Value) {
             shell.set_shuffle(on);
         }
         // the phone has a repeat for the whole queue too, which this computer doesn't, so any repeat is the one song here
-        "repeat" => shell.repeat = value.and_then(|v| v.as_i64()).map_or(!shell.repeat, |mode| mode != 0),
+        // phone sends 0=off, 1=repeat one, 2=repeat all
+        "repeat" => shell.repeat = value.and_then(|v| v.as_i64()).map_or((shell.repeat + 1) % 3, |mode| mode.clamp(0, 2) as u8),
         // "see video" tapped on the controlling phone shows or hides the youtube video here too
         "video" => {
             let on = value.and_then(|v| v.as_bool()).unwrap_or(!yt_video_enabled(&shell.settings));

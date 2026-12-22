@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod canvas;
+mod downloads;
 mod firewall;
 mod gfx;
 mod i18n;
@@ -138,7 +139,8 @@ pub fn run() {
     }
     let gpu_prefs = gfx::GpuPrefs::from_args(&args);
     if args.iter().any(|a| a == "--audio-check") {
-        if let Err(e) = audio_check(&gpu_prefs) {
+        let downloads = args.windows(2).any(|args| args[0] == "--tab" && args[1] == "downloads");
+        if let Err(e) = audio_check(&gpu_prefs, downloads) {
             eprintln!("{e}");
             std::process::exit(1);
         }
@@ -464,7 +466,7 @@ impl ApplicationHandler for App {
                         let _ = window.drag_window();
                     }
                 } else {
-                    r.ui.input.button(down);
+                    r.ui.pointer_button(down);
                 }
                 r.dirty = true;
             }
@@ -1714,6 +1716,7 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     shell.tab = match value("--tab").map(String::as_str) {
         Some("library") => shell::Tab::Library,
         Some("local") => shell::Tab::Local,
+        Some("downloads") => shell::Tab::Downloads,
         Some("search") => shell::Tab::Search,
         _ => shell::Tab::Home,
     };
@@ -1739,6 +1742,7 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let stand_in = stand_in.create_view(&wgpu::TextureViewDescriptor::default());
 
     let pick = args.iter().any(|a| a == "--pick");
+    let pick_download = pick && shell.tab == shell::Tab::Downloads;
     let mut draw = |ui: &mut ui::Ui, shell: &mut shell::Shell, t: f32| {
         shell.pump_all(&gpu, &mut renderer);
         scene.begin(w, h, scale);
@@ -1756,7 +1760,10 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     // a home with no songs on it plays the first playlist instead, so a picked song is always there to look at
     let mut borrowed = false;
     while shell.waiting() || shell.route_waiting() || (pick && !picked) {
-        if pick && !picked && !shell.waiting() && !shell.route_waiting() {
+        if pick_download && !picked {
+            shell.player.set_volume(0.0);
+            picked = shell.play_first_download();
+        } else if pick && !picked && !shell.waiting() && !shell.route_waiting() {
             if borrowed {
                 picked = shell.play_route();
                 shell.route = None;
@@ -1939,7 +1946,7 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
 }
 
 // plays the first song on the home page with the volume at zero for a few seconds, to check streaming, decoding and the speaker without a sound
-fn audio_check(gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
+fn audio_check(gpu_prefs: &gfx::GpuPrefs, downloads: bool) -> Result<(), String> {
     let gpu = gfx::Gpu::open_headless(gpu_prefs)?;
     let text = gfx::TextSystem::new();
     let mut renderer = gfx::Renderer::new(&gpu, &text);
@@ -1950,7 +1957,9 @@ fn audio_check(gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let mut reported_load = false;
     loop {
         shell.pump(&gpu, &mut renderer);
-        if !picked && shell.feed_ready() {
+        if !picked && downloads {
+            picked = shell.play_first_download();
+        } else if !picked && shell.feed_ready() {
             if !shell.pick_first() {
                 return Err("This time youtube's home has no songs on it, only playlists. Run the check again.".into());
             }
@@ -1961,10 +1970,17 @@ fn audio_check(gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
             return Err(format!("playback failed: {e}"));
         }
         if !reported_load && shell.player.has_song() && !shell.player.buffering() {
+            if downloads && !shell.stream_meta.as_ref().is_some_and(|meta| meta.provider == "Downloads") {
+                return Err("The audio check didn't load from a saved download.".into());
+            }
             println!("first sound after {:.1}s, the song is {:.0}s long", started.elapsed().as_secs_f32(), shell.player.duration());
             reported_load = true;
         }
         if shell.player.position() > 4.0 {
+            if downloads {
+                println!("Downloaded audio played to {:.2}s, silently", shell.player.position());
+                return Ok(());
+            }
             println!("played to {:.2}s, silently", shell.player.position());
             shell.player.seek(60.0);
             std::thread::sleep(Duration::from_millis(600));

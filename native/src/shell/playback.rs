@@ -8,9 +8,52 @@ use mochy_core::library::PlayerSession;
 use mochy_core::link::RemoteView;
 use mochy_core::youtube::models::{NextResult, SongItem, YTItem};
 use std::collections::HashSet;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 // pressing previous this far into a song starts it over instead of going back a song
 const RESTART_AFTER: f64 = 3.0;
+
+// repeat state: 0=off, 1=repeat one, 2=repeat all
+pub(super) const REPEAT_OFF: u8 = 0;
+pub(super) const REPEAT_ONE: u8 = 1;
+pub(super) const REPEAT_ALL: u8 = 2;
+
+pub(super) fn repeat_label(mode: u8) -> &'static str {
+    match mode {
+        REPEAT_ONE => "Repeat current song",
+        REPEAT_ALL => "Repeat queue",
+        _ => "Repeat off",
+    }
+}
+
+fn next_repeat(mode: u8) -> u8 {
+    match mode {
+        REPEAT_OFF => REPEAT_ALL,
+        REPEAT_ALL => REPEAT_ONE,
+        _ => REPEAT_OFF,
+    }
+}
+
+fn repeat_queue_index(index: usize, count: usize) -> Option<usize> {
+    (index < count).then(|| if index + 1 < count { index + 1 } else { 0 })
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    #[test]
+    fn cycles_in_android_order_and_wraps_only_at_the_end() {
+        assert_eq!(next_repeat(REPEAT_OFF), REPEAT_ALL);
+        assert_eq!(next_repeat(REPEAT_ALL), REPEAT_ONE);
+        assert_eq!(next_repeat(REPEAT_ONE), REPEAT_OFF);
+        assert_eq!(repeat_queue_index(0, 3), Some(1));
+        assert_eq!(repeat_queue_index(1, 3), Some(2));
+        assert_eq!(repeat_queue_index(2, 3), Some(0));
+        assert_eq!(repeat_queue_index(0, 1), Some(0));
+        assert_eq!(repeat_queue_index(0, 0), None);
+    }
+}
 
 // the next song's stream is asked for this long before the current one ends (plus the crossfade)
 const PREFETCH_LEAD: f64 = 30.0;
@@ -62,6 +105,11 @@ pub(crate) struct PlayQueue {
     pub failures: u8,
     // the song restored from last time and the second to start it from once its stream lands
     pub seek_on_load: Option<(String, f64)>,
+    pub handoff: Option<String>,
+    pub handoff_staged: bool,
+    pub handoff_error: Option<String>,
+    pub handoff_finished: bool,
+    pub handoff_seek: Option<(Receiver<bool>, bool)>,
     // what was last written down for "Save last state": song, index, queue length and paused, and when
     pub saved: Option<(String, usize, usize, bool)>,
     pub saved_at: f32,
@@ -116,6 +164,10 @@ impl Shell {
 
     // plays a list directly on this computer (used locally and when a paired phone steers this computer)
     pub(crate) fn play_list_local(&mut self, songs: Vec<SongItem>, index: usize) {
+        self.play_list_here(songs, index, None);
+    }
+
+    pub(crate) fn play_list_here(&mut self, songs: Vec<SongItem>, index: usize, transfer: Option<(String, bool)>) {
         if songs.is_empty() {
             return;
         }
@@ -129,8 +181,9 @@ impl Shell {
         self.play.more_pending = false;
         self.play.misses = 0;
         self.queue = songs;
-        self.play_index(index.min(self.queue.len() - 1));
-        if keep_shuffle && self.shuffle {
+        let transferring = transfer.is_some();
+        self.start_index_with_handoff(index.min(self.queue.len() - 1), false, transfer);
+        if !transferring && keep_shuffle && self.shuffle {
             self.unshuffled = Some(self.queue.clone());
             self.shuffle_rest();
         }
@@ -249,11 +302,18 @@ impl Shell {
 
     // the one song over and over or not, here or on the steered phone
     pub(crate) fn toggle_repeat(&mut self) {
-        self.repeat = !self.repeat;
+        self.set_repeat(next_repeat(self.repeat));
+    }
+
+    pub(super) fn set_repeat(&mut self, repeat: u8) {
+        self.repeat = repeat;
         if self.steer.is_some() {
-            return self.backend.link_remote_set("repeat", serde_json::json!(if self.repeat { 1 } else { 0 }));
+            return self.backend.link_remote_set("repeat", serde_json::json!(self.repeat));
         }
+        super::settings_prefs::set_pref(&mut self.settings, &["playback", "repeat"], serde_json::json!(repeat));
+        self.backend.update_settings(self.settings.clone());
         self.push_player_mirror(true);
+        self.toast(repeat_label(repeat).into());
     }
 
     pub(super) fn shuffle_rest(&mut self) {
@@ -277,7 +337,17 @@ impl Shell {
 
     // fresh asks youtube for a new link instead of the one it gave last time, for a retry
     fn start_index(&mut self, index: usize, fresh: bool) {
+        self.start_index_with_handoff(index, fresh, None);
+    }
+
+    fn start_index_with_handoff(&mut self, index: usize, fresh: bool, transfer: Option<(String, bool)>) {
         let Some(song) = self.queue.get(index).cloned() else { return };
+        let tag = transfer.as_ref().map(|(token, _)| token.clone());
+        self.play.handoff_staged = transfer.is_some_and(|(_, staged)| staged);
+        self.play.handoff_error = None;
+        self.play.handoff_finished = false;
+        self.play.handoff_seek = None;
+        self.player.mute_transfer(self.play.handoff_staged);
         if self.play.seek_on_load.as_ref().is_some_and(|(id, _)| *id != song.id) {
             self.play.seek_on_load = None;
         }
@@ -288,23 +358,26 @@ impl Shell {
         self.reported = None;
         self.play.stall = None;
         // a song already handed to the player for the crossfade starts straight from what it has
-        let promoted = !fresh && self.play.queued_id.as_deref() == Some(song.id.as_str()) && self.player.play_queued();
+        let promoted = tag.is_none() && !fresh && self.play.queued_id.as_deref() == Some(song.id.as_str()) && self.player.play_queued();
         if !promoted {
             self.player.stop();
-            if !fresh && self.play.want_next.as_deref() == Some(song.id.as_str()) {
+            if tag.is_none() && !fresh && self.play.want_next.as_deref() == Some(song.id.as_str()) {
                 // its stream is already on the way, so it plays as soon as it lands
                 self.play.want_next = None;
             } else {
-                self.backend.stream(&song, high_quality_stream(&self.settings), fresh);
+                self.backend.stream_for_handoff(&song, high_quality_stream(&self.settings), fresh, tag.clone());
             }
             self.play.want_now = Some(song.id.clone());
         }
         self.play.queued_id = None;
         self.begin_song(song);
+        self.play.handoff = tag;
     }
 
     // everything that follows a new song, whether it was picked or the speaker moved on to it by itself
     fn begin_song(&mut self, song: SongItem) {
+        self.play.handoff = None;
+        self.translated_lyrics = None;
         // stop the old song's video decoders right away so background track skips never leave worker threads running
         if let Some(mut old) = self.canvas.take() {
             self.retired_images.extend(old.stop_and_take_textures());
@@ -414,8 +487,12 @@ impl Shell {
     // whether next has somewhere to go, a later song in the queue or radio filling in after the last one
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn can_go_next(&self) -> bool {
-        self.index + 1 < self.queue.len()
-            || (autoplay_enabled(&self.settings) && self.current.is_some())
+        self.index + 1 < self.queue.len() || self.repeat == REPEAT_ALL || self.autoplay_here()
+    }
+
+    fn autoplay_here(&self) -> bool {
+        autoplay_enabled(&self.settings)
+            && self.current.as_ref().is_some_and(|song| song.source.as_deref() != Some(crate::downloads::SOURCE))
     }
 
     pub fn next(&mut self) {
@@ -424,7 +501,10 @@ impl Shell {
         }
         if self.index + 1 < self.queue.len() {
             self.play_index(self.index + 1);
-        } else if autoplay_enabled(&self.settings) && self.current.is_some() {
+        } else if self.repeat == REPEAT_ALL {
+            // Wrap to first song in queue
+            self.play_index(0);
+        } else if self.autoplay_here() {
             self.play.resume_on_more = true;
             self.ask_more();
         }
@@ -505,7 +585,11 @@ impl Shell {
         }
     }
 
-    pub(crate) fn accept_stream(&mut self, song_id: String, result: Result<Playable, String>) {
+    pub(crate) fn accept_stream(&mut self, song_id: String, handoff: Option<String>, result: Result<Playable, String>) {
+        let expected = self.play.handoff.as_ref().filter(|_| !self.play.handoff_finished);
+        if handoff.as_ref() != expected && (handoff.is_some() || self.play.want_now.as_deref() == Some(song_id.as_str())) {
+            return;
+        }
         let listed = |shell: &Shell| shell.queue.iter().find(|s| s.id == song_id).and_then(|s| s.duration).map(|d| d as f64);
         if self.play.want_now.as_deref() == Some(song_id.as_str()) {
             self.play.want_now = None;
@@ -514,13 +598,14 @@ impl Shell {
                     let loudness = if self.settings.normalize_volume { song.loudness_db } else { None };
                     let duration = song.duration.or(listed(self)).unwrap_or(0.0);
                     self.stream_meta = Some(song.meta);
-                    self.player.load(song.buffer, duration, loudness);
-                    // a song restored from last time carries on from the second it was left at
-                    if let Some((_, at)) = self.play.seek_on_load.take_if(|(id, _)| *id == song_id) {
-                        self.player.seek(at);
-                    }
+                    let at = self.play.seek_on_load.take_if(|(id, _)| *id == song_id).map_or(0.0, |(_, at)| at);
+                    self.player.load_at(song.buffer, duration, loudness, at);
                     // the stall clock starts over now the song is here, so the wait for its link isn't counted twice
                     self.play.stall = None;
+                }
+                Err(message) if handoff.is_some() => {
+                    self.play.handoff_error = Some(message);
+                    self.push_player_mirror(true);
                 }
                 Err(message) => self.playback_failed(message),
             }
@@ -529,7 +614,7 @@ impl Shell {
         if self.play.want_next.as_deref() == Some(song_id.as_str()) {
             self.play.want_next = None;
             let still_next = self.queue.get(self.index + 1).is_some_and(|s| s.id == song_id);
-            if let (Ok(song), true, false) = (result, still_next, self.repeat) {
+            if let (Ok(song), true, true) = (result, still_next, self.repeat == REPEAT_OFF) {
                 let loudness = if self.settings.normalize_volume { song.loudness_db } else { None };
                 let duration = song.duration.or(listed(self)).unwrap_or(0.0);
                 self.queued_stream_meta = Some(song.meta);
@@ -654,6 +739,34 @@ impl Shell {
     // the player's news since the last frame, a song that finished, moved on by itself or couldn't play, and it runs while the window is hidden too
     pub(crate) fn tick_playback(&mut self, now: f32) {
         self.player.keep_output_alive();
+        if self.play.handoff.is_some() && !self.play.handoff_finished {
+            if let Some((positioned, playing)) = &self.play.handoff_seek {
+                match positioned.try_recv() {
+                    Ok(true) => {
+                        let playing = *playing;
+                        self.play.handoff_seek = None;
+                        self.play.handoff_staged = false;
+                        self.play.handoff_finished = true;
+                        self.player.mute_transfer(false);
+                        self.player.set_paused(!playing);
+                        self.push_player_mirror(true);
+                    }
+                    Ok(false) | Err(TryRecvError::Disconnected) => {
+                        self.play.handoff_seek = None;
+                        self.play.handoff_error = Some("Couldn't seek to the transferred position.".into());
+                        self.push_player_mirror(true);
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+            }
+            if self.play.handoff_error.is_none() {
+                if let Some(error) = self.player.error() {
+                    self.play.handoff_error = Some(error);
+                    self.push_player_mirror(true);
+                }
+            }
+            return;
+        }
         self.keep_session(now);
         if self.sleep_timer.tick() {
             if self.steered().is_some() {
@@ -668,7 +781,7 @@ impl Shell {
         if self.steer.is_some() {
             return;
         }
-        self.player.set_crossfade(if self.repeat || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
+        self.player.set_crossfade(if self.repeat != REPEAT_OFF || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
         if let Some(message) = self.player.error() {
             if self.reported.as_deref() != Some(message.as_str()) {
                 self.reported = Some(message.clone());
@@ -695,11 +808,19 @@ impl Shell {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
                 self.toast("Sleep timer paused playback.".into());
-            } else if self.repeat {
-                self.seek_here(0.0);
+            } else if self.repeat == REPEAT_ONE {
+                // Restart the current song by re-streaming it (seek doesn't work on all streams)
+                if let Some(song) = self.current.clone() {
+                    self.play.want_now = Some(song.id.clone());
+                    self.backend.stream(&song, high_quality_stream(&self.settings), false);
+                }
+            } else if self.repeat == REPEAT_ALL {
+                if let Some(index) = repeat_queue_index(self.index, self.queue.len()) {
+                    self.play_index(index);
+                }
             } else if self.index + 1 < self.queue.len() {
                 self.next();
-            } else if autoplay_enabled(&self.settings) {
+            } else if self.autoplay_here() {
                 self.play.resume_on_more = true;
                 self.ask_more();
             } else {
@@ -720,13 +841,13 @@ impl Shell {
     fn prefetch_next(&mut self) {
         let next_song = self.queue.get(self.index + 1).cloned();
         let next = next_song.as_ref().map(|s| s.id.clone());
-        if self.play.queued_id.is_some() && (self.repeat || self.sleep_timer.is_end_of_song() || self.play.queued_id != next) {
+        if self.play.queued_id.is_some() && (self.repeat != REPEAT_OFF || self.sleep_timer.is_end_of_song() || self.play.queued_id != next) {
             self.player.unqueue();
             self.play.queued_id = None;
             self.queued_stream_meta = None;
         }
         let Some(next) = next else { return };
-        if self.repeat || self.sleep_timer.is_end_of_song() || self.current.is_none() || self.steering_remote_name().is_some() {
+        if self.repeat != REPEAT_OFF || self.sleep_timer.is_end_of_song() || self.current.is_none() || self.steering_remote_name().is_some() {
             return;
         }
         if self.play.queued_id.is_some() || self.play.want_next.is_some() || self.play.want_now.is_some() || !self.player.has_song() {
@@ -743,7 +864,7 @@ impl Shell {
     }
 
     fn keep_queue_full(&mut self) {
-        if !autoplay_enabled(&self.settings) || self.current.is_none() || self.steering_remote_name().is_some() {
+        if !self.autoplay_here() || self.steering_remote_name().is_some() {
             return;
         }
         if self.queue.len() > self.index + AUTOPLAY_AHEAD {
@@ -777,7 +898,7 @@ impl Shell {
 
     // a song that couldn't play, the popup says so and the next song starts, unless people asked otherwise or the last few failed too
     pub(crate) fn playback_failed(&mut self, message: String) {
-        let (title, song_id) = self.current.as_ref().map_or_else(|| ("This song".to_string(), String::new()), |s| (s.title.clone(), s.id.clone()));
+        let (title, song_id) = self.current.as_ref().map_or_else(|| (crate::i18n::tr_str("This song").to_string(), String::new()), |s| (s.title.clone(), s.id.clone()));
         crate::diag::log(&format!("couldn't play {song_id}: {message}"));
         self.player.stop();
         self.play.want_now = None;

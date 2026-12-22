@@ -53,8 +53,15 @@ fn vs(@builtin(vertex_index) vi: u32, q: Quad) -> VOut {
     let needs_sdf = rounded || q.params.y > 0.0 || q.params.w > 0.0;
     // only shapes with soft edges or rounded corners need padding, plain rects and glyphs stay tight
     let pad = select(0.0, 1.0 + q.params.w, (kind < KIND_IMAGE && needs_sdf) || (kind == KIND_IMAGE && rounded));
-    var lo = max(q.rect.xy - vec2(pad), q.clip.xy);
-    var hi = min(q.rect.xy + q.rect.zw + vec2(pad), q.clip.zw);
+    let center = q.rect.xy + q.rect.zw * 0.5;
+    var extent = q.rect.zw * 0.5 + vec2(pad);
+    if (kind == KIND_IMAGE && q.grad.x != 0.0) {
+        let ca = abs(cos(q.grad.x));
+        let sa = abs(sin(q.grad.x));
+        extent = extent * ca + extent.yx * sa + vec2(1.0);
+    }
+    var lo = max(center - extent, q.clip.xy);
+    var hi = min(center + extent, q.clip.zw);
     hi = max(hi, lo);
     let p = mix(lo, hi, corner);
     var out: VOut;
@@ -101,7 +108,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let kind = in.params.x;
     let border = in.params.y;
     let feather = in.params.w;
-    let local = (in.p - in.rect.xy) / max(in.rect.zw, vec2(1e-4));
+    var picture = in.p - in.rect.xy;
+    var image_alpha = 1.0;
+    if (kind == KIND_IMAGE && in.grad.x != 0.0) {
+        let ca = cos(in.grad.x);
+        let sa = sin(in.grad.x);
+        let half = in.rect.zw * 0.5;
+        let p = picture - half;
+        let uv = vec2(p.x * ca + p.y * sa, p.y * ca - p.x * sa);
+        let edge = half - abs(uv);
+        image_alpha = clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0);
+        picture = uv + half;
+    }
+    let local = picture / max(in.rect.zw, vec2(1e-4));
 
     var color = in.color;
     if (kind == KIND_LINEAR) {
@@ -118,7 +137,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         color = mix(in.color, in.color2, t) + vec4(dither(in.p));
     } else if (kind == KIND_IMAGE || kind == KIND_COLOR_GLYPH) {
         let uv = mix(in.uv.xy, in.uv.zw, clamp(local, vec2(0.0), vec2(1.0)));
-        color = textureSampleLevel(tex, samp, uv, 0.0) * in.color.a;
+        color = textureSampleLevel(tex, samp, uv, 0.0) * in.color.a * image_alpha;
     } else if (kind == KIND_GLYPH) {
         let uv = mix(in.uv.xy, in.uv.zw, clamp(local, vec2(0.0), vec2(1.0)));
         color = in.color * textureSampleLevel(tex, samp, uv, 0.0).r;

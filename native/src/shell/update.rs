@@ -143,7 +143,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .gap(12.0)
         .align_center()
         .child(light_badge("mochy"))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Mochy {VERSION}"), bold(14.0, TEXT))).child(text(line, font(12.5, TEXT_SECONDARY).lines(2))))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Mochy {VERSION}"), bold(14.0, TEXT))).child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(2))))
         .child(action_pill(ui, id("upd-check"), button, false, shell.update.available.is_some()));
     col()
         .w_full()
