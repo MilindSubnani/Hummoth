@@ -213,13 +213,15 @@ impl LocalPage {
             tr("Play audio straight from disk without copying files.".into()).to_string()
         } else {
             let mut parts = vec![song_count(tracks.len())];
-            if !folders.is_empty() {
+            if !folders.is_empty() && !crate::system::MOBILE {
                 parts.push(count_label(folders.len(), &*tr("folder".into()), &*tr("folders".into())));
             }
             if !files.is_empty() {
                 parts.push(count_label(files.len(), &*tr("file".into()), &*tr("files".into())));
             }
-            parts.push(tr("Played in place".into()).to_string());
+            if !crate::system::MOBILE {
+                parts.push(tr("Played in place".into()).to_string());
+            }
             parts.join(" · ")
         };
 
@@ -260,7 +262,8 @@ impl LocalPage {
             .align_center()
             .gap(10.0)
             .margin(16.0, 0.0, 0.0, 0.0)
-            .child(filter_capsule(ui, "local-chip", &FILTERS, filter))
+            // a phone keeps its songs in one folder of its own, so there are none to manage
+            .child(filter_capsule(ui, "local-chip", if crate::system::MOBILE { &FILTERS[..3] } else { &FILTERS }, filter))
             .child(plus_btn);
 
         let mut page = col()
@@ -432,9 +435,9 @@ fn plus_menu<'a>(ui: &mut Ui, x: f32, y: f32, open: f32, scanning: bool) -> El<'
         .opacity(open)
         .scale(0.95 + 0.05 * open)
         .offset(0.0, (1.0 - open) * -8.0)
-        .child(item(ui, id("local-act-folder"), "folder", "Add folder", "Index a folder in place (no copy)", false))
-        .child(item(ui, id("local-act-files"), "music", "Import songs", "Pick audio files directly (no copy)", false))
-        .child(item(
+        .child_if(!crate::system::MOBILE, || item(ui, id("local-act-folder"), "folder", "Add folder", "Index a folder in place (no copy)", false))
+        .child(item(ui, id("local-act-files"), "music", "Import songs", if crate::system::MOBILE { "Pick audio files" } else { "Pick audio files directly (no copy)" }, false))
+        .child_if(!crate::system::MOBILE, || item(
             ui,
             id("local-act-scan-os"),
             "search",
@@ -495,7 +498,7 @@ fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
                         bold(20.0, TEXT),
                     ))
                     .child(text(
-                        "Add a folder, pick audio files, or scan your whole computer. Hummoth indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying.",
+                        if crate::system::MOBILE { "Pick audio files, or drop them in Hummoth's folder in the Files app. FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus all play." } else { "Add a folder, pick audio files, or scan your whole computer. Hummoth indexes and streams FLAC, MP3, M4A, ALAC, WAV, OGG, and Opus straight from where they live without copying." },
                         font(13.5, TEXT_SECONDARY).lines(4),
                     )),
             )
@@ -505,9 +508,9 @@ fn empty_state<'a>(ui: &mut Ui, scanning: bool) -> El<'a> {
                     .wrap()
                     .gap(8.0)
                     .margin(4.0, 0.0, 0.0, 0.0)
-                    .child(pill(ui, id("local-empty-folder"), "folder", "Add folder", true))
-                    .child(pill(ui, id("local-empty-files"), "music", "Import songs", false))
-                    .child(pill(ui, id("local-empty-scan"), "search", "Scan whole OS", false)),
+                    .child_if(!crate::system::MOBILE, || pill(ui, id("local-empty-folder"), "folder", "Add folder", true))
+                    .child(pill(ui, id("local-empty-files"), "music", "Import songs", crate::system::MOBILE))
+                    .child_if(!crate::system::MOBILE, || pill(ui, id("local-empty-scan"), "search", "Scan whole OS", false)),
             ),
     )
 }

@@ -18,6 +18,9 @@ Changes since 23 December 2026:
   Windows installer
 - Playlist import from Spotify, Apple Music and CSV files, rewritten in Rust from
   the importer in Mochy Music for Android
+- iPhone: lock screen controls, pausing for phone calls and unplugged headphones,
+  picking files, saving backups and opening links
+- The welcome screen shows on the first start
 - Fixed the Linux build
 
 The git history has every change with its date.

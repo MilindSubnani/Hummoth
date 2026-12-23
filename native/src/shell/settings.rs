@@ -1868,13 +1868,13 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
                 .wrap()
                 .gap(10.0)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(action_pill(ui, id("loc-add"), "Add folder", false, true))
-                .child(action_pill(ui, id("loc-files"), "Import songs", false, false))
-                .child(action_pill(ui, id("loc-scan-os"), "Scan whole OS", false, false))
+                .child_if(!crate::system::MOBILE, || action_pill(ui, id("loc-add"), "Add folder", false, true))
+                .child(action_pill(ui, id("loc-files"), "Import songs", false, crate::system::MOBILE))
+                .child_if(!crate::system::MOBILE, || action_pill(ui, id("loc-scan-os"), "Scan whole OS", false, false))
                 .child(action_pill(ui, id("loc-rescan"), "Rescan now", false, false)),
         )
-        .child(section_title("Watched folders"))
-        .child(list);
+        .child_if(!crate::system::MOBILE, || section_title("Watched folders"))
+        .child_if(!crate::system::MOBILE, || list);
 
     if !shell.settings.local_files.is_empty() {
         let mut files = card_group();

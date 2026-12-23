@@ -770,7 +770,8 @@ impl Running {
 
         let text = gfx::TextSystem::new_fast(wake.clone());
         let mut renderer = gfx::Renderer::new(&gpu, &text);
-        let shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        let mut shell = shell::Shell::new(&gpu, &mut renderer, wake)?;
+        shell.welcome_first_start();
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let shell = {
             let mut shell = shell;

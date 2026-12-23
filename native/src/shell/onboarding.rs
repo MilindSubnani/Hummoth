@@ -134,7 +134,8 @@ impl Default for OnboardingUi {
             swipe_vel: 0.0,
             completing: false,
             exit_progress: 0.0,
-            auto_checked: false,
+            // only the running app greets a first start, snapshots never do
+            auto_checked: true,
         }
     }
 }
@@ -939,8 +940,13 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         return;
     }
     if ui.clicked(id("ob-imp-local")) {
-        shell.backend.pick_music_folder();
-        shell.toast("Choose a local music folder to index.".into());
+        // a phone has no folders to give, only songs
+        if crate::system::MOBILE {
+            shell.backend.pick_local_files();
+        } else {
+            shell.backend.pick_music_folder();
+            shell.toast("Choose a local music folder to index.".into());
+        }
     }
     if ui.clicked(id("ob-imp-backup")) {
         shell.backend.import_user_data();
@@ -969,7 +975,7 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
         (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import playlists", 0.18),
         (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Hummoth", 0.24),
-        (id("ob-imp-local"), "download", "Local music", "Add a folder", 0.30),
+        (id("ob-imp-local"), "download", "Local music", if crate::system::MOBILE { "Import songs" } else { "Add a folder" }, 0.30),
     ];
     let row1 = row()
         .gap(20.0)

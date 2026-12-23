@@ -15,6 +15,7 @@ use souvlaki::MediaControlEvent;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -39,8 +40,16 @@ pub fn prepare() {
 }
 
 // takes the speaker back, which a phone call or another app may have ended up with
-pub fn activate() {
+fn activate() {
     let _ = unsafe { AVAudioSession::sharedInstance().setActive_error(true) };
+}
+
+static PLAYING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_playing(on: bool) {
+    if !PLAYING.swap(on, Ordering::Relaxed) && on {
+        activate();
+    }
 }
 
 fn number(notification: &NSNotification, key: Option<&NSString>) -> Option<usize> {
@@ -59,14 +68,17 @@ pub fn watch_audio(events: Arc<Mutex<Vec<MediaControlEvent>>>, wake: Wake) {
     let center = NSNotificationCenter::defaultCenter();
     let interrupted = {
         let send = send.clone();
+        // only what the call itself cut off comes back, never a song paused before it
+        let cut_off = AtomicBool::new(false);
         RcBlock::new(move |notification: NonNull<NSNotification>| {
             let notification = unsafe { notification.as_ref() };
             let Some(kind) = number(notification, unsafe { AVAudioSessionInterruptionTypeKey }) else { return };
             if AVAudioSessionInterruptionType(kind) == AVAudioSessionInterruptionType::Began {
+                cut_off.store(PLAYING.load(Ordering::Relaxed), Ordering::Relaxed);
                 return send(MediaControlEvent::Pause);
             }
             let options = AVAudioSessionInterruptionOptions(number(notification, unsafe { AVAudioSessionInterruptionOptionKey }).unwrap_or(0));
-            if options.contains(AVAudioSessionInterruptionOptions::ShouldResume) {
+            if cut_off.swap(false, Ordering::Relaxed) && options.contains(AVAudioSessionInterruptionOptions::ShouldResume) {
                 send(MediaControlEvent::Play);
             }
         })

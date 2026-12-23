@@ -98,9 +98,7 @@ impl Shell {
                 || prev.duration != next.duration
         });
         #[cfg(target_os = "ios")]
-        if next.playback == Playing::Playing && self.smtc.last_sent.as_ref().is_none_or(|prev| prev.playback != Playing::Playing) {
-            crate::ios::activate();
-        }
+        crate::ios::set_playing(next.playback == Playing::Playing);
         self.smtc.last_sent = Some(next.clone());
         let Some(service) = self.smtc.service.as_mut() else { return };
         if metadata_changed {

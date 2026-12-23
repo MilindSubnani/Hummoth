@@ -462,6 +462,12 @@ impl Shell {
         self.onboarding.launch_at(s, m, &self.settings);
     }
 
+    // greets with the welcome once the settings and library are in, if this turns out to be the first start
+    pub fn welcome_first_start(&mut self) {
+        self.onboarding.auto_checked = false;
+        self.maybe_auto_launch_onboarding();
+    }
+
     fn maybe_auto_launch_onboarding(&mut self) {
         if self.onboarding.auto_checked || self.onboarding.open || !self.settings_loaded {
             return;
@@ -803,6 +809,8 @@ impl Shell {
                 self.settings_ui.devices.device_name_synced = false;
                 self.onboarding.sync_profile_from_settings(&s);
                 self.apply_settings();
+                self.settings_loaded = true;
+                self.maybe_auto_launch_onboarding();
                 self.refresh_greeting();
                 // if a controlling phone toggled video or cover quality remotely, start or refresh the stream right away
                 let now_yt = settings_prefs::yt_video_enabled(&self.settings);
@@ -898,6 +906,8 @@ impl Shell {
                 LibraryReply::Snapshot(snapshot) => {
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
+                    self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.recent_songs.is_empty() && snapshot.playlists.is_empty());
+                    self.maybe_auto_launch_onboarding();
                     self.home.set_library(snapshot.clone());
                     self.library.accept(snapshot);
                 }
