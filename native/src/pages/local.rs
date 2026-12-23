@@ -1101,7 +1101,7 @@ fn song_count(n: usize) -> String {
     count_label(n, "song", "songs")
 }
 
-fn count_label(n: usize, singular: &str, plural: &str) -> String {
+pub(crate) fn count_label(n: usize, singular: &str, plural: &str) -> String {
     if n == 1 { format!("1 {}", crate::i18n::tr_exact(singular).unwrap_or(singular)) } else { format!("{n} {}", crate::i18n::tr_exact(plural).unwrap_or(plural)) }
 }
 

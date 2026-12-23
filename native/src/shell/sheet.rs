@@ -39,6 +39,8 @@ pub(crate) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
+    SharePicture,
+    ShareLyrics,
     ImportLyrics,
     Download,
     PlayNext,
@@ -276,6 +278,11 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 if shell.theme.related_search().is_some() {
                     themed.push(Item(Act::RelatedSearch, "search", "Find live versions"));
                 }
+                if shell.sung_words().is_some() {
+                    groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture"), Item(Act::ShareLyrics, "lyrics", "Share this line as a picture")]);
+                } else {
+                    groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture")]);
+                }
                 let mut defaults = vec![
                     Item(Act::Repeat, "repeat", "Repeat"),
                     Item(Act::Translation, "lyrics", "Translate lyrics"),
@@ -505,6 +512,8 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             shell.toast("Starting a radio from this song.".into());
         }
         (Act::Share, _) => share(shell, &target),
+        (Act::SharePicture, _) => shell.share = Some(super::share::Share::Song),
+        (Act::ShareLyrics, _) => shell.share = shell.sung_words().map(super::share::Share::Lyrics),
         (Act::ViewAlbum, Target::Song { song, .. }) => match song.album.clone() {
             Some(album) => {
                 shell.full_open = false;

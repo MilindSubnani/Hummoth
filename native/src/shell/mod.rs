@@ -43,7 +43,9 @@ mod playlist_form;
 mod sheet;
 mod sleep_timer;
 mod song_details;
+mod share;
 mod sound;
+mod stats;
 mod steer;
 mod rail;
 mod toast;
@@ -92,6 +94,7 @@ pub enum Tab {
     Local,
     Downloads,
     Search,
+    Stats,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -225,6 +228,10 @@ pub struct Shell {
     pub link_state: Option<LinkStateView>,
     pub(crate) settings_ui: settings::SettingsUi,
     pub(crate) sound: sound::SoundUi,
+    pub(crate) stats: stats::StatsUi,
+    // a picture waiting to be drawn and saved, and when it was asked for
+    pub(crate) share: Option<share::Share>,
+    share_since: Option<f32>,
     pub(crate) styles: player_styles::StylesUi,
     // when something on screen has to change by itself, like a clock's minute, on the ui's own clock
     pub(crate) wake_by: Option<f32>,
@@ -414,6 +421,9 @@ impl Shell {
             link_state: None,
             settings_ui: settings::SettingsUi::default(),
             sound: sound::SoundUi::default(),
+            stats: stats::StatsUi::default(),
+            share: None,
+            share_since: None,
             styles: player_styles::StylesUi::default(),
             wake_by: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -863,6 +873,7 @@ impl Shell {
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
+            Reply::Stats(found) => self.stats.found = Some(std::sync::Arc::new(found)),
             Reply::Headphones(found) => self.sound.headphones = Some(found.map(std::sync::Arc::new)),
             Reply::Headphone(name, text) => {
                 settings_prefs::set_pref(&mut self.settings, &["audioLab", "headphone"], serde_json::json!({ "name": name, "text": text }));
@@ -946,6 +957,9 @@ impl Shell {
                     self.maybe_auto_launch_onboarding();
                     self.home.set_library(snapshot.clone());
                     self.library.accept(snapshot);
+                    if self.tab == Tab::Stats && self.stats.story.is_none() {
+                        self.stats.ask(&self.backend);
+                    }
                 }
                 LibraryReply::CoverError(message) => self.toast(message),
             }
@@ -1170,7 +1184,7 @@ impl Shell {
             return None;
         }
         let closing_page = self.route_progress.is_none() && (self.closing_route.is_some() || (self.closing_artist.is_some() && self.route.is_none()));
-        if self.onboarding.active() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
+        if self.share.is_some() || self.onboarding.active() || !self.pending_images.is_empty() || self.full_progress.is_some() || closing_page {
             return Some(Duration::ZERO);
         }
         if self.buffering() {
@@ -1535,6 +1549,7 @@ impl Shell {
                 settings::draw(self, ui, scene, text, m.width, m.height);
             }
         }
+        stats::story(self, ui, scene, text, m.width, m.height);
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         // over the welcome screens too, since those open it
         import_sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
@@ -1615,6 +1630,9 @@ impl Shell {
 
     // escape, the mouse's back button and a two finger swipe right step back one layer at a time through settings, a menu, the remote, the queue, the player, then an open page
     fn step_back(&mut self) -> bool {
+        if self.stats.story.take().is_some() {
+            return true;
+        }
         if self.onboarding.open {
             if self.onboarding.phone_modal != onboarding::PhoneModal::Closed {
                 if self.onboarding.phone_modal == onboarding::PhoneModal::Connect {
@@ -1657,12 +1675,32 @@ impl Shell {
         } else if self.tab == Tab::Local && self.local.step_back() {
         } else if self.tab == Tab::Downloads {
             self.tab = Tab::Library;
+        } else if self.tab == Tab::Stats {
+            self.tab = Tab::Library;
         } else if self.library.picker_open() {
             self.library.close_picker();
         } else {
             return false;
         }
         true
+    }
+
+    // the line of lyrics being sung, for a picture of it
+    pub(super) fn sung_words(&self) -> Option<String> {
+        lyrics::sung_and_next(self.shown_lyrics(), self.lyrics_clock()).0
+    }
+
+    // the stats page for a snapshot, with a page of the recap over it when one's asked for
+    pub fn open_story(&mut self, page: Option<usize>) {
+        self.show_stats();
+        self.stats.story = page.map(|at| (at, 0.7));
+    }
+
+    pub(super) fn show_stats(&mut self) {
+        self.tab = Tab::Stats;
+        self.close_route();
+        self.close_artist();
+        self.stats.ask(&self.backend);
     }
 
     pub(super) fn show_downloads(&mut self) {
@@ -1696,6 +1734,9 @@ impl Shell {
             self.tab = Tab::Library;
             self.close_route();
             self.close_artist();
+        }
+        if nav(ui, "nav-stats") {
+            self.show_stats();
         }
         if nav(ui, "nav-local") || ui.clicked(id("home-offline-local")) {
             self.tab = Tab::Local;
@@ -2078,6 +2119,7 @@ impl Shell {
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     LibraryAction::Import => import_sheet::open(self),
+                    LibraryAction::Stats => self.show_stats(),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
@@ -2085,6 +2127,11 @@ impl Shell {
                     }
                 }
                 self.follow(picks, ui, clicked_rect);
+            }
+            Tab::Stats => {
+                let width = frame.width - frame.content_x - frame.gutter;
+                let view = stats::page(self, ui, scale, (frame.top, frame.gutter, frame.bottom, frame.content_x), width);
+                ui.render(scene, text, view, main);
             }
             Tab::Local => {
                 let folders = self.settings.shared_folders.clone();

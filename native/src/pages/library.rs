@@ -58,6 +58,8 @@ pub enum LibraryAction {
     NewPlaylist,
     // brings one over from another service
     Import,
+    // the listening stats, from the recap card
+    Stats,
     TogglePin(String),
     Delete(String),
 }
@@ -109,7 +111,7 @@ impl LibraryPage {
     // applies a library action, sending cover updates to the backend and handing back any playlist to open
     pub fn handle(&mut self, action: LibraryAction, backend: &Backend) -> Option<Opened> {
         match action {
-            LibraryAction::None => None,
+            LibraryAction::None | LibraryAction::Stats => None,
             LibraryAction::Open(opened) => {
                 self.picker = None;
                 Some(opened)
@@ -221,7 +223,10 @@ impl LibraryPage {
         let width = frame.width - frame.content_x - frame.gutter;
         match this.filter {
             0 => {
-                page = page.child(stats_card(covers, snap, width).margin(18.0, 0.0, 0.0, 0.0));
+                if ui.clicked(id("lib-stats")) {
+                    action = LibraryAction::Stats;
+                }
+                page = page.child(stats_card(ui, covers, snap, width).margin(18.0, 0.0, 0.0, 0.0));
                 page = page.child(category_cards(ui, snap, &mut action).margin(12.0, 0.0, 0.0, 0.0));
                 let pinned: Vec<(usize, &PlaylistSummary)> = snap.playlists.iter().enumerate().filter(|(_, p)| p.is_pinned).collect();
                 if !pinned.is_empty() {
@@ -315,7 +320,7 @@ fn heading<'a>(words: &'static str) -> El<'a> {
 }
 
 // compact bento recap card: plays, minutes, top artists and small stacked covers
-fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32) -> El<'a> {
+fn stats_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32) -> El<'a> {
     let recap = &snap.recap;
     let hours = recap.minutes / 60;
     let time = if hours > 0 { format!("{hours}h {}m", recap.minutes % 60) } else { format!("{}m", recap.minutes) };
@@ -340,7 +345,8 @@ fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32
         .child(numbers)
         .child_if(!artists.is_empty(), || text(crate::i18n::tr(format!("Most played: {artists}").into()), font(12.5, TEXT_SECONDARY).lines(1)));
     let body = if wide { row().w_full().gap(20.0).align_center().child(words).child(stack) } else { row().w_full().child(words) };
-    col().w_full().p(16.0).radius(14.0).bg(SURFACE).stroke(1.0, BORDER_SUBTLE).child(body)
+    let lit = hover(ui, id("lib-stats"));
+    col().id(id("lib-stats")).w_full().p(16.0).radius(14.0).bg(SURFACE.lerp(SURFACE_HOVER, lit)).stroke(1.0, BORDER_SUBTLE).child(body)
 }
 
 // 4 compact bento shortcut cards

@@ -106,6 +106,7 @@ pub enum Reply {
     // one kind of home's recommendation rows, sent as soon as it's ready rather than waiting on the slowest
     Recommended(RowKind, Vec<FeedSection>),
     Import(ImportNews),
+    Stats(mochy_core::library::stats::Stats),
     Headphones(Result<Vec<mochy_core::autoeq::Headphone>, String>),
     // a pair's name and its equalizer setting as text
     Headphone(String, String),
@@ -356,6 +357,9 @@ enum Request {
     ModuleRemove(String),
     ArtistClip { id: String, url: String, high_quality: bool },
     SongAbout(SongItem),
+    Stats(mochy_core::library::stats::Span, u32),
+    // a finished picture to save, its name, size and pixels
+    SavePicture(&'static str, u32, u32, Vec<u8>),
     VideoStream { song: SongItem, high_quality: bool },
     DownloadUpdate(Release),
     McpRestart,
@@ -924,6 +928,8 @@ impl Backend {
                                     let file = std::env::temp_dir().join(format!("lock-cover-{}.img", turn as u8));
                                     bytes.filter(|bytes| std::fs::write(&file, bytes).is_ok()).map(|_| Reply::LockCover { url, file: file.to_string_lossy().into_owned() })
                                 }
+                                Request::Stats(span, back) => Some(Reply::Stats(library.stats(span, back).await)),
+                                Request::SavePicture(name, w, h, pixels) => save_picture(name, w, h, pixels).await.map(Reply::Toast),
                                 Request::Headphones => Some(Reply::Headphones(mochy_core::autoeq::list(&innertube.http, &library.covers_dir().with_file_name("cache")).await)),
                                 Request::Headphone(picked) => Some(match mochy_core::autoeq::correction(&innertube.http, &picked).await {
                                     Ok(text) => Reply::Headphone(picked.name, text),
@@ -1958,6 +1964,14 @@ impl Backend {
         let _ = self.requests.send(Request::ArtistClip { id: id.to_string(), url: url.to_string(), high_quality });
     }
 
+    pub fn stats(&self, span: mochy_core::library::stats::Span, back: u32) {
+        let _ = self.requests.send(Request::Stats(span, back));
+    }
+
+    pub fn save_picture(&self, name: &'static str, w: u32, h: u32, pixels: Vec<u8>) {
+        let _ = self.requests.send(Request::SavePicture(name, w, h, pixels));
+    }
+
     pub fn song_about(&self, song: SongItem) {
         let _ = self.requests.send(Request::SongAbout(song));
     }
@@ -2311,6 +2325,15 @@ async fn recommend(recommender: &Recommender, library: &Library, hide_explicit: 
         send(Reply::Recommended(RowKind::MoreLike, recommender.more_like(&taste, &pages, hide_explicit).await));
     };
     tokio::join!(songs, genres, artists);
+}
+
+// asks where a shared picture goes, saying nothing when they changed their mind
+async fn save_picture(name: &str, w: u32, h: u32, pixels: Vec<u8>) -> Option<String> {
+    let file = crate::system::save_file("Save picture", name, "PNG", &["png"]).await?;
+    if image::save_buffer(&file, &pixels, w, h, image::ExtendedColorType::Rgba8).is_err() {
+        return Some("Couldn't save this picture.".into());
+    }
+    crate::system::hand_over(&file).await.then(|| "Saved the picture.".into())
 }
 
 async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &Wake) {

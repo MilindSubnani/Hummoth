@@ -1176,6 +1176,7 @@ impl Running {
         drop(view);
         window.pre_present_notify();
         self.gpu.queue.present(frame);
+        self.shell.draw_share(&self.gpu, &mut self.renderer, &mut self.text, time);
         if suboptimal {
             self.config.width = size.width.max(1);
             self.config.height = size.height.max(1);
@@ -1738,9 +1739,13 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         Some("library") => shell::Tab::Library,
         Some("local") => shell::Tab::Local,
         Some("downloads") => shell::Tab::Downloads,
+        Some("stats") => shell::Tab::Stats,
         Some("search") => shell::Tab::Search,
         _ => shell::Tab::Home,
     };
+    if shell.tab == shell::Tab::Stats || args.iter().any(|a| a == "--story") {
+        shell.open_story(value("--story").and_then(|v| v.parse().ok()));
+    }
     let t_ui0 = Instant::now();
     let mut ui = ui::Ui::new();
     if profile {
@@ -1973,6 +1978,19 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
                 text.layout_hits as f64 / nf,
             );
         }
+    }
+
+    if let (Some(what), Some(path)) = (value("--share"), value("--snapshot")) {
+        shell.snapshot_share(what);
+        for i in 0..100 {
+            shell.pump_all(&gpu, &mut renderer);
+            if let Some((_, width, height, pixels)) = shell.shared_picture(&gpu, &mut renderer, &mut text, time + i as f32 * 0.05) {
+                image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8).map_err(|e| format!("Couldn't save {path} ({e})."))?;
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return Err("There was nothing to make a picture of.".into());
     }
 
     if let Some(path) = value("--snapshot") {

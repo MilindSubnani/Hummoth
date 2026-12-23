@@ -188,7 +188,7 @@ fn tabs<'a>(shell: &Shell, ui: &mut Ui, width: f32) -> El<'a> {
         match shell.tab {
             Tab::Home => 0,
             Tab::Search => 1,
-            Tab::Library | Tab::Downloads => 2,
+            Tab::Library | Tab::Downloads | Tab::Stats => 2,
             Tab::Local => 3,
         }
     };
