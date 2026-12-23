@@ -2,6 +2,7 @@
 
 pub mod room;
 
+use crate::cast::neighbour;
 use futures_util::{SinkExt, StreamExt};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use room::{ConnId, Out, Room};
@@ -138,13 +139,6 @@ fn carry(lines: &Lines, out: Vec<Out>) {
     }
 }
 
-fn near(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        IpAddr::V6(ip) => ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
-    }
-}
-
 fn own_addresses() -> Vec<Ipv4Addr> {
     if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter_map(|i| match i.ip() {
         IpAddr::V4(ip) if ip.is_private() => Some(ip),
@@ -190,7 +184,7 @@ async fn answer_door(listener: TcpListener, lines: Lines, code: String) {
     while let Ok((stream, from)) = listener.accept().await {
         let full = lines.lock().map_or(true, |l| l.1.len() >= MOST_GUESTS || l.0.ended);
         // only devices on the same network, and never more than a full room and a moment's slack
-        if full || !near(from.ip()) {
+        if full || !neighbour(from.ip(), stream.local_addr().ok().map(|a| a.ip())) {
             continue;
         }
         next += 1;
@@ -270,7 +264,7 @@ pub async fn find_here(code: &str) -> Result<Spot, String> {
     let mut spot = None;
     let until = tokio::time::Instant::now() + FIND_FOR;
     while let Ok(Some(at)) = tokio::time::timeout_at(until, found.recv()).await {
-        if near(at.ip()) && answers(at, &code).await {
+        if answers(at, &code).await {
             spot = Some(at);
             break;
         }

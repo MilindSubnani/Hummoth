@@ -742,7 +742,8 @@ impl Shell {
 
     // the playhead the lyrics view highlights at, shifted by the active timing offset
     pub(crate) fn lyrics_clock(&self) -> f64 {
-        (self.clock + self.lyrics_offset_ms() as f64 / 1000.0).max(0.0)
+        // a network speaker plays a little behind this device, and the words wait for it
+        (self.clock + self.lyrics_offset_ms() as f64 / 1000.0 - self.play_on.behind()).max(0.0)
     }
 
     // seeking by tapping a lyric line undoes the offset so the song lands right on that line
@@ -860,6 +861,7 @@ impl Shell {
             }
         }
         self.tick_room(now);
+        self.tick_cast();
         self.prefetch_next();
         self.keep_queue_full();
         self.watch_stall(now);

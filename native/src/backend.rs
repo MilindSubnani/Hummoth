@@ -6,6 +6,7 @@ use crate::importing::{ImportAsk, ImportNews, Importer};
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::backup::{self, Place, Plan};
+use mochy_core::cast;
 use mochy_core::together;
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
 use mochy_core::modules::{self, Module};
@@ -117,6 +118,9 @@ pub enum Reply {
     // the playing song's cover, saved where the lock screen can read it
     #[cfg(target_os = "ios")]
     LockCover { url: String, file: String },
+    // the network speakers around, and one that's being played on or why it can't be
+    Speakers(Vec<cast::Speaker>),
+    Cast(Result<Casting, String>),
     // a way into a room to listen together in, or why there isn't one
     Room(Result<RoomWay, String>),
     // where backups go and how the last one went, and the ones that are there when they were asked for
@@ -242,6 +246,12 @@ pub enum CoverPick {
     Picture(PathBuf),
 }
 
+// a network speaker and the sound going to it
+pub struct Casting {
+    pub session: cast::Session,
+    pub live: Arc<cast::Live>,
+}
+
 // ways into a room to listen together in
 pub enum RoomAsk {
     Host { size: usize, seats: bool },
@@ -330,6 +340,8 @@ enum Request {
     PickPlaylistCover { playlist_id: String },
     PickPicture,
     PickFont,
+    FindSpeakers,
+    Cast(cast::Speaker),
     Backup(BackupAsk),
     // how to get in, and the name to go by there
     Room(RoomAsk, String),
@@ -1046,6 +1058,11 @@ impl Backend {
                                         RoomWay { line, heard, code, local }
                                     })))
                                 }
+                                Request::FindSpeakers => Some(Reply::Speakers(cast::find(&innertube.http).await)),
+                                Request::Cast(speaker) => Some(Reply::Cast(cast::Live::open(48_000).await.map(|live| {
+                                    let (live, wake) = (Arc::new(live), wake.clone());
+                                    Casting { session: cast::start(innertube.http.clone(), speaker, live.clone(), move || wake()), live }
+                                }))),
                                 Request::Backup(ask) => {
                                     backup(ask, &library, &innertube.http, &outgoing, &lib_outgoing).await;
                                     wake();
@@ -1821,6 +1838,14 @@ impl Backend {
     // a picture for a playlist that doesn't exist yet, cropped once the playlist is made
     pub fn pick_font(&self) {
         let _ = self.requests.send(Request::PickFont);
+    }
+
+    pub fn find_speakers(&self) {
+        let _ = self.requests.send(Request::FindSpeakers);
+    }
+
+    pub fn cast(&self, speaker: cast::Speaker) {
+        let _ = self.requests.send(Request::Cast(speaker));
     }
 
     pub fn room(&self, ask: RoomAsk, name: String) {

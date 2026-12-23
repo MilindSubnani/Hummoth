@@ -83,6 +83,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
     let rate = supported.sample_rate();
     let channels = supported.channels() as usize;
     let mut ring = make_ring(rate, channels);
+    let device_rate = rate;
     let mut level = 0.0f32;
     let mut gain = 1.0f32;
     let mut equalizer = super::eq::Equalizer::new(rate, channels);
@@ -119,6 +120,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         // a paused speaker that has already faded out takes nothing from the ring, so the song waits where it was
         if paused && level <= 0.0 {
             out.fill(0.0);
+            shared.tap.take(out, ch, device_rate);
             shared.theme_audio.store(0, Ordering::Relaxed);
             meters = [0.0; 4];
             return;
@@ -189,6 +191,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             }
         }
         out[n..].fill(0.0);
+        shared.tap.take(out, ch, device_rate);
         gain = target_gain;
         // the next song starts somewhere in these frames, and from there on the position counts it
         let switch_at = shared.switch_at.load(Ordering::Acquire);

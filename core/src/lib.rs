@@ -2,6 +2,7 @@
 
 pub mod autoeq;
 pub mod backup;
+pub mod cast;
 pub mod importer;
 pub mod integrations;
 pub mod library;

@@ -6,6 +6,7 @@ pub mod fx;
 pub mod mixer;
 mod output;
 pub mod stream;
+mod tap;
 
 pub use output::{devices as output_devices, OutputChoice};
 
@@ -72,6 +73,8 @@ pub struct AudioStats {
 
 // what the decoder, the speaker and the ui share, all without locks except the rare error
 pub(crate) struct Shared {
+    // where the sound goes while it plays on a network speaker instead
+    pub tap: Arc<tap::Tap>,
     pub paused: AtomicBool,
     // the volume as f32 bits, while each song's own loudness evening is applied by the decoder
     pub gain: AtomicU32,
@@ -110,6 +113,7 @@ pub(crate) struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self {
+            tap: Arc::default(),
             paused: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
             playback_rate: AtomicU32::new(1.0f32.to_bits()),
@@ -180,6 +184,8 @@ pub struct Player {
     picked_checked: Instant,
     // set while the output is being opened again after a switch failed, so the song carries on from the same second
     stalled: Option<Stalled>,
+    // turned off to bring the sound back from a network speaker
+    tapped: Option<Arc<AtomicBool>>,
 }
 
 impl Default for Player {
@@ -224,7 +230,16 @@ impl Player {
             preferred: None,
             picked_checked: Instant::now(),
             stalled: None,
+            tapped: None,
         }
+    }
+
+    // the sound goes out live over the network from here on, and comes back to this speaker with none
+    pub fn send_to(&mut self, live: Option<Arc<mochy_core::cast::Live>>) {
+        if let Some(running) = self.tapped.take() {
+            self.shared.tap.close(&running);
+        }
+        self.tapped = live.map(|live| self.shared.tap.open(live));
     }
 
     // plays on this speaker from now on, the song carrying on from where it was, and none goes back to the system's default

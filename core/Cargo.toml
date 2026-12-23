@@ -29,3 +29,4 @@ if-addrs = "0.15"
 # already built for rustls, and the link's pairing and signed calls use its ecdh, hmac and sha-256
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }

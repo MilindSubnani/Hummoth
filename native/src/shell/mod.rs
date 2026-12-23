@@ -887,6 +887,8 @@ impl Shell {
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
+            Reply::Speakers(found) => self.play_on.found(found),
+            Reply::Cast(result) => self.accept_cast(result),
             Reply::Room(way) => self.accept_room(way),
             Reply::Backup { plan, files } => self.backups.accept(plan, files),
             Reply::Font(name, path) => {

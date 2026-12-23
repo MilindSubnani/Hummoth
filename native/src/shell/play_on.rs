@@ -1,28 +1,103 @@
-// the device output page in the song menu, the volume, where the song plays, this computer or a paired phone it hands the song over to, and which speaker here
+// the device output page in the song menu, the volume, where the song plays, this computer, a paired phone it hands the song over to or a speaker on the network, and which speaker here
 
 use super::settings_prefs::{pref_str, set_pref};
 use super::sheet::{head, TILE, TILE_LIT};
 use super::{volume, Shell};
 use crate::audio::OutputChoice;
+use crate::backend::Casting;
 use crate::gfx::Color;
 use crate::theme::{bold, font, TEXT};
 use crate::ui::{col, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::hover;
+use mochy_core::cast::{Kind, News, Session, Speaker};
 use mochy_core::link::DeviceView;
 
 const MUTED: Color = Color::WHITE.with_alpha(0.56);
 const ROW_H: f32 = 50.0;
 // the speaker list is asked for again this often while the page stays open, so one plugged in shows up
 const OUTPUTS_EVERY: f32 = 4.0;
+const SPEAKERS_EVERY: f32 = 20.0;
 
 // the speakers this computer has, as the backend last listed them
 #[derive(Default)]
 pub(crate) struct PlayOnUi {
     outputs: Vec<OutputChoice>,
     asked_at: Option<f32>,
+    // speakers on the network, none until the first look comes back
+    speakers: Option<Vec<Speaker>>,
+    looked_at: Option<f32>,
+    // the one that's starting or playing
+    starting: Option<String>,
+    casting: Option<Cast>,
+}
+
+struct Cast {
+    session: Session,
+    playing: bool,
+    behind: f64,
+}
+
+impl PlayOnUi {
+    pub fn found(&mut self, speakers: Vec<Speaker>) {
+        self.speakers = Some(speakers);
+    }
+
+    // how many seconds later than here the network speaker plays, nothing without one
+    pub fn behind(&self) -> f64 {
+        self.casting.as_ref().filter(|c| c.playing).map_or(0.0, |c| c.behind)
+    }
 }
 
 impl Shell {
+    pub(crate) fn accept_cast(&mut self, result: Result<Casting, String>) {
+        // given up on while it was starting, and dropping it hangs up
+        if self.play_on.starting.is_none() {
+            return;
+        }
+        match result {
+            Ok(Casting { session, live }) => {
+                self.player.send_to(Some(live));
+                self.play_on.casting = Some(Cast { session, playing: false, behind: 1.5 });
+            }
+            Err(trouble) => {
+                self.play_on.starting = None;
+                self.toast(trouble);
+            }
+        }
+    }
+
+    pub(crate) fn stop_cast(&mut self) {
+        self.play_on.starting = None;
+        if self.play_on.casting.take().is_some() {
+            self.player.send_to(None);
+        }
+    }
+
+    pub(crate) fn tick_cast(&mut self) {
+        let Some(cast) = &mut self.play_on.casting else { return };
+        let mut ended = None;
+        if let Ok(mut news) = cast.session.news.lock() {
+            while let Ok(news) = news.try_recv() {
+                match news {
+                    News::Playing => {
+                        cast.playing = true;
+                        self.play_on.starting = None;
+                    }
+                    News::Behind(secs) => cast.behind = secs,
+                    News::Ended(why) => ended = Some(why),
+                }
+            }
+        }
+        if let Some(why) = ended {
+            // the song stays where it was, rather than suddenly coming out of the computer
+            self.stop_cast();
+            self.pause_playback();
+            if let Some(why) = why {
+                self.toast(why);
+            }
+        }
+    }
+
     pub(crate) fn accept_outputs(&mut self, outputs: Vec<OutputChoice>) {
         self.play_on.outputs = outputs;
     }
@@ -52,6 +127,15 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         shell.sheet.step_back();
         return;
     }
+    if let Some(speaker) = shell.play_on.speakers.iter().flatten().enumerate().find(|(i, _)| ui.clicked(id_at("po-cast", *i))).map(|(_, s)| s.clone()) {
+        let same = shell.play_on.casting.as_ref().is_some_and(|c| c.session.speaker == speaker) || shell.play_on.starting.as_ref() == Some(&speaker.name);
+        shell.stop_cast();
+        if !same {
+            shell.play_on.starting = Some(speaker.name.clone());
+            shell.backend.cast(speaker);
+        }
+        return;
+    }
     if ui.clicked(id("po-out-auto")) {
         pick_output(shell, None);
         return;
@@ -62,6 +146,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     let steering = shell.steered().map(|r| r.id.clone());
     if ui.clicked(id("po-here")) {
+        shell.stop_cast();
         if let Some(id) = steering {
             shell.backend.link_take_over(id);
         }
@@ -93,6 +178,11 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
     if shell.play_on.asked_at.is_none_or(|at| now - at > OUTPUTS_EVERY) {
         shell.play_on.asked_at = Some(now);
         shell.backend.outputs();
+    }
+
+    if shell.play_on.looked_at.is_none_or(|at| now - at > SPEAKERS_EVERY) {
+        shell.play_on.looked_at = Some(now);
+        shell.backend.find_speakers();
     }
 
     let mut body = Vec::new();
@@ -134,6 +224,11 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
     if devices.is_empty() {
         body.push(text("Pair a phone in Settings > Device integration to play on it from here.", font(12.0, MUTED)).px(4.0));
     }
+    let network = if steered.is_none() { shell.play_on.speakers.as_ref().map_or(1, |s| s.len().max(1)) } else { 0 };
+    if network > 0 {
+        body.push(section("On your network"));
+        body.push(network_list(shell, ui));
+    }
     // which of this computer's speakers it plays on, only while it plays here itself
     let speakers = steered.is_none() && !shell.play_on.outputs.is_empty();
     if speakers {
@@ -143,7 +238,7 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
 
     let volume_h = if steered.as_ref().is_some_and(|(_, _, says)| !says) { 0.0 } else { 96.0 };
     let speakers_h = if speakers { 30.0 + ROW_H * (shell.play_on.outputs.len() + 1) as f32 } else { 0.0 };
-    let ph = 20.0 + if show_back { 48.0 } else { 0.0 } + volume_h + 30.0 + ROW_H * (devices.len() + 1) as f32 + if devices.is_empty() { 30.0 } else { 0.0 } + speakers_h;
+    let ph = 20.0 + if show_back { 48.0 } else { 0.0 } + volume_h + 30.0 + ROW_H * (devices.len() + 1) as f32 + if devices.is_empty() { 30.0 } else { 0.0 } + speakers_h + if network > 0 { 30.0 + ROW_H * network as f32 } else { 0.0 };
     (body, ph)
 }
 
@@ -159,6 +254,29 @@ fn speaker_list<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     for (i, choice) in shell.play_on.outputs.iter().enumerate() {
         let detail = if in_use.as_deref() == Some(choice.id.as_str()) { "Playing" } else { "Tap to play here" };
         list = list.child(place_row(ui, id_at("po-out", i), "volume", choice.name.clone(), detail.into(), picked.as_deref() == Some(choice.id.as_str()), true));
+    }
+    list
+}
+
+// chromecasts, tvs and network speakers, a tap plays there and another comes back
+fn network_list<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
+    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
+    let Some(speakers) = shell.play_on.speakers.as_ref().filter(|s| !s.is_empty()) else {
+        let words = if shell.play_on.speakers.is_none() { "Looking for speakers and TVs…" } else { "No speakers or TVs found on this Wi-Fi" };
+        return list.child(row().w_full().h(ROW_H).px(14.0).align_center().child(text(words, font(12.5, MUTED))));
+    };
+    for (i, speaker) in speakers.iter().enumerate() {
+        let here = shell.play_on.casting.as_ref().filter(|c| c.session.speaker == *speaker);
+        let detail = match here {
+            Some(cast) if cast.playing => "Playing, tap to stop",
+            Some(_) => "Starting…",
+            None if shell.play_on.starting.as_ref() == Some(&speaker.name) => "Starting…",
+            None => match speaker.kind {
+                Kind::Chromecast(_) => "Chromecast, tap to play there",
+                Kind::Dlna(_) => "Network speaker, tap to play there",
+            },
+        };
+        list = list.child(place_row(ui, id_at("po-cast", i), "radio", speaker.name.clone(), detail.into(), here.is_some_and(|c| c.playing), true));
     }
     list
 }
