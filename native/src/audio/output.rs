@@ -86,6 +86,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
     let mut level = 0.0f32;
     let mut gain = 1.0f32;
     let mut equalizer = super::eq::Equalizer::new(rate, channels);
+    let mut effects = super::fx::Effects::new(rate);
     // frames taken out of the ring since it was made, played or dropped, matching the decoder's count of frames put in
     let mut consumed: u64 = 0;
     let mut source_phase = 0.0_f64;
@@ -107,8 +108,10 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                 chunk.commit_all();
             }
             consumed += (queued / ch) as u64;
+            shared.consumed.store(consumed, Ordering::Release);
             shared.played.store(0, Ordering::Release);
             source_phase = 0.0;
+            effects.reset();
             shared.flush.store(false, Ordering::Release);
         }
         let frames = out.len() / ch;
@@ -129,6 +132,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         let step_gain = (target_gain - gain) / frames.max(1) as f32;
         let mut n = 0;
         let mut taken = 0;
+        let (from_level, from_gain) = (level, gain);
         if let Ok(chunk) = ring.read_chunk(read) {
             let (a, b) = chunk.as_slices();
             let source_frames = read / ch;
@@ -143,8 +147,6 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                     break;
                 }
                 let next = (index + 1).min(source_frames - 1);
-                level = (level + step_level).clamp(0.0, 1.0);
-                gain += step_gain;
                 for (channel, target) in frame.iter_mut().enumerate() {
                     let from = sample(index * ch + channel);
                     let to = sample(next * ch + channel);
@@ -156,7 +158,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                             *sum += band * band;
                         }
                     }
-                    *target = input * level * gain;
+                    *target = input;
                 }
                 source_phase += rate;
                 n += ch;
@@ -176,6 +178,16 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             chunk.commit(taken as usize * ch);
         }
         equalizer.process(&shared.eq, &mut out[..n]);
+        effects.process(&shared.fx, &mut out[..n], ch);
+        // the volume comes last, so effects that work by loudness hear the song and not the slider
+        (level, gain) = (from_level, from_gain);
+        for frame in out[..n].chunks_exact_mut(ch) {
+            level = (level + step_level).clamp(0.0, 1.0);
+            gain += step_gain;
+            for sample in frame {
+                *sample = (*sample * level * gain).clamp(-1.0, 1.0);
+            }
+        }
         out[n..].fill(0.0);
         gain = target_gain;
         // the next song starts somewhere in these frames, and from there on the position counts it
@@ -189,6 +201,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             shared.played.fetch_add(taken, Ordering::AcqRel);
         }
         consumed += taken;
+        shared.consumed.store(consumed, Ordering::Release);
         if n < out.len() && shared.decoded_all.load(Ordering::Acquire) && ring.is_empty() {
             shared.ended.store(true, Ordering::Release);
         }

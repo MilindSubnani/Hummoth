@@ -106,6 +106,11 @@ pub enum Reply {
     // one kind of home's recommendation rows, sent as soon as it's ready rather than waiting on the slowest
     Recommended(RowKind, Vec<FeedSection>),
     Import(ImportNews),
+    Headphones(Result<Vec<mochy_core::autoeq::Headphone>, String>),
+    // a pair's name and its equalizer setting as text
+    Headphone(String, String),
+    // a custom effect someone opened, its file's name and its code
+    Script(String, String),
     // the playing song's cover, saved where the lock screen can read it
     #[cfg(target_os = "ios")]
     LockCover { url: String, file: String },
@@ -259,6 +264,9 @@ pub enum LinkReply {
 
 enum Request {
     Import(ImportAsk),
+    Headphones,
+    Headphone(mochy_core::autoeq::Headphone),
+    PickScript,
     #[cfg(target_os = "ios")]
     LockCover(String),
     Home,
@@ -915,6 +923,23 @@ impl Backend {
                                     let turn = TURN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
                                     let file = std::env::temp_dir().join(format!("lock-cover-{}.img", turn as u8));
                                     bytes.filter(|bytes| std::fs::write(&file, bytes).is_ok()).map(|_| Reply::LockCover { url, file: file.to_string_lossy().into_owned() })
+                                }
+                                Request::Headphones => Some(Reply::Headphones(mochy_core::autoeq::list(&innertube.http, &library.covers_dir().with_file_name("cache")).await)),
+                                Request::Headphone(picked) => Some(match mochy_core::autoeq::correction(&innertube.http, &picked).await {
+                                    Ok(text) => Reply::Headphone(picked.name, text),
+                                    Err(message) => Reply::Toast(message),
+                                }),
+                                Request::PickScript => {
+                                    let Some(path) = crate::system::pick_file(crate::i18n::tr_str("Open an effect"), crate::i18n::tr_str("Effects"), &["eel", "jsfx", "txt"]).await else {
+                                        return Ok(None);
+                                    };
+                                    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                    // real ones are a few kilobytes, so anything huge isn't one
+                                    let small = std::fs::metadata(&path).is_ok_and(|m| m.len() < 1024 * 1024);
+                                    Some(match std::fs::read(&path).ok().filter(|_| small) {
+                                        Some(bytes) => Reply::Script(name, String::from_utf8_lossy(&bytes).into_owned()),
+                                        None => Reply::Toast("Couldn't read this effect file.".into()),
+                                    })
                                 }
                                 Request::Import(ask) => {
                                     let tell = |news| {
@@ -1710,6 +1735,18 @@ impl Backend {
     #[cfg(target_os = "ios")]
     pub fn lock_cover(&self, url: String) {
         let _ = self.requests.send(Request::LockCover(url));
+    }
+
+    pub fn headphones(&self) {
+        let _ = self.requests.send(Request::Headphones);
+    }
+
+    pub fn headphone(&self, picked: mochy_core::autoeq::Headphone) {
+        let _ = self.requests.send(Request::Headphone(picked));
+    }
+
+    pub fn pick_script(&self) {
+        let _ = self.requests.send(Request::PickScript);
     }
 
     pub fn import(&self, ask: ImportAsk) {

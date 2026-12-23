@@ -104,6 +104,10 @@ pub(crate) struct SearchEntry {
 
 pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Equalizer", keywords: "eq bands presets preamp", cat: Category::AudioLab, sub: Some("eq") },
+    SearchEntry { title: "Reverb & 8D", keywords: "effects fx hall room echo circle", cat: Category::AudioLab, sub: Some("fx") },
+    SearchEntry { title: "3D sound", keywords: "spatial surround room vocals drums headphones", cat: Category::AudioLab, sub: Some("room") },
+    SearchEntry { title: "Studio mixer", keywords: "effects compressor limiter delay chorus custom liveprog script bus", cat: Category::AudioLab, sub: Some("mixer") },
+    SearchEntry { title: "Headphones", keywords: "autoeq correction profile earbuds", cat: Category::AudioLab, sub: Some("headphones") },
     SearchEntry { title: "Audio Quality", keywords: "bitrate auto high low stream", cat: Category::AudioLab, sub: Some("quality") },
     SearchEntry { title: "Even out songs", keywords: "normalize loudness volume", cat: Category::Playback, sub: None },
     SearchEntry { title: "Pause when muted", keywords: "mute pause", cat: Category::Playback, sub: None },
@@ -185,6 +189,11 @@ pub(crate) fn pref_str<'a>(settings: &'a AppSettings, path: &[&str], default: &'
     dig(&settings.prefs, path).and_then(Value::as_str).unwrap_or(default)
 }
 
+// a whole block of settings read at once, its defaults when it's missing or doesn't fit
+pub(crate) fn pref_value<T: serde::de::DeserializeOwned + Default>(settings: &AppSettings, path: &[&str]) -> T {
+    dig(&settings.prefs, path).and_then(|v| T::deserialize(v).ok()).unwrap_or_default()
+}
+
 pub(crate) fn set_pref(settings: &mut AppSettings, path: &[&str], val: Value) {
     if !settings.prefs.is_object() {
         settings.prefs = json!({});
@@ -245,16 +254,26 @@ pub(crate) fn build_eq_settings(settings: &AppSettings) -> EqSettings {
     let auto_preamp = pref_bool(settings, &["audioLab", "eq", "autoPreamp"], true);
     let user_preamp = pref_f32(settings, &["audioLab", "eq", "preamp"], 0.0).clamp(-12.0, 12.0);
     let gains = eq_gains(settings);
-    let bands: Vec<Band> = (0..6)
+    let mut bands: Vec<Band> = (0..6)
         .map(|i| Band {
             kind: BandKind::parse(EQ_TYPES[i]),
             freq: EQ_FREQS[i],
             gain_db: gains[i],
             q: if i == 0 || i == 5 { 0.71 } else { 1.41 },
-            enabled: true,
+            enabled,
         })
         .collect();
-    let mut eq = EqSettings { enabled, preamp_db: user_preamp, bands };
+    // the picked headphones' own correction runs along with the bands you set, or without them
+    let headphone = pref_str(settings, &["audioLab", "headphone", "text"], "");
+    let corrected = !headphone.is_empty() && pref_bool(settings, &["audioLab", "headphone", "enabled"], true);
+    let mut user_preamp = if enabled { user_preamp } else { 0.0 };
+    let auto_preamp = auto_preamp || !enabled;
+    if corrected {
+        let (preamp, own) = crate::audio::eq::parse_text(headphone);
+        bands.extend(own);
+        user_preamp += if auto_preamp { 0.0 } else { preamp };
+    }
+    let mut eq = EqSettings { enabled: enabled || corrected, preamp_db: user_preamp, bands };
     if auto_preamp {
         // drop headroom by peak boost across audible frequencies so loud boosts never clip
         let mut max_boost = 0.0f32;
@@ -492,6 +511,18 @@ mod tests {
         assert!(search_matches("onboarding").iter().any(|e| e.cat == Category::Experimental));
         assert!(search_matches("descriptions").is_empty());
         assert!(search_matches("한글").iter().any(|e| e.cat == Category::NowPlaying));
+    }
+
+    #[test]
+    fn headphones_are_corrected_with_or_without_your_own_bands() {
+        let mut s = AppSettings::default();
+        set_pref(&mut s, &["audioLab", "headphone"], json!({ "name": "X", "text": "Preamp: -6.2 dB\nFilter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70\nFilter 2: ON PK Fc 2000 Hz Gain -3.0 dB Q 1.41\n" }));
+        let built = build_eq_settings(&s);
+        assert!(built.enabled && built.bands.iter().filter(|b| b.enabled).count() == 2);
+        let at = |hz| crate::audio::eq::curve_db(&built, hz, 48_000.0);
+        assert!((at(30.0) - at(2000.0) - 8.5).abs() < 0.5 && at(30.0) < 0.1);
+        set_pref(&mut s, &["audioLab", "headphone", "enabled"], json!(false));
+        assert!(!build_eq_settings(&s).enabled);
     }
 
     #[test]

@@ -40,6 +40,7 @@ mod playlist_form;
 mod sheet;
 mod sleep_timer;
 mod song_details;
+mod sound;
 mod steer;
 mod rail;
 mod toast;
@@ -220,6 +221,9 @@ pub struct Shell {
     pub storage: StorageStats,
     pub link_state: Option<LinkStateView>,
     pub(crate) settings_ui: settings::SettingsUi,
+    pub(crate) sound: sound::SoundUi,
+    // a custom effect just opened or pasted, on its way onto the mixer
+    pub(crate) new_script: Option<(String, String)>,
     pub(crate) onboarding: onboarding::OnboardingUi,
     settings_loaded: bool,
     library_empty: Option<bool>,
@@ -400,6 +404,8 @@ impl Shell {
             storage: StorageStats::default(),
             link_state: None,
             settings_ui: settings::SettingsUi::default(),
+            sound: sound::SoundUi::default(),
+            new_script: None,
             onboarding: onboarding::OnboardingUi::default(),
             settings_loaded: false,
             library_empty: None,
@@ -436,6 +442,10 @@ impl Shell {
                 (settings_prefs::Category::AudioLab, "eq") => self.settings_ui.audio_lab_sub = Some("eq"),
                 (settings_prefs::Category::AudioLab, "quality") => self.settings_ui.audio_lab_sub = Some("quality"),
                 (settings_prefs::Category::AudioLab, "transition") => self.settings_ui.audio_lab_sub = Some("transition"),
+                (settings_prefs::Category::AudioLab, "fx") => self.settings_ui.audio_lab_sub = Some("fx"),
+                (settings_prefs::Category::AudioLab, "room") => self.settings_ui.audio_lab_sub = Some("room"),
+                (settings_prefs::Category::AudioLab, "mixer") => self.settings_ui.audio_lab_sub = Some("mixer"),
+                (settings_prefs::Category::AudioLab, "headphones") => self.settings_ui.audio_lab_sub = Some("headphones"),
                 (settings_prefs::Category::Modules, page) => {
                     self.modules.theme_page = self.theme.module_id().map(|module| (module.to_owned(), page.to_owned()));
                 }
@@ -483,6 +493,9 @@ impl Shell {
         crate::i18n::set_choice(settings_prefs::language(&self.settings));
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
         self.player.set_eq(settings_prefs::build_eq_settings(&self.settings));
+        self.player.set_fx(sound::fx_settings(&self.settings));
+        self.player.set_mixer(sound::mixer_settings(&self.settings));
+        self.player.set_skip_silence(settings_prefs::pref_bool(&self.settings, &["playback", "skipSilence"], false));
         self.player.set_crossfade(settings_prefs::crossfade_secs(&self.settings));
         self.player.set_playback_rate(settings_prefs::pref_f32(&self.settings, &["playback", "speed"], 1.0));
         self.player.set_output(play_on::picked_output(self));
@@ -578,6 +591,7 @@ impl Shell {
         self.poll_tray();
         #[cfg(any(windows, target_os = "ios"))]
         self.poll_smtc();
+        self.follow_mute();
         // compile the full player's warp and lyrics bloom shaders only once they're actually needed
         if self.warp.is_none() && (self.full_open || self.full_progress.is_some()) {
             if let Ok(shader) = renderer.shader(gpu, include_str!("../shaders/warp.agsl")) {
@@ -835,6 +849,14 @@ impl Shell {
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
+            Reply::Headphones(found) => self.sound.headphones = Some(found.map(std::sync::Arc::new)),
+            Reply::Headphone(name, text) => {
+                settings_prefs::set_pref(&mut self.settings, &["audioLab", "headphone"], serde_json::json!({ "name": name, "text": text }));
+                self.apply_settings();
+                self.backend.update_settings(self.settings.clone());
+                self.toast(format!("Set up for {name}."));
+            }
+            Reply::Script(name, source) => self.new_script = Some((name, source)),
             Reply::Import(news) => {
                 if let Some(note) = self.import_sheet.accept(news) {
                     self.toast(note);
@@ -966,6 +988,7 @@ impl Shell {
         self.poll_tray();
         #[cfg(any(windows, target_os = "ios"))]
         self.poll_smtc();
+        self.follow_mute();
         let replies: Vec<Reply> = self.backend.replies().collect();
         for reply in replies {
             self.take_reply(reply);

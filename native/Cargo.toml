@@ -24,6 +24,7 @@ etagere = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 # youtube music, lyrics and the rest of the backend
 mochy-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 # the same client the core crate uses, for downloading songs in ranged chunks
@@ -72,6 +73,10 @@ block2 = "0.6"
 dispatch2 = "0.3"
 souvlaki = { version = "0.9.3", default-features = false }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
+
+[build-dependencies]
+# mochy's c++ sound engine in dsp
+cc = "1"
 
 [target.'cfg(windows)'.build-dependencies]
 # the exe's icon in explorer and the taskbar

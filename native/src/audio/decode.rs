@@ -85,10 +85,12 @@ struct Decoder {
     // samples ready for the ring, and the frames written into it so far
     ready: Vec<f32>,
     written: u64,
+    // how many quiet frames in a row have just gone by
+    quiet: u64,
 }
 
 pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0 };
+    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, ready: Vec::new(), written: 0, quiet: 0 };
     loop {
         // when idle it sleeps until told to do something, and when busy it only glances at the mailbox between chunks
         let command = if d.current.is_none() && d.ready.is_empty() {
@@ -209,6 +211,9 @@ impl Decoder {
 
     // empties what's queued for the speaker and starts counting the position again from seconds
     fn flush(&self, seconds: f64) {
+        if let Ok(mut cuts) = self.shared.cuts.lock() {
+            cuts.clear();
+        }
         self.shared.switch_at.store(u64::MAX, Ordering::Release);
         self.shared.base_ms.store((seconds * 1000.0) as u64, Ordering::Release);
         self.shared.flush.store(true, Ordering::Release);
@@ -253,6 +258,15 @@ impl Decoder {
             Some(mut stereo) => {
                 scale(&mut stereo, track.gain);
                 track.frames += (stereo.len() / 2) as u64;
+                if self.shared.skip_silence.load(Ordering::Acquire) {
+                    let cut = cut_silence(&mut stereo, &mut self.quiet, self.rate as usize);
+                    if cut > 0 {
+                        let at = self.written + ((self.ready.len() / self.channels) + stereo.len() / 2) as u64;
+                        if let Ok(mut cuts) = self.shared.cuts.lock() {
+                            cuts.push((at, cut));
+                        }
+                    }
+                }
                 spread(&stereo, self.channels, &mut self.ready);
             }
             None => self.finish_current(),
@@ -358,6 +372,26 @@ impl Decoder {
             }
         }
     }
+}
+
+// takes out what's left of a quiet stretch after its first half second, and says how many frames that was
+fn cut_silence(stereo: &mut Vec<f32>, quiet: &mut u64, rate: usize) -> u64 {
+    const QUIET: f32 = 0.006;
+    let (before, keep) = (stereo.len() / 2, (rate / 2) as u64);
+    let mut kept = Vec::with_capacity(stereo.len());
+    // looked at ten milliseconds at a time, so the start of the next sound is never clipped off
+    for block in stereo.chunks((rate / 100).max(1) * 2) {
+        if block.iter().any(|s| s.abs() > QUIET) {
+            *quiet = 0;
+        } else {
+            *quiet += (block.len() / 2) as u64;
+        }
+        if *quiet <= keep {
+            kept.extend_from_slice(block);
+        }
+    }
+    *stereo = kept;
+    (before - stereo.len() / 2) as u64
 }
 
 fn scale(stereo: &mut [f32], gain: f32) {
@@ -513,5 +547,26 @@ fn spread(stereo: &[f32], channels: usize, out: &mut Vec<f32>) {
                 out.extend(std::iter::repeat_n(0.0, channels - 2));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_long_part_of_a_silence_is_cut() {
+        let rate = 1000;
+        let sound = |seconds: f32, level: f32| vec![level; (seconds * rate as f32) as usize * 2];
+        let mut quiet = 0;
+        let mut out = Vec::new();
+        let mut cut = 0;
+        for mut part in [sound(1.0, 0.5), sound(0.3, 0.0), sound(1.0, 0.5), sound(2.0, 0.001), sound(1.0, 0.0), sound(1.0, 0.5)] {
+            cut += cut_silence(&mut part, &mut quiet, rate);
+            out.extend(part);
+        }
+        assert_eq!(cut, 2500);
+        assert_eq!(out.len() / 2, 6300 - 2500);
+        assert_eq!(out.iter().filter(|s| **s == 0.5).count(), 3000 * 2);
     }
 }

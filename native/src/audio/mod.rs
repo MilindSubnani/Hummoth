@@ -2,6 +2,8 @@
 
 mod decode;
 pub mod eq;
+pub mod fx;
+pub mod mixer;
 mod output;
 pub mod stream;
 
@@ -97,6 +99,12 @@ pub(crate) struct Shared {
     pub error: Mutex<Option<String>>,
     pub decoded: Mutex<DecodedMeta>,
     pub eq: eq::EqControl,
+    pub fx: fx::FxControl,
+    // long quiet stretches are left out while this is on, and each cut is noted where it falls in the output so the position stays right
+    pub skip_silence: AtomicBool,
+    pub cuts: Mutex<Vec<(u64, u64)>>,
+    // every frame the speaker has taken since it opened, counted the way the decoder counts what it puts in
+    pub consumed: AtomicU64,
 }
 
 impl Default for Shared {
@@ -122,11 +130,22 @@ impl Default for Shared {
             error: Mutex::new(None),
             decoded: Mutex::new(DecodedMeta::default()),
             eq: eq::EqControl::default(),
+            fx: fx::FxControl::default(),
+            skip_silence: AtomicBool::new(false),
+            cuts: Mutex::new(Vec::new()),
+            consumed: AtomicU64::new(0),
         }
     }
 }
 
 impl Shared {
+    // frames left out of this song before the one playing now
+    fn cut_so_far(&self) -> u64 {
+        let consumed = self.consumed.load(Ordering::Acquire);
+        let began = consumed.saturating_sub(self.played.load(Ordering::Acquire));
+        self.cuts.lock().map_or(0, |cuts| cuts.iter().filter(|(at, _)| *at > began && *at <= consumed).map(|(_, frames)| frames).sum())
+    }
+
     pub fn fail(&self, message: String) {
         if let Ok(mut e) = self.error.lock() {
             *e = Some(message);
@@ -151,6 +170,8 @@ pub struct Player {
     volume: f32,
     transfer_muted: bool,
     eq: eq::EqSettings,
+    fx: fx::FxSettings,
+    mixer: Option<mixer::Mixer>,
     device_checked: Instant,
     // the speaker's beat count last seen and when it last moved
     heard: (u64, Instant),
@@ -196,6 +217,8 @@ impl Player {
             volume: 1.0,
             transfer_muted: false,
             eq: eq::EqSettings::default(),
+            fx: fx::FxSettings::default(),
+            mixer: None,
             device_checked: Instant::now(),
             heard: (0, Instant::now()),
             preferred: None,
@@ -347,6 +370,23 @@ impl Player {
         self.shared.eq.set(settings);
     }
 
+    pub fn set_fx(&mut self, settings: fx::FxSettings) {
+        self.fx = settings.clone();
+        self.shared.fx.set(settings);
+    }
+
+    // the mix belongs to the engine, so it outlives any one speaker
+    pub fn set_mixer(&mut self, mixer: mixer::Mixer) {
+        mixer.apply(self.mixer.as_ref());
+        if self.mixer.is_some() || mixer.enabled {
+            self.mixer = Some(mixer);
+        }
+    }
+
+    pub fn set_skip_silence(&self, on: bool) {
+        self.shared.skip_silence.store(on, Ordering::Release);
+    }
+
     pub fn set_crossfade(&self, seconds: f32) {
         self.shared.crossfade_ms.store((seconds.clamp(0.0, 12.0) * 1000.0) as u32, Ordering::Release);
     }
@@ -383,7 +423,7 @@ impl Player {
         }
         let rate = self.output.as_ref().map_or(48_000, |o| o.rate) as f64;
         let base = self.shared.base_ms.load(Ordering::Acquire) as f64 / 1000.0;
-        let position = base + self.shared.played.load(Ordering::Acquire) as f64 / rate;
+        let position = base + (self.shared.played.load(Ordering::Acquire) + self.shared.cut_so_far()) as f64 / rate;
         let duration = self.duration();
         if duration > 0.0 { position.min(duration) } else { position }
     }
@@ -532,6 +572,8 @@ impl Player {
         fresh.gain.store(self.effective_volume().to_bits(), Ordering::Release);
         fresh.crossfade_ms.store(self.shared.crossfade_ms.load(Ordering::Acquire), Ordering::Release);
         fresh.eq.set(self.eq.clone());
+        fresh.fx.set(self.fx.clone());
+        fresh.skip_silence.store(self.shared.skip_silence.load(Ordering::Acquire), Ordering::Release);
         fresh
     }
 

@@ -21,6 +21,9 @@ Changes since 23 December 2026:
 - iPhone: lock screen controls, pausing for phone calls and unplugged headphones,
   picking files, saving backups and opening links
 - The welcome screen shows on the first start
+- Mochy Music's sound engine added: studio mixer with custom effects, 3D sound,
+  reverb and 8D, plus headphone profiles from AutoEq (see native/dsp/NOTICE.txt)
+- Skip silence and pause when muted now work
 - Fixed the Linux build
 
 The git history has every change with its date.

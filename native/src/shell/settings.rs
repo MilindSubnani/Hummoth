@@ -120,6 +120,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.settings_ui.phone_page = false;
     }
     save_if_due(shell, ui);
+    // the mixer only measures its buses while someone's looking at them
+    crate::audio::mixer::metering(shell.settings_ui.open && shell.settings_ui.audio_lab_sub == Some("mixer"));
 
     let anim = animations_enabled(&shell.settings);
     let dur = if !anim {
@@ -697,12 +699,37 @@ fn bento_toggle_card<'a>(
 
 // audio lab, with the 2-column bento hub, the equalizer, transition and audio quality
 
+// a card that opens a page of its own, saying whether what's on it is in use
+#[allow(clippy::too_many_arguments)]
+fn bento_link_card<'a>(ui: &mut Ui, name: &str, badge: &'static str, title: &'static str, state: String, on: bool, motif: BentoMotif, tint: Color) -> El<'a> {
+    let me = id(name);
+    let h = hover(ui, me);
+    let content = col()
+        .w_full()
+        .min_h(118.0)
+        .p(16.0)
+        .gap(14.0)
+        .justify_between()
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .align_center()
+                .child(bento_badge(badge))
+                .child(row().gap(7.0).align_center().child_if(on, || div().size(6.0, 6.0).radius(3.0).bg(GREEN)).child(icon("chevron", 14.0, TEXT_SECONDARY))),
+        )
+        .child(col().gap(2.0).child(text(title, bold(15.0, TEXT).lines(1))).child(text(state, font(12.0, TEXT_SECONDARY).lines(1))));
+    bento_card_frame(me, h, on, motif, tint, content)
+}
+
 fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     if ui.clicked(id("alab-back")) {
         shell.settings_ui.audio_lab_sub = None;
     }
-    if ui.clicked(id("alab-open-eq")) {
-        shell.settings_ui.audio_lab_sub = Some("eq");
+    for (open, sub) in [("alab-open-eq", "eq"), ("alab-open-fx", "fx"), ("alab-open-room", "room"), ("alab-open-mixer", "mixer"), ("alab-open-headphones", "headphones")] {
+        if ui.clicked(id(open)) {
+            shell.settings_ui.audio_lab_sub = Some(sub);
+        }
     }
     if ui.clicked(id("alab-open-quality")) {
         shell.settings_ui.audio_lab_sub = Some("quality");
@@ -715,9 +742,18 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         Some("eq") => render_equalizer(shell, ui, dirty),
         Some("quality") => render_audio_quality(shell, ui, dirty),
         Some("transition") => render_transition_page(shell, ui, dirty),
+        Some(sub @ ("fx" | "room" | "mixer" | "headphones")) => {
+            let body = match sub {
+                "fx" => super::sound::render_effects(shell, ui, dirty),
+                "room" => super::sound::render_room(shell, ui, dirty),
+                "mixer" => super::sound::render_mixer(shell, ui, dirty),
+                _ => super::sound::render_headphones(shell, ui, dirty),
+            };
+            col().w_full().child(back_button(ui, id("alab-back"), "Audio Lab")).child(body)
+        }
         _ => {
             let eq = build_eq_settings(&shell.settings);
-            let eq_on = eq.enabled;
+            let eq_on = pref_bool(&shell.settings, &["audioLab", "eq", "enabled"], false);
             let quality_label = match shell.settings.audio_quality.as_str() {
                 "high" => "High",
                 "low" => "Low",
@@ -878,6 +914,17 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                     ),
             );
 
+            let fx = super::sound::fx_settings(&shell.settings);
+            let mixer_on = pref_bool(&shell.settings, &["audioLab", "mixer", "enabled"], false);
+            let headphone = pref_str(&shell.settings, &["audioLab", "headphone", "name"], "").to_string();
+            let on_off = |on: bool| crate::i18n::tr_str(if on { "Active" } else { "Off" }).to_string();
+            let room_card = bento_link_card(ui, "alab-open-room", "volume", "3D sound", on_off(fx.room.enabled), fx.room.enabled, BentoMotif::Arcs, MOTIF_ROSE);
+            let mixer_card = bento_link_card(ui, "alab-open-mixer", "graphicEq", "Studio mixer", on_off(mixer_on), mixer_on, BentoMotif::Bars, MOTIF_SLATE);
+            let fx_on = fx.reverb.enabled || fx.eight_d.enabled;
+            let fx_card = bento_link_card(ui, "alab-open-fx", "radio", "Reverb & 8D", on_off(fx_on), fx_on, BentoMotif::Grid, MOTIF_PLUM);
+            let has = !headphone.is_empty();
+            let headphone_card = bento_link_card(ui, "alab-open-headphones", "music", "Headphones", if has { headphone } else { tr("Pick yours".into()).into_owned() }, has, BentoMotif::Pills, MOTIF_SAGE);
+
             let (norm_card, flip_norm) = bento_toggle_card(
                 ui,
                 id("alab-norm-toggle"),
@@ -898,6 +945,8 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 .gap(12.0)
                 .child(page_title("Audio Lab"))
                 .child(bento_row(shell.phone, eq_card, tr_card))
+                .child(bento_row(shell.phone, room_card, mixer_card))
+                .child(bento_row(shell.phone, fx_card, headphone_card))
                 .child(bento_row(shell.phone, q_card, norm_card))
         }
     }

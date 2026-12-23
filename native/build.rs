@@ -1,5 +1,6 @@
 // gives the windows program its icon and name, the mac takes them from the app bundle and linux from the .desktop file
 fn main() {
+    sound_engine();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/app-icons/icon.ico");
     #[cfg(windows)]
@@ -12,6 +13,43 @@ fn main() {
     }
     #[cfg(not(windows))]
     cross_icon();
+}
+
+// mochy's mixer and 3d room, c++ from the android app, with jamesdsp's script language in c
+fn sound_engine() {
+    println!("cargo:rerun-if-changed=dsp");
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let files = |dir: &str, extension: &str| {
+        let (mut found, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(dir)]);
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == extension) {
+                    found.push(path);
+                }
+            }
+        }
+        found.sort();
+        found
+    };
+    let build = |cpp: bool| {
+        let mut build = cc::Build::new();
+        build.cpp(cpp).std(if cpp { "c++17" } else { "gnu11" }).opt_level(if cpp { 3 } else { 2 }).warnings(false).include("dsp/eel2").include("dsp/fx");
+        // leaves out the script language's file, thread and sleep commands, so a downloaded script can only work on sound
+        build.define("CUSTOM_CMD", None).define("MOCHY_EEL_SANDBOX", None);
+        if msvc {
+            // the scripts' c uses gnu extensions that microsoft's own compiler doesn't have
+            build.compiler("clang-cl");
+        }
+        build
+    };
+    let mut scripts = build(false);
+    for warning in ["implicit-function-declaration", "int-conversion", "incompatible-pointer-types", "implicit-int"] {
+        scripts.flag_if_supported(format!("-Wno-error={warning}"));
+    }
+    build(true).files(files("dsp", "cpp")).compile("hummothsound");
+    scripts.files(files("dsp/eel2", "c")).compile("hummothscripts");
 }
 
 // built for windows from a mac or linux there's no rc.exe, so the icon goes in as a ready .res file the msvc linker reads itself

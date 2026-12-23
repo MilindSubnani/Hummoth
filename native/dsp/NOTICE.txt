@@ -1,0 +1,71 @@
+The sound engine in this folder comes from Mochy Music for Android
+(https://github.com/realidkroo/Mochy-Music, GPL-3.0). Hummoth changed it to work
+on floating point samples and left out loading effects from native libraries.
+
+It includes liveprog and the EEL2 changes from JDSP4Linux and libjamesdsp
+(GPL-3.0 / GPL-2.0), HPA (LGPL-2.1-or-later, eel2/numericSys/HPFloat), and:
+
+2. EEL2 / WDL (zlib-style License)
+=======================================================================
+
+Expression Evaluator Library (NS-EEL) v2 & WDL FFT
+Copyright (C) 2004-2013 Cockos Incorporated
+Copyright (C) 1999-2003 Nullsoft, Inc.
+FFT routines based on DJBFFT, Copyright 1999 D. J. Bernstein.
+Modified for Mochy (2026): sandboxed builtins under MOCHY_EEL_SANDBOX.
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+3. PROGENITOR 2 REVERB / sndfilter (MIT License)
+=======================================================================
+
+From sndfilter (https://github.com/voidqk/sndfilter) with JamesDSP changes.
+Copyright (c) 2016 Sean Connelly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+=======================================================================
+4. libsamplerate (BSD-2-Clause License, inside jamesdsp_eel2)
+=======================================================================
+
+Copyright (c) 2002-2021, Erik de Castro Lopo <erikd@mega-nerd.com>
+Copyright (c) 2023, James Fung <james34602@gmail.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+6. MIT MEDIA LAB KEMAR HRTF DATASET
+=======================================================================
+
+stage_hrtf.bin is derived from the MIT Media Lab KEMAR compact HRTF set
+(Bill Gardner and Keith Martin, 1994, MIT Media Laboratory).
+Copyright (c) 1994 by the MIT Media Laboratory.
+Provided free with no restrictions on research or commercial use, with
+attribution to the authors.
+
+
+=======================================================================

@@ -41,6 +41,9 @@ pub(crate) struct VolumeUi {
     // the bottom bar's horizontal slider drag state and pre-mute memory
     mini_unsaved: bool,
     prev_volume: f32,
+    // whether the volume was at zero last time, and whether that is what paused the song
+    silent: bool,
+    paused_by_mute: bool,
 }
 
 impl Default for VolumeUi {
@@ -58,6 +61,8 @@ impl Default for VolumeUi {
             bar_unsaved: false,
             mini_unsaved: false,
             prev_volume: 0.7,
+            silent: false,
+            paused_by_mute: false,
         }
     }
 }
@@ -76,6 +81,23 @@ impl Shell {
     pub(crate) fn save_volume(&mut self) {
         self.settings.player_volume = self.player.volume() as f64;
         self.backend.update_settings(self.settings.clone());
+    }
+
+    // with pause when muted on, the song stops as the volume reaches zero and carries on when it comes back up
+    pub(crate) fn follow_mute(&mut self) {
+        let silent = self.steer.is_none() && self.player.volume() <= 0.0 && super::settings_prefs::pref_bool(&self.settings, &["playback", "pauseOnMute"], false);
+        if silent == self.volume.silent {
+            return;
+        }
+        self.volume.silent = silent;
+        if silent {
+            self.volume.paused_by_mute = self.playing();
+            if self.playing() {
+                self.pause_playback();
+            }
+        } else if std::mem::take(&mut self.volume.paused_by_mute) && !self.playing() {
+            self.resume_or_retry();
+        }
     }
 
     // the level the slider shows, a steered phone's when it says, otherwise this computer's

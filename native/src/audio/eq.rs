@@ -38,6 +38,24 @@ pub struct EqSettings {
     pub bands: Vec<Band>,
 }
 
+// an equalizer setting written as text, "Preamp: -6.2 dB" then "Filter 1: ON PK Fc 105 Hz Gain 5.5 dB Q 0.70" and so on, the way autoeq and equalizer apo do
+pub fn parse_text(text: &str) -> (f32, Vec<Band>) {
+    let after = |words: &[&str], key: &str| words.iter().position(|w| *w == key).and_then(|i| words.get(i + 1)?.parse::<f32>().ok()).filter(|v| v.is_finite());
+    let mut preamp = 0.0;
+    let mut bands = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let Some(db) = after(&words, "Preamp:") {
+            preamp = db;
+        }
+        let Some(at) = words.iter().position(|w| *w == "ON") else { continue };
+        if let (Some(kind), Some(freq), Some(gain_db)) = (words.get(at + 1), after(&words, "Fc"), after(&words, "Gain")) {
+            bands.push(Band { kind: BandKind::parse(kind), freq, gain_db, q: after(&words, "Q").unwrap_or(0.71), enabled: true });
+        }
+    }
+    (preamp, bands)
+}
+
 // one filter's normalised coefficients (a0 = 1)
 #[derive(Clone, Copy, Debug)]
 pub struct Coeffs {
@@ -194,7 +212,7 @@ impl Equalizer {
                     s.z2 = c.b2 * x - c.a2 * y;
                     x = y;
                 }
-                *sample = (x * self.preamp_now).clamp(-1.0, 1.0);
+                *sample = x * self.preamp_now;
             }
         }
         self.preamp_now = self.preamp;
