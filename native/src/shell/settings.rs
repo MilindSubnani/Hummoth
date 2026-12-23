@@ -1586,6 +1586,30 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .w_full()
         .child(page_title("App behaviour"))
         .child(group)
+        .child(section_title("Not suggested to you"))
+        .child(hidden_list(shell, ui))
+}
+
+// the artists and songs someone asked not to be shown, each with a way back
+fn hidden_list<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let hidden = shell.marks.hidden();
+    let mut group = card_group();
+    if hidden.is_empty() {
+        return group.child(text("Block an artist or a song from its menu, and it shows up here.", font(13.0, TEXT_SECONDARY)).p(14.0));
+    }
+    let undo = (0..hidden.len()).find(|i| ui.clicked(id_at("bh-unhide", *i)));
+    for (i, (place, _, name)) in hidden.iter().enumerate() {
+        let kind = if *place == "blockedArtists" { "Artist" } else { "Song" };
+        group = group.child_if(i > 0, row_divider).child(
+            row().w_full().px(14.0).py(10.0).gap(12.0).align_center()
+                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(name.clone(), bold(14.0, TEXT).lines(1))).child(text(kind, font(12.0, TEXT_SECONDARY))))
+                .child(action_pill(ui, id_at("bh-unhide", i), "Allow again", false, false)),
+        );
+    }
+    if let Some((place, key, _)) = undo.map(|i| hidden[i].clone()) {
+        shell.unhide(place, &key);
+    }
+    group
 }
 
 // keep playing in the tray, and the gnome top bar buttons when gnome is the desktop

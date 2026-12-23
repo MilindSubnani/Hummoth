@@ -39,6 +39,8 @@ pub(crate) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
+    HideSong,
+    BlockArtist,
     SharePicture,
     ShareLyrics,
     ImportLyrics,
@@ -301,8 +303,10 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 }
                 groups.push(extra);
             }
-            if !cfg!(target_os = "android") {
-                groups.push(vec![Item(Act::ImportLyrics, "lyrics", "Import lyrics")]);
+            groups.push(vec![Item(Act::Edit, "edit", "Edit song"), Item(Act::ImportLyrics, "lyrics", "Import lyrics")]);
+            // a song out of a phone or this computer is never suggested to begin with
+            if song.source.is_none() && !song.artists.is_empty() {
+                groups.push(vec![Item(Act::HideSong, "mute", "Don't recommend this song"), Item(Act::BlockArtist, "close", "Block this artist")]);
             }
             let mut take_out = Vec::new();
             if playlist.is_some() {
@@ -549,6 +553,9 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         }
         (Act::Pin, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::TogglePin(id.clone())),
         (Act::InMyPlaylists, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::ToggleInMine(id.clone())),
+        (Act::Edit, Target::Song { song, .. }) => super::marks::open_edit(shell, song),
+        (Act::HideSong, Target::Song { song, .. }) => shell.hide_song(song, false),
+        (Act::BlockArtist, Target::Song { song, .. }) => shell.hide_song(song, true),
         (Act::Edit, Target::Own { id, .. }) => super::playlist_form::open_edit(shell, id),
         (Act::Play, _) => with_songs(shell, &target, Then::Play),
         (Act::Shuffle, _) => with_songs(shell, &target, Then::Shuffle),

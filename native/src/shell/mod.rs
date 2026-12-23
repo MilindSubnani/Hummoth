@@ -7,6 +7,7 @@ mod integrations;
 mod import_sheet;
 mod lyrics;
 mod lyrics_anim;
+pub(crate) mod marks;
 mod lyrics_menu;
 mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -182,6 +183,8 @@ pub struct Shell {
     pub queued_stream_meta: Option<crate::backend::StreamMeta>,
     // the phone's sheet for making a playlist or changing one of yours
     pub playlist_form: playlist_form::PlaylistForm,
+    pub(crate) song_form: marks::SongForm,
+    pub(crate) marks: marks::Marks,
     pub import_sheet: import_sheet::ImportSheet,
     // this computer's own queue set aside while the player shows the phone it steers
     pub steer: Option<steer::Steer>,
@@ -390,6 +393,8 @@ impl Shell {
             stream_meta: None,
             queued_stream_meta: None,
             playlist_form: playlist_form::PlaylistForm::default(),
+            song_form: marks::SongForm::default(),
+            marks: marks::Marks::default(),
             import_sheet: import_sheet::ImportSheet::default(),
             steer: None,
             clock: 0.0,
@@ -513,6 +518,7 @@ impl Shell {
     }
 
     pub(crate) fn apply_settings(&mut self) {
+        self.marks = marks::Marks::read(&self.settings);
         crate::i18n::set_choice(settings_prefs::language(&self.settings));
         crate::theme::set_cover_rounding(settings_prefs::pref_f32(&self.settings, &["appearance", "coverRadius"], 14.0));
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
@@ -770,7 +776,8 @@ impl Shell {
     }
 
     // one answer from the backend that doesn't need the gpu, the ones that do wait for the next drawn frame
-    fn take_reply(&mut self, reply: Reply) {
+    fn take_reply(&mut self, mut reply: Reply) {
+        self.marks.polish(&mut reply);
         match reply {
             Reply::Home(Ok(page)) => {
                 self.home.set_feed(Feed::Ready(page));
@@ -870,6 +877,7 @@ impl Shell {
             Reply::Session(session) => self.restore_session(session),
             Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
             Reply::Outputs(list) => self.accept_outputs(list),
+            Reply::PickedPicture(path) if self.song_form.is_open() => self.song_form.picked(path),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
@@ -955,7 +963,7 @@ impl Shell {
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
                     self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.recent_songs.is_empty() && snapshot.playlists.is_empty());
                     self.maybe_auto_launch_onboarding();
-                    self.home.set_library(snapshot.clone());
+                    self.home.set_library(self.marks.suggestions(snapshot.clone()));
                     self.library.accept(snapshot);
                     if self.tab == Tab::Stats && self.stats.story.is_none() {
                         self.stats.ask(&self.backend);
@@ -1543,6 +1551,7 @@ impl Shell {
             }
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());
+            marks::draw(self, ui, scene, text, m.width, m.height);
             lyrics_menu::draw(self, ui, scene, text, m.width, m.height);
             remote::draw(self, ui, scene, text);
             if !m.phone {
@@ -1651,6 +1660,8 @@ impl Shell {
             self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {
             self.settings_ui.close(&self.backend);
+        } else if self.song_form.is_open() {
+            self.song_form.close();
         } else if self.playlist_form.is_open() {
             self.playlist_form.close();
         } else if self.import_sheet.is_open() {

@@ -300,6 +300,8 @@ enum Request {
     // a song living on a paired phone, copied into this computer's music folder
     SaveFromDevice(SongItem),
     ToggleLike(SongItem),
+    // a song edited by hand, for the library's own copy of it
+    CorrectSong(SongItem),
     Playlist(PlaylistEdit),
     RecordPlay { song: SongItem, at: i64 },
     SaveSession(PlayerSession),
@@ -888,6 +890,14 @@ impl Backend {
                                         index: None,
                                     };
                                     Some(Reply::More { result: innertube.next(endpoint, continuation).await, seed })
+                                }
+                                Request::CorrectSong(song) => {
+                                    if let Err(e) = library.correct_song(song).await {
+                                        let _ = outgoing.send(Reply::Toast(e));
+                                    }
+                                    let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
+                                    wake();
+                                    None
                                 }
                                 Request::Library => {
                                     library.reload().await;
@@ -1710,6 +1720,10 @@ impl Backend {
 
     pub fn next(&self, song_id: &str) {
         let _ = self.requests.send(Request::Next(song_id.to_string()));
+    }
+
+    pub fn correct_song(&self, song: SongItem) {
+        let _ = self.requests.send(Request::CorrectSong(song));
     }
 
     pub fn library(&self) {

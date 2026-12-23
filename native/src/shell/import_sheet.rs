@@ -4,12 +4,12 @@ use super::settings_prefs::blur_enabled;
 use super::sheet::{panel, scrim, TILE};
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::importing::{songs, ImportAsk, ImportNews};
+use crate::importing::{can_import, songs, ImportAsk, ImportNews};
 use crate::pages::Covers;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
-use mochy_core::importer::{is_supported_link, ImportedPlaylist, ImportedTrack};
+use mochy_core::importer::{ImportedPlaylist, ImportedTrack};
 use mochy_core::library::imports::{Import, LIKED};
 use mochy_core::youtube::models::SongItem;
 
@@ -237,19 +237,19 @@ type Step<'a> = (&'static str, El<'a>, Stage);
 
 fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
     let mut next = Stage::Start;
-    let opts = TextFieldOpts { placeholder: "Paste a Spotify or Apple Music link", max_len: 400, height: 46.0, radius: 16.0, icon: Some("link"), clearable: true, ..TextFieldOpts::default() };
+    let opts = TextFieldOpts { placeholder: "Paste a link to a playlist", max_len: 400, height: 46.0, radius: 16.0, icon: Some("link"), clearable: true, ..TextFieldOpts::default() };
     let (field, changed, entered) = text_field(ui, id("im-link"), &mut shell.import_sheet.link, opts);
     if changed {
         shell.import_sheet.trouble = None;
     }
     let ready = !shell.import_sheet.link.trim().is_empty();
     if ready && (entered || ui.clicked(id("im-find"))) {
-        if is_supported_link(&shell.import_sheet.link) {
+        if can_import(&shell.import_sheet.link) {
             shell.import_sheet.trouble = None;
             shell.backend.import(ImportAsk::Link(shell.import_sheet.link.clone()));
             next = Stage::Looking;
         } else {
-            shell.import_sheet.trouble = Some("That isn't a link to a Spotify or Apple Music playlist, album or song.".into());
+            shell.import_sheet.trouble = Some("That isn't a link to a playlist, album or song this can read.".into());
         }
     }
     if ui.clicked(id("im-file")) {
@@ -263,7 +263,7 @@ fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
     }
     body = body
         .child(row().w_full().child(button(ui, "im-find", "Find the songs", true, ready)))
-        .child(note("The playlist has to be public. You don't need to sign in."))
+        .child(note("Works with Spotify, Apple Music, YouTube Music, Deezer, SoundCloud and Tidal. The playlist has to be public. You don't need to sign in."))
         .child(div().h(6.0))
         .child(row().w_full().child(button(ui, "im-file", "Choose a CSV file", false, true)))
         .child(note("For liked songs, private playlists and ones with more than 100 songs. Make the file with Exportify or TuneMyMusic."));

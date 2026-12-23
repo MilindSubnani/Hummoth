@@ -36,6 +36,42 @@ pub enum ImportNews {
     Ended(String),
 }
 
+// whether a pasted link is one to bring a playlist over from
+pub fn can_import(link: &str) -> bool {
+    use mochy_core::youtube::search::{parse_youtube_url, ParsedYouTubeUrl::{Album, Playlist}};
+    importer::is_supported_link(link) || matches!(parse_youtube_url(link), Some(Playlist(_) | Album(_)))
+}
+
+async fn playlist_at(tube: &InnerTube, link: &str) -> Result<ImportedPlaylist, String> {
+    use mochy_core::youtube::search::{parse_youtube_url, ParsedYouTubeUrl};
+    let (name, cover, mut songs, mut next, source) = match parse_youtube_url(link) {
+        Some(ParsedYouTubeUrl::Playlist(id)) => {
+            let page = tube.playlist(&id).await?;
+            (page.playlist.title, page.playlist.thumbnail, page.songs, page.continuation, format!("youtube:{id}"))
+        }
+        Some(ParsedYouTubeUrl::Album(id)) => {
+            let page = tube.album(&id).await?;
+            (page.album.title, Some(page.album.thumbnail), page.songs, None, format!("youtube:{id}"))
+        }
+        _ => return importer::fetch(&tube.http, link).await,
+    };
+    // a hundred songs a page, with an end in sight for a mix that never has one
+    for _ in 0..50 {
+        let Some(token) = next.take() else { break };
+        let (more, after) = tube.playlist_continuation(&token).await?;
+        next = after.filter(|_| !more.is_empty());
+        songs.extend(more);
+    }
+    if songs.is_empty() {
+        return Err("That playlist is private or empty.".into());
+    }
+    let tracks = songs
+        .into_iter()
+        .map(|s| ImportedTrack { artist: s.artist_names(), album: s.album.map(|a| a.name), duration_ms: s.duration.map(|d| d * 1000), video_id: Some(s.id), title: s.title })
+        .collect();
+    Ok(ImportedPlaylist { name, cover, tracks, source, ..Default::default() })
+}
+
 #[derive(Default)]
 struct Running {
     queue: Vec<String>,
@@ -78,7 +114,7 @@ impl Importer {
     // answers one ask, telling the app through tell as it goes; saved is called after each save so the library page keeps up
     pub async fn handle<S: std::future::Future<Output = ()>>(&self, ask: ImportAsk, library: &Library, tube: &Arc<InnerTube>, tell: impl Fn(ImportNews), saved: impl Fn() -> S) -> Result<(), String> {
         match ask {
-            ImportAsk::Link(link) => tell(match importer::fetch(&tube.http, &link).await {
+            ImportAsk::Link(link) => tell(match playlist_at(tube, &link).await {
                 Ok(playlist) => ImportNews::Found(vec![playlist]),
                 Err(e) => ImportNews::Trouble(e),
             }),

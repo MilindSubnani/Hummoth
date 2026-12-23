@@ -117,7 +117,8 @@ pub(crate) struct PlayQueue {
 
 impl Shell {
     // plays a song on its own (or sends it to the remote device when steering one), and youtube's radio fills the queue behind it once it arrives
-    pub fn pick(&mut self, song: SongItem) {
+    pub fn pick(&mut self, mut song: SongItem) {
+        self.marks.wear(&mut song);
         if let Some(name) = self.steering_remote_name() {
             self.backend.link_remote_play(vec![song], 0, 0.0, "replace", None);
             self.toast(format!("Playing on {name}."));
@@ -167,10 +168,11 @@ impl Shell {
         self.play_list_here(songs, index, None);
     }
 
-    pub(crate) fn play_list_here(&mut self, songs: Vec<SongItem>, index: usize, transfer: Option<(String, bool)>) {
+    pub(crate) fn play_list_here(&mut self, mut songs: Vec<SongItem>, index: usize, transfer: Option<(String, bool)>) {
         if songs.is_empty() {
             return;
         }
+        self.marks.wear_all(&mut songs);
         let keep_shuffle = pref_bool(&self.settings, &["playback", "persistentShuffle"], false);
         self.unshuffled = None;
         if !keep_shuffle {
@@ -190,7 +192,8 @@ impl Shell {
     }
 
     // the song menu's play next puts the song right after the one playing, in the shuffled order and the original one alike
-    pub(crate) fn play_next(&mut self, song: SongItem) {
+    pub(crate) fn play_next(&mut self, mut song: SongItem) {
+        self.marks.wear(&mut song);
         // the steered phone's queue is the one on screen, so the song goes there
         if self.steer.is_some() {
             return self.backend.link_remote_play(vec![song], 0, 0.0, "next", None);
@@ -202,7 +205,8 @@ impl Shell {
         }
     }
 
-    pub(crate) fn add_to_queue(&mut self, song: SongItem) {
+    pub(crate) fn add_to_queue(&mut self, mut song: SongItem) {
+        self.marks.wear(&mut song);
         if self.steer.is_some() {
             return self.backend.link_remote_play(vec![song], 0, 0.0, "queue", None);
         }

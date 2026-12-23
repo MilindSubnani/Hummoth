@@ -99,6 +99,23 @@ impl Home {
         self.rebuild_rows();
     }
 
+    // drops what someone just asked not to be shown
+    pub fn forget(&mut self, unwanted: impl Fn(&YTItem) -> bool) {
+        let r = &mut self.recommended;
+        let song = |s: &SongItem| !unwanted(&YTItem::Song(s.clone()));
+        r.live_shows.retain(song);
+        r.music_videos.retain(song);
+        let feed = match &mut self.feed {
+            Feed::Ready(page) => Some(&mut page.sections),
+            _ => None,
+        };
+        for rows in feed.into_iter().chain(r.by_kind.values_mut()).chain([&mut r.picks]) {
+            rows.iter_mut().for_each(|s| s.items.retain(|i| !unwanted(i)));
+            rows.retain(|s| !s.items.is_empty());
+        }
+        self.rebuild_rows();
+    }
+
     fn rebuild_rows(&mut self) {
         let sections = match &self.feed {
             Feed::Ready(page) => page.sections.as_slice(),

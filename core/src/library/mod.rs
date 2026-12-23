@@ -570,6 +570,19 @@ impl Library {
         }
     }
 
+    // takes a song's details as they are now, when the library knows the song
+    pub async fn correct_song(&self, song: SongItem) -> Result<(), String> {
+        let mut current = self.data.write().await;
+        if !current.songs.contains_key(&song.id) {
+            return Ok(());
+        }
+        let mut store = current.clone();
+        if let Some(entry) = store.songs.get_mut(&song.id) {
+            entry.item = SongItem { source: entry.item.source.clone(), ..song };
+        }
+        self.commit(&mut current, store)
+    }
+
     pub async fn toggle_like(&self, song: SongItem) -> Result<bool, String> {
         let mut current = self.data.write().await;
         let mut store = current.clone();
