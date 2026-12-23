@@ -17,6 +17,13 @@ Get the files from this project's Releases page.
 
 Hummoth keeps its own data folder, so it can sit beside Mochy without touching its library.
 
+## Good to know
+
+- **Listen together over the internet** needs a room server that everyone can reach. [mochy-server](https://github.com/ryukeicii/mochy-server) runs for free on Cloudflare, or on any computer with Docker. Rooms on the same Wi-Fi need nothing.
+- **Signing in to YouTube Music** is optional and on Windows only. The sign-in is kept in a file on your computer and only sent to YouTube Music.
+- **Naming a song nearby** listens for ten seconds when you press the microphone. Only a fingerprint of the sound goes to Shazam, never the recording or where you are.
+- **Backups** never include your passwords for the server they go to, or your YouTube Music sign-in.
+
 ## Build it yourself
 
 GitHub builds both apps on every push. See [.github/workflows/build.yml](.github/workflows/build.yml).
@@ -60,6 +67,8 @@ Hummoth is an independent, unofficial project for personal and educational use, 
 - **[Symphonia](https://github.com/pdeljanov/Symphonia)** and **[cpal](https://github.com/RustAudio/cpal)**, decoding and playing the audio.
 - **[resvg](https://github.com/linebender/resvg)**, the icons.
 - **[Lindera](https://github.com/lindera/lindera)**, Japanese lyric readings.
+- **[wry](https://github.com/tauri-apps/wry)**, the window YouTube Music's sign-in page opens in.
+- **[tokio-tungstenite](https://github.com/snapview/tokio-tungstenite)**, the line to a room when you listen together.
 - **[Tokio](https://github.com/tokio-rs/tokio)** and **[reqwest](https://github.com/seanmonstar/reqwest)**, talking to YouTube Music, the lyrics sites and everything else.
 - **[lofty](https://github.com/Serial-ATA/lofty-rs)**, reading tags and artwork from your local files.
 - **[rusqlite](https://github.com/rusqlite/rusqlite)**, reading the phone's library when it syncs.

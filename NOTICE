@@ -24,6 +24,16 @@ Changes since 23 December 2026:
 - Mochy Music's sound engine added: studio mixer with custom effects, 3D sound,
   reverb and 8D, plus headphone profiles from AutoEq (see native/dsp/NOTICE.txt)
 - Skip silence and pause when muted now work
+- Player styles, the mini player, floating lyrics, listening stats and the recap
+  story, following Mochy Music for Android
+- Listen together: rooms on the same Wi-Fi or on a mochy-server, ported from
+  Mochy Music for Android, with its protocol tests
+- Playing on Chromecasts and DLNA speakers and TVs
+- Pictures to share, song edits, blocked songs and artists, a custom font, a home
+  page that can be rearranged, and naming a song that's playing nearby
+- Playlists from YouTube Music, Deezer, SoundCloud and Tidal links, and from a
+  signed in YouTube Music account
+- Backups that make themselves, to a folder or a WebDAV server
 - Fixed the Linux build
 
 The git history has every change with its date.
