@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stream::StreamBuffer;
 
+pub(crate) use decode::listen;
+
 pub(crate) fn verify_download(path: std::path::PathBuf) -> Result<(), String> {
     let buffer = StreamBuffer::from_file(path).ok_or("Couldn't open the downloaded audio.")?;
     decode::verify(buffer)
@@ -95,6 +97,10 @@ pub(crate) struct Shared {
     // the output frame where the next song begins (none is the u64 max) and the speaker's word that it got there
     pub switch_at: AtomicU64,
     pub switched: AtomicBool,
+    // where in the next song that is, in milliseconds, for one that comes in partway
+    pub switch_base: AtomicU64,
+    // the dj has two songs going and the next hasn't settled yet
+    pub mixing: AtomicBool,
     pub crossfade_ms: AtomicU32,
     // the sound output went away (unplugged, switched off), so the player opens it again
     pub lost: AtomicBool,
@@ -104,9 +110,9 @@ pub(crate) struct Shared {
     pub decoded: Mutex<DecodedMeta>,
     pub eq: eq::EqControl,
     pub fx: fx::FxControl,
-    // long quiet stretches are left out while this is on, and each cut is noted where it falls in the output so the position stays right
+    // long quiet stretches are left out while this is on, and each cut (or a bent tempo's gain or loss) is noted where it falls in the output so the position stays right
     pub skip_silence: AtomicBool,
-    pub cuts: Mutex<Vec<(u64, u64)>>,
+    pub cuts: Mutex<Vec<(u64, i64)>>,
     // every frame the speaker has taken since it opened, counted the way the decoder counts what it puts in
     pub consumed: AtomicU64,
 }
@@ -129,6 +135,8 @@ impl Default for Shared {
             ended: AtomicBool::new(false),
             switch_at: AtomicU64::new(u64::MAX),
             switched: AtomicBool::new(false),
+            switch_base: AtomicU64::new(0),
+            mixing: AtomicBool::new(false),
             crossfade_ms: AtomicU32::new(0),
             lost: AtomicBool::new(false),
             beats: AtomicU64::new(0),
@@ -145,7 +153,7 @@ impl Default for Shared {
 
 impl Shared {
     // frames left out of this song before the one playing now
-    fn cut_so_far(&self) -> u64 {
+    fn cut_so_far(&self) -> i64 {
         let consumed = self.consumed.load(Ordering::Acquire);
         let began = consumed.saturating_sub(self.played.load(Ordering::Acquire));
         self.cuts.lock().map_or(0, |cuts| cuts.iter().filter(|(at, _)| *at > began && *at <= consumed).map(|(_, frames)| frames).sum())
@@ -164,6 +172,7 @@ struct Song {
     source: Arc<StreamBuffer>,
     duration: f64,
     gain: f32,
+    mix: Option<decode::Mixed>,
 }
 
 pub struct Player {
@@ -266,7 +275,7 @@ impl Player {
 
     pub fn load_at(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, position: f64) {
         let position = if duration > 0.0 { position.clamp(0.0, (duration - 0.05).max(0.0)) } else { position.max(0.0) };
-        self.start(Song { source, duration, gain: evening(loudness_db) }, position);
+        self.start(Song { source, duration, gain: evening(loudness_db), mix: None }, position);
     }
 
     // starts the song that was queued to follow right now from its top, false when there wasn't one
@@ -308,9 +317,32 @@ impl Player {
 
     // the song that follows, faded into (or joined with no gap) when this one ends
     pub fn queue_next(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>) {
-        let song = Song { source, duration, gain: evening(loudness_db) };
-        self.send(Command::Queue { buffer: song.source.clone(), gain: song.gain, duration });
+        self.queue(Song { source, duration, gain: evening(loudness_db), mix: None });
+    }
+
+    // the song that follows, brought in the way the dj planned it
+    pub fn queue_mix(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, mix: crate::dj::plan::Mix, tone: (f32, f32)) {
+        self.queue(Song { source, duration, gain: evening(loudness_db), mix: Some(decode::Mixed { mix, tone }) });
+    }
+
+    fn queue(&mut self, song: Song) {
+        self.send(Command::Queue { buffer: song.source.clone(), gain: song.gain, duration: song.duration, mix: song.mix.clone() });
         self.queued = Some(song);
+    }
+
+    // winds the playing song up over sixteen beats and lets it go
+    pub fn build_up(&self, at: f64, beat: f64) {
+        self.send(Command::BuildUp { at, beat });
+    }
+
+    // the next song is coming in or still settling
+    pub fn mixing(&self) -> bool {
+        self.shared.mixing.load(Ordering::Acquire)
+    }
+
+    // the bytes of the playing song, for the dj to listen to
+    pub fn source(&self) -> Option<Arc<StreamBuffer>> {
+        self.current.as_ref().map(|s| s.source.clone())
     }
 
     pub fn unqueue(&mut self) {
@@ -439,7 +471,7 @@ impl Player {
         }
         let rate = self.output.as_ref().map_or(48_000, |o| o.rate) as f64;
         let base = self.shared.base_ms.load(Ordering::Acquire) as f64 / 1000.0;
-        let position = base + (self.shared.played.load(Ordering::Acquire) + self.shared.cut_so_far()) as f64 / rate;
+        let position = base + (self.shared.played.load(Ordering::Acquire) as i64 + self.shared.cut_so_far()).max(0) as f64 / rate;
         let duration = self.duration();
         if duration > 0.0 { position.min(duration) } else { position }
     }
@@ -566,7 +598,7 @@ impl Player {
             self.send_load(&song, at);
         }
         if let Some(next) = self.queued.clone() {
-            self.send(Command::Queue { buffer: next.source, gain: next.gain, duration: next.duration });
+            self.send(Command::Queue { buffer: next.source, gain: next.gain, duration: next.duration, mix: next.mix });
         }
         true
     }

@@ -197,7 +197,7 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         let switch_at = shared.switch_at.load(Ordering::Acquire);
         if switch_at != u64::MAX && consumed + taken >= switch_at {
             shared.switch_at.store(u64::MAX, Ordering::Release);
-            shared.base_ms.store(0, Ordering::Release);
+            shared.base_ms.store(shared.switch_base.swap(0, Ordering::AcqRel), Ordering::Release);
             shared.played.store(consumed + taken - switch_at, Ordering::Release);
             shared.switched.store(true, Ordering::Release);
         } else {

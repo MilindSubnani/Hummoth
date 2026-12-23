@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod canvas;
+mod dj;
 mod downloads;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod extra;
