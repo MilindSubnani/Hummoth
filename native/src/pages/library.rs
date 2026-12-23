@@ -60,6 +60,8 @@ pub enum LibraryAction {
     Import,
     // the listening stats, from the recap card
     Stats,
+    // a room to listen in with others
+    Together,
     TogglePin(String),
     Delete(String),
 }
@@ -111,7 +113,7 @@ impl LibraryPage {
     // applies a library action, sending cover updates to the backend and handing back any playlist to open
     pub fn handle(&mut self, action: LibraryAction, backend: &Backend) -> Option<Opened> {
         match action {
-            LibraryAction::None | LibraryAction::Stats => None,
+            LibraryAction::None | LibraryAction::Stats | LibraryAction::Together => None,
             LibraryAction::Open(opened) => {
                 self.picker = None;
                 Some(opened)
@@ -351,17 +353,18 @@ fn stats_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapsho
 
 // 4 compact bento shortcut cards
 fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
-    let cards: [(&'static str, &'static str, String, usize); 4] = [
-        ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), 2),
-        ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), 1),
-        ("clock", "Played lately", song_count(snap.recent_songs.len()), 3),
-        ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), 4),
+    let cards: [(&'static str, &'static str, String, LibraryAction); 5] = [
+        ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), LibraryAction::Filter(2)),
+        ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), LibraryAction::Filter(1)),
+        ("clock", "Played lately", song_count(snap.recent_songs.len()), LibraryAction::Filter(3)),
+        ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), LibraryAction::Filter(4)),
+        ("artist", "Listen together", "2 to 6 people".into(), LibraryAction::Together),
     ];
     let mut grid = row().w_full().gap(10.0).wrap();
-    for (k, (glyph, title, count, filter)) in cards.into_iter().enumerate() {
+    for (k, (glyph, title, count, opens)) in cards.into_iter().enumerate() {
         let me = id_at("lib-cat", k);
         if ui.clicked(me) {
-            *action = LibraryAction::Filter(filter);
+            *action = opens;
         }
         let lit = hover(ui, me);
         let press = bounce(ui, me, 1.0, 0.97);

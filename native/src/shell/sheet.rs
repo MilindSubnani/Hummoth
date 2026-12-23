@@ -41,6 +41,7 @@ pub(crate) enum Target {
 enum Act {
     HideSong,
     BlockArtist,
+    Together,
     SharePicture,
     ShareLyrics,
     ImportLyrics,
@@ -293,6 +294,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::ToggleHqCovers, "sparkles", "High quality covers"),
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
                     Item(Act::Output, "volume", "Device output"),
+                    Item(Act::Together, "artist", "Listen together"),
                 ];
                 if shell.steer.is_none() {
                     defaults.insert(1, Item(Act::Speed, "play", "Playback speed"));
@@ -515,6 +517,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             }
             shell.toast("Starting a radio from this song.".into());
         }
+        (Act::Together, _) => shell.show_together(),
         (Act::Share, _) => share(shell, &target),
         (Act::SharePicture, _) => shell.share = Some(super::share::Share::Song),
         (Act::ShareLyrics, _) => shell.share = shell.sung_words().map(super::share::Share::Lyrics),

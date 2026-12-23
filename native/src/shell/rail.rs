@@ -66,7 +66,8 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .child(nav_row(shell, ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, expanded, label_alpha))
         .child(nav_row(shell, ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, expanded, label_alpha))
         .child(nav_row(shell, ui, id("nav-downloads"), "Downloads", "download", shell.tab == Tab::Downloads, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-stats"), "Stats", "chart", shell.tab == Tab::Stats, expanded, label_alpha));
+        .child(nav_row(shell, ui, id("nav-stats"), "Stats", "chart", shell.tab == Tab::Stats, expanded, label_alpha))
+        .child(nav_row(shell, ui, id("nav-together"), "Listen together", "artist", shell.together.in_room(), expanded, label_alpha));
 
     let mut playlists = col()
         .scroll_y(id("rail-scroll"))

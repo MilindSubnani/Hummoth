@@ -119,6 +119,9 @@ impl Shell {
     // plays a song on its own (or sends it to the remote device when steering one), and youtube's radio fills the queue behind it once it arrives
     pub fn pick(&mut self, mut song: SongItem) {
         self.marks.wear(&mut song);
+        if self.suggested(&song) {
+            return;
+        }
         if let Some(name) = self.steering_remote_name() {
             self.backend.link_remote_play(vec![song], 0, 0.0, "replace", None);
             self.toast(format!("Playing on {name}."));
@@ -151,7 +154,7 @@ impl Shell {
 
     // plays a whole list from one of its songs (or hands it to the remote device when steering one)
     pub(crate) fn play_list(&mut self, songs: Vec<SongItem>, index: usize) {
-        if songs.is_empty() {
+        if songs.is_empty() || self.suggested(&songs[index.min(songs.len() - 1)]) {
             return;
         }
         if let Some(name) = self.steering_remote_name() {
@@ -194,6 +197,9 @@ impl Shell {
     // the song menu's play next puts the song right after the one playing, in the shuffled order and the original one alike
     pub(crate) fn play_next(&mut self, mut song: SongItem) {
         self.marks.wear(&mut song);
+        if self.suggested(&song) {
+            return;
+        }
         // the steered phone's queue is the one on screen, so the song goes there
         if self.steer.is_some() {
             return self.backend.link_remote_play(vec![song], 0, 0.0, "next", None);
@@ -207,6 +213,9 @@ impl Shell {
 
     pub(crate) fn add_to_queue(&mut self, mut song: SongItem) {
         self.marks.wear(&mut song);
+        if self.suggested(&song) {
+            return;
+        }
         if self.steer.is_some() {
             return self.backend.link_remote_play(vec![song], 0, 0.0, "queue", None);
         }
@@ -427,6 +436,9 @@ impl Shell {
         if self.steered().is_some() {
             return self.backend.link_remote_command("toggle", None);
         }
+        if self.host_decides() {
+            return;
+        }
         if self.playing() {
             self.pause_playback();
         } else {
@@ -503,6 +515,9 @@ impl Shell {
         if self.steered().is_some() {
             return self.backend.link_remote_command("next", None);
         }
+        if self.host_decides() {
+            return;
+        }
         if self.index + 1 < self.queue.len() {
             self.play_index(self.index + 1);
         } else if self.repeat == REPEAT_ALL {
@@ -517,6 +532,9 @@ impl Shell {
     pub fn previous(&mut self) {
         if self.steered().is_some() {
             return self.backend.link_remote_command("previous", None);
+        }
+        if self.host_decides() {
+            return;
         }
         if self.player.position() > RESTART_AFTER || self.index == 0 {
             self.seek_here(0.0);
@@ -565,6 +583,9 @@ impl Shell {
         if self.steered().is_some() {
             return self.backend.link_remote_command("seek", Some(to));
         }
+        if self.host_decides() {
+            return;
+        }
         self.seek_here(to);
     }
 
@@ -585,7 +606,11 @@ impl Shell {
                     self.backend.link_remote_queue("jump", spot);
                 }
             }
-            None => self.play_index(row),
+            None => {
+                if !self.host_decides() {
+                    self.play_index(row);
+                }
+            }
         }
     }
 
@@ -808,7 +833,10 @@ impl Shell {
             }
         }
         if self.player.take_ended() {
-            if self.sleep_timer.take_end_of_song() {
+            if self.together.following() {
+                // rests here until the host moves on
+                self.player.set_paused(true);
+            } else if self.sleep_timer.take_end_of_song() {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
                 self.toast("Sleep timer paused playback.".into());
@@ -831,6 +859,7 @@ impl Shell {
                 self.player.set_paused(true);
             }
         }
+        self.tick_room(now);
         self.prefetch_next();
         self.keep_queue_full();
         self.watch_stall(now);
@@ -868,7 +897,7 @@ impl Shell {
     }
 
     fn keep_queue_full(&mut self) {
-        if !self.autoplay_here() || self.steering_remote_name().is_some() {
+        if !self.autoplay_here() || self.steering_remote_name().is_some() || self.together.following() {
             return;
         }
         if self.queue.len() > self.index + AUTOPLAY_AHEAD {

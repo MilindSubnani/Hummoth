@@ -6,6 +6,7 @@ use crate::importing::{ImportAsk, ImportNews, Importer};
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::backup::{self, Place, Plan};
+use mochy_core::together;
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
 use mochy_core::modules::{self, Module};
 use mochy_core::profiles::{self, Check, Registry};
@@ -116,6 +117,8 @@ pub enum Reply {
     // the playing song's cover, saved where the lock screen can read it
     #[cfg(target_os = "ios")]
     LockCover { url: String, file: String },
+    // a way into a room to listen together in, or why there isn't one
+    Room(Result<RoomWay, String>),
     // where backups go and how the last one went, and the ones that are there when they were asked for
     Backup { plan: Plan, files: Option<Result<Vec<String>, String>> },
     // a font someone picked, its name and where it's kept
@@ -239,6 +242,21 @@ pub enum CoverPick {
     Picture(PathBuf),
 }
 
+// ways into a room to listen together in
+pub enum RoomAsk {
+    Host { size: usize, seats: bool },
+    Find(String),
+    Make { server: String, size: usize, seats: bool, password: Option<String> },
+    Join { server: String, code: String, password: Option<String> },
+}
+
+pub struct RoomWay {
+    pub line: together::Line,
+    pub heard: mpsc::Receiver<together::Event>,
+    pub code: String,
+    pub local: bool,
+}
+
 // what the storage page can ask of backups
 pub enum BackupAsk {
     Look,
@@ -313,6 +331,8 @@ enum Request {
     PickPicture,
     PickFont,
     Backup(BackupAsk),
+    // how to get in, and the name to go by there
+    Room(RoomAsk, String),
     Outputs,
     // a song living on a paired phone, copied into this computer's music folder
     SaveFromDevice(SongItem),
@@ -1008,6 +1028,24 @@ impl Backend {
                                     None => None,
                                     Some(file) => Some(keep_font(&file, &library.data_dir().join("fonts")).map_or_else(|| Reply::Toast("That file isn't a font this app can read.".into()), |(name, path)| Reply::Font(name, path))),
                                 },
+                                Request::Room(ask, name) => {
+                                    let spot = match ask {
+                                        RoomAsk::Host { size, seats } => together::host_here(size, seats).await,
+                                        RoomAsk::Find(code) => together::find_here(&code).await,
+                                        RoomAsk::Make { server, size, seats, password } => together::make_on(&innertube.http, &server, size, seats, password).await,
+                                        RoomAsk::Join { server, code, password } => together::join_on(&innertube.http, &server, &code, password).await,
+                                    };
+                                    Some(Reply::Room(spot.map(|spot| {
+                                        let (code, local, wake) = (spot.code.clone(), spot.local, wake.clone());
+                                        let (tell, heard) = mpsc::channel();
+                                        let line = together::enter(spot, name, move |event| {
+                                            if tell.send(event).is_ok() {
+                                                wake();
+                                            }
+                                        });
+                                        RoomWay { line, heard, code, local }
+                                    })))
+                                }
                                 Request::Backup(ask) => {
                                     backup(ask, &library, &innertube.http, &outgoing, &lib_outgoing).await;
                                     wake();
@@ -1783,6 +1821,10 @@ impl Backend {
     // a picture for a playlist that doesn't exist yet, cropped once the playlist is made
     pub fn pick_font(&self) {
         let _ = self.requests.send(Request::PickFont);
+    }
+
+    pub fn room(&self, ask: RoomAsk, name: String) {
+        let _ = self.requests.send(Request::Room(ask, name));
     }
 
     pub fn backup(&self, ask: BackupAsk) {

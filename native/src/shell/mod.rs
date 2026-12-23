@@ -51,6 +51,7 @@ mod stats;
 mod steer;
 mod rail;
 mod toast;
+mod together;
 mod transition_picture;
 #[cfg(any(target_os = "linux", windows))]
 mod tray_bridge;
@@ -234,6 +235,7 @@ pub struct Shell {
     pub(crate) sound: sound::SoundUi,
     pub(crate) stats: stats::StatsUi,
     pub(crate) backups: backups::BackupUi,
+    pub(crate) together: together::TogetherUi,
     // a picture waiting to be drawn and saved, and when it was asked for
     pub(crate) share: Option<share::Share>,
     share_since: Option<f32>,
@@ -430,6 +432,7 @@ impl Shell {
             sound: sound::SoundUi::default(),
             stats: stats::StatsUi::default(),
             backups: backups::BackupUi::default(),
+            together: together::TogetherUi::default(),
             share: None,
             share_since: None,
             styles: player_styles::StylesUi::default(),
@@ -526,7 +529,7 @@ impl Shell {
         crate::theme::set_cover_rounding(settings_prefs::pref_f32(&self.settings, &["appearance", "coverRadius"], 14.0));
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
         self.player.set_eq(settings_prefs::build_eq_settings(&self.settings));
-        self.player.set_fx(sound::fx_settings(&self.settings));
+        self.player.set_fx(self.seated(sound::fx_settings(&self.settings)));
         self.player.set_mixer(sound::mixer_settings(&self.settings));
         self.player.set_skip_silence(settings_prefs::pref_bool(&self.settings, &["playback", "skipSilence"], false));
         self.player.set_crossfade(settings_prefs::crossfade_secs(&self.settings));
@@ -884,6 +887,7 @@ impl Shell {
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
+            Reply::Room(way) => self.accept_room(way),
             Reply::Backup { plan, files } => self.backups.accept(plan, files),
             Reply::Font(name, path) => {
                 settings_prefs::set_pref(&mut self.settings, &["appearance", "font"], serde_json::json!({ "name": name, "path": path }));
@@ -1259,6 +1263,10 @@ impl Shell {
         if !self.full_open && self.tab == Tab::Local && self.local.scanning {
             push(Duration::from_millis(60));
         }
+        if self.together.in_room() {
+            // a room starts songs at a set moment, so this looks often enough to be on time
+            push(Duration::from_millis(30));
+        }
         if self.playing() {
             // a 2px progress line moves less than a pixel every 250ms, so 4hz looks identical and keeps idle gpu near zero
             push(Duration::from_millis(250));
@@ -1564,6 +1572,7 @@ impl Shell {
             sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             marks::draw(self, ui, scene, text, m.width, m.height);
+            together::draw(self, ui, scene, text, m.width, m.height);
             lyrics_menu::draw(self, ui, scene, text, m.width, m.height);
             remote::draw(self, ui, scene, text);
             if !m.phone {
@@ -1672,6 +1681,8 @@ impl Shell {
             self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {
             self.settings_ui.close(&self.backend);
+        } else if self.together.is_open() {
+            self.together.close();
         } else if self.song_form.is_open() {
             self.song_form.close();
         } else if self.playlist_form.is_open() {
@@ -1757,6 +1768,9 @@ impl Shell {
             self.tab = Tab::Library;
             self.close_route();
             self.close_artist();
+        }
+        if ui.clicked(id("nav-together")) {
+            self.show_together();
         }
         if nav(ui, "nav-stats") {
             self.show_stats();
@@ -2143,6 +2157,7 @@ impl Shell {
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
                     LibraryAction::Import => import_sheet::open(self),
                     LibraryAction::Stats => self.show_stats(),
+                    LibraryAction::Together => self.show_together(),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);
