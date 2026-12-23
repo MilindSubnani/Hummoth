@@ -2450,11 +2450,11 @@ static float NSEEL_CGEN_CALL _eel_strlen(void *opaque, float *fmt_index)
 }
 #ifdef _WIN32
 #include <direct.h>
-#include "dirent.h"
 #else
 #include <unistd.h>
-#include <dirent.h>
 #endif
+#ifndef MOCHY_EEL_SANDBOX
+#include <dirent.h>
 static float NSEEL_CGEN_CALL _eel_ls(void *opaque, float *fmt_index)
 {
 	DIR *dir;
@@ -2473,6 +2473,7 @@ static float NSEEL_CGEN_CALL _eel_ls(void *opaque, float *fmt_index)
 		return -1;
 	return 0.0f;
 }
+#endif
 static float NSEEL_CGEN_CALL _eel_cd(void *opaque, float *fmt_index)
 {
 	if (opaque)
