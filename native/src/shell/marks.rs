@@ -113,6 +113,8 @@ impl Marks {
                 self.wear_all(&mut next.items);
             }
             Reply::More { result: Ok(next), .. } => self.songs(&mut next.items),
+            // saved before the edit was made, or by a crash that came first
+            Reply::Session(Some(session)) => self.wear_all(&mut session.queue),
             Reply::Collection { result: Ok(page), .. } => self.wear_all(&mut page.songs),
             Reply::Artist { result: Ok(data), .. } => data.page.sections.iter_mut().for_each(|s| self.items(&mut s.items, false)),
             Reply::Search { result: Ok(found), .. } => {
@@ -134,6 +136,15 @@ impl Marks {
             }
             _ => {}
         }
+    }
+
+    // the library's own copies too, since a sync or an import can bring a song back the way it was
+    pub fn wear_library(&self, snapshot: &mut LibrarySnapshot) {
+        for list in [&mut snapshot.liked_songs, &mut snapshot.recent_songs, &mut snapshot.forgotten_favorites, &mut snapshot.gacha_pool] {
+            self.wear_all(list);
+        }
+        let single = snapshot.on_repeat.iter_mut().chain(snapshot.recap.top_songs.iter_mut().map(|t| &mut t.song));
+        single.for_each(|s| self.wear(s));
     }
 
     // the library as home shows it, without what isn't wanted there
@@ -393,6 +404,9 @@ mod tests {
         assert_eq!(found.items.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["b", "Mine", "d"]);
         assert_eq!(found.items[1].artist_names(), "Me");
         assert_eq!(marks.hidden().len(), 2);
+        let mut saved = Reply::Session(Some(mochy_core::library::PlayerSession { queue: vec![song("a", "Ann")], index: 0, position: 0.0, title: None }));
+        marks.polish(&mut saved);
+        assert!(matches!(saved, Reply::Session(Some(s)) if s.queue[0].title == "Mine"));
     }
 
     #[test]

@@ -977,7 +977,8 @@ impl Shell {
         let library: Vec<LibraryReply> = self.backend.library_replies().collect();
         for reply in library {
             match reply {
-                LibraryReply::Snapshot(snapshot) => {
+                LibraryReply::Snapshot(mut snapshot) => {
+                    self.marks.wear_library(&mut snapshot);
                     self.liked_ids = snapshot.liked_ids.iter().cloned().collect();
                     self.lyrics_offsets = snapshot.lyrics_offsets.clone();
                     self.library_empty = Some(snapshot.liked_songs.is_empty() && snapshot.recent_songs.is_empty() && snapshot.playlists.is_empty());
