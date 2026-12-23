@@ -1,0 +1,271 @@
+// the background half of importing playlists, one import at a time, saved after every few songs so stopping or losing the connection loses nothing
+
+use mochy_core::importer::{self, ImportedPlaylist, ImportedTrack};
+use mochy_core::library::imports::Import;
+use mochy_core::library::Library;
+use mochy_core::youtube::innertube::InnerTube;
+use mochy_core::youtube::models::SongItem;
+use std::sync::{Arc, Mutex};
+
+// songs looked up side by side, few enough that youtube music doesn't slow the app down for asking too much
+const TOGETHER: usize = 5;
+const CSV_LIMIT: u64 = 32 * 1024 * 1024;
+
+pub enum ImportAsk {
+    Link(String),
+    File,
+    // an update adds to what came from the same place before
+    Start { playlists: Vec<ImportedPlaylist>, update: bool },
+    Resume(String),
+    Stop,
+    Candidates(ImportedTrack),
+    // the song someone picked for one that wasn't found, or none to let it go
+    Settle { id: String, track: ImportedTrack, song: Option<SongItem> },
+    List,
+}
+
+pub enum ImportNews {
+    Found(Vec<ImportedPlaylist>),
+    Trouble(String),
+    // the file picker was closed without a file
+    NoFile,
+    // every import with something left to do, and the one running now
+    List { imports: Vec<Import>, working: Option<String> },
+    Candidates { track: ImportedTrack, songs: Result<Vec<SongItem>, String> },
+    // a run ended, with what to tell people
+    Ended(String),
+}
+
+#[derive(Default)]
+struct Running {
+    queue: Vec<String>,
+    working: Option<String>,
+    stop: bool,
+}
+
+#[derive(Default)]
+pub struct Importer {
+    running: Mutex<Running>,
+}
+
+impl Importer {
+    fn running(&self) -> std::sync::MutexGuard<'_, Running> {
+        self.running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // what's running now, as its own call so the lock is never held over a wait
+    fn working(&self) -> Option<String> {
+        self.running().working.clone()
+    }
+
+    fn stopping(&self) -> bool {
+        self.running().stop
+    }
+
+    // moves on to the next import in line, or none when there isn't one or people pressed stop
+    fn advance(&self, end: bool) {
+        let mut running = self.running();
+        if end {
+            running.queue.clear();
+        }
+        running.working = if running.queue.is_empty() { None } else { Some(running.queue.remove(0)) };
+    }
+
+    async fn list(&self, library: &Library) -> ImportNews {
+        ImportNews::List { imports: library.imports().await, working: self.working() }
+    }
+
+    // answers one ask, telling the app through tell as it goes; saved is called after each save so the library page keeps up
+    pub async fn handle<S: std::future::Future<Output = ()>>(&self, ask: ImportAsk, library: &Library, tube: &Arc<InnerTube>, tell: impl Fn(ImportNews), saved: impl Fn() -> S) -> Result<(), String> {
+        match ask {
+            ImportAsk::Link(link) => tell(match importer::fetch(&tube.http, &link).await {
+                Ok(playlist) => ImportNews::Found(vec![playlist]),
+                Err(e) => ImportNews::Trouble(e),
+            }),
+            ImportAsk::File => tell(match crate::system::pick_file("Choose a playlist file", "Playlist files", &["csv", "txt"]).await {
+                None => ImportNews::NoFile,
+                Some(path) => match read_file(&path) {
+                    Ok(found) => ImportNews::Found(found),
+                    Err(e) => ImportNews::Trouble(e),
+                },
+            }),
+            ImportAsk::Start { playlists, update } => {
+                let mut ids = Vec::new();
+                for playlist in playlists {
+                    ids.push(library.begin_import(playlist, update).await?.id);
+                }
+                self.run(ids, library, tube, tell, saved).await?;
+            }
+            ImportAsk::Resume(id) => self.run(vec![id], library, tube, tell, saved).await?,
+            ImportAsk::Stop => {
+                let mut running = self.running();
+                running.stop = running.working.is_some();
+                running.queue.clear();
+            }
+            ImportAsk::Candidates(track) => {
+                let songs = importer::candidates(tube, &track).await.map_err(|_| "Couldn't search. Check your connection and try again.".to_string());
+                tell(ImportNews::Candidates { track, songs });
+            }
+            ImportAsk::Settle { id, track, song } => {
+                library.settle_missing(&id, &track, song).await?;
+                saved().await;
+                tell(self.list(library).await);
+            }
+            ImportAsk::List => tell(self.list(library).await),
+        }
+        Ok(())
+    }
+
+    async fn run<S: std::future::Future<Output = ()>>(&self, ids: Vec<String>, library: &Library, tube: &Arc<InnerTube>, tell: impl Fn(ImportNews), saved: impl Fn() -> S) -> Result<(), String> {
+        {
+            let mut running = self.running();
+            for id in ids {
+                if running.working.as_ref() != Some(&id) && !running.queue.contains(&id) {
+                    running.queue.push(id);
+                }
+            }
+            // the run already going takes these when it's done with its own
+            if running.working.is_some() || running.queue.is_empty() {
+                return Ok(());
+            }
+            running.stop = false;
+            running.working = Some(running.queue.remove(0));
+        }
+        let (mut added, mut missing, mut trouble) = (0, 0, None);
+        saved().await;
+        while let Some(id) = self.working() {
+            tell(self.list(library).await);
+            let import = library.imports().await.into_iter().find(|i| i.id == id);
+            let batch: Vec<ImportedTrack> = import.map(|i| i.left.into_iter().take(TOGETHER).collect()).unwrap_or_default();
+            if batch.is_empty() || self.stopping() {
+                self.advance(self.stopping());
+                continue;
+            }
+            let lookups: Vec<_> = batch
+                .into_iter()
+                .map(|track| {
+                    let tube = tube.clone();
+                    tokio::spawn(async move {
+                        let song = importer::find(&tube, &track).await;
+                        (track, song)
+                    })
+                })
+                .collect();
+            let mut found = Vec::new();
+            for lookup in lookups {
+                match lookup.await {
+                    Ok((track, Ok(song))) => found.push((track, song)),
+                    // a song that couldn't be asked about stays in line for next time
+                    _ => trouble = Some("Couldn't reach YouTube Music, so the import is paused. Open Import to continue."),
+                }
+            }
+            added += found.iter().filter(|(_, song)| song.is_some()).count();
+            missing += found.iter().filter(|(_, song)| song.is_none()).count();
+            let filed = library.import_found(&id, found).await;
+            if trouble.is_some() || filed.is_err() {
+                self.advance(true);
+            }
+            filed?;
+            saved().await;
+        }
+        tell(self.list(library).await);
+        let stopped = std::mem::take(&mut self.running().stop);
+        tell(ImportNews::Ended(match trouble {
+            Some(trouble) => trouble.to_string(),
+            None if stopped => format!("Import stopped with {} added. Open Import to continue.", songs(added)),
+            None if missing > 0 => format!("Imported {}. {} not found.", songs(added), missing),
+            None => format!("Imported {}.", songs(added)),
+        }));
+        Ok(())
+    }
+}
+
+pub fn songs(count: usize) -> String {
+    if count == 1 { "1 song".into() } else { format!("{count} songs") }
+}
+
+fn read_file(path: &std::path::Path) -> Result<Vec<ImportedPlaylist>, String> {
+    let trouble = "Couldn't read that file.";
+    if std::fs::metadata(path).map_err(|_| trouble)?.len() > CSV_LIMIT {
+        return Err("That file is too big to be a playlist.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|_| trouble)?;
+    let name = path.file_stem().map(|n| n.to_string_lossy().replace('_', " ")).unwrap_or_else(|| "Imported playlist".into());
+    let found = importer::parse_csv(&String::from_utf8_lossy(&bytes), name.trim());
+    if found.is_empty() {
+        return Err("There are no songs in that file. Choose a CSV from Exportify or TuneMyMusic.".into());
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn run(library: &Arc<Library>, tracks: Vec<ImportedTrack>) -> (Vec<String>, usize) {
+        let (notes, saves) = (Mutex::new(Vec::new()), std::sync::atomic::AtomicUsize::new(0));
+        let playlist = ImportedPlaylist { name: "Mix".into(), source: "file:Mix".into(), tracks, ..Default::default() };
+        let tell = |news| {
+            if let ImportNews::Ended(note) = news {
+                notes.lock().unwrap().push(note);
+            }
+        };
+        let saved = || async {
+            saves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        };
+        Importer::default().handle(ImportAsk::Start { playlists: vec![playlist], update: false }, library, &InnerTube::new(), tell, saved).await.unwrap();
+        (notes.into_inner().unwrap(), saves.into_inner())
+    }
+
+    fn library() -> Arc<Library> {
+        let dir = std::env::temp_dir().join(format!("hummoth-run-{:?}-{}", std::thread::current().id(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Library::open(dir.join("Library.json"))
+    }
+
+    fn known(i: usize) -> ImportedTrack {
+        ImportedTrack { title: format!("Song {i}"), artist: "Band".into(), video_id: Some(format!("video{i:06}")), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn a_run_brings_every_song_over_in_order() {
+        let library = library();
+        let mut tracks: Vec<_> = (0..123).map(known).collect();
+        tracks.push(ImportedTrack { title: "No artist".into(), ..Default::default() });
+        let (notes, saves) = run(&library, tracks).await;
+        assert_eq!(notes, ["Imported 123 songs. 1 not found."]);
+        assert_eq!(saves, 1 + 124usize.div_ceil(TOGETHER));
+        let import = library.imports().await.remove(0);
+        assert_eq!((import.left.len(), import.missing.len(), import.added()), (0, 1, 123));
+        let songs = library.playlist_songs(&import.id).await.unwrap().3;
+        assert!(songs.iter().enumerate().all(|(i, s)| s.title == format!("Song {i}")) && songs.len() == 123);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a computer without internet"]
+    async fn losing_the_connection_keeps_what_is_left() {
+        let library = library();
+        let mut tracks: Vec<_> = (0..5).map(known).collect();
+        tracks.extend((5..12).map(|i| ImportedTrack { video_id: None, ..known(i) }));
+        let (notes, _) = run(&library, tracks).await;
+        assert!(notes[0].contains("paused"), "{notes:?}");
+        let import = library.imports().await.remove(0);
+        assert_eq!((import.added(), import.left.len(), import.missing.len()), (5, 7, 0));
+    }
+
+    #[test]
+    fn a_file_gives_its_playlists_or_says_why_not() {
+        let dir = std::env::temp_dir().join(format!("hummoth-csv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("road_trip.csv");
+        std::fs::write(&good, "Track Name,Artist Name(s)\nSong,Band\n").unwrap();
+        let found = read_file(&good).unwrap();
+        assert_eq!((found[0].name.as_str(), found[0].tracks.len()), ("road trip", 1));
+        let bad = dir.join("notes.txt");
+        std::fs::write(&bad, "buy milk").unwrap();
+        assert!(read_file(&bad).unwrap_err().contains("no songs"));
+        assert!(read_file(&dir.join("gone.csv")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

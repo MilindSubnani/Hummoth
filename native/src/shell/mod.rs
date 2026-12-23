@@ -4,6 +4,7 @@ mod alert;
 mod cover_fade;
 mod devices;
 mod integrations;
+mod import_sheet;
 mod lyrics;
 mod lyrics_anim;
 mod lyrics_menu;
@@ -174,6 +175,7 @@ pub struct Shell {
     pub queued_stream_meta: Option<crate::backend::StreamMeta>,
     // the phone's sheet for making a playlist or changing one of yours
     pub playlist_form: playlist_form::PlaylistForm,
+    pub import_sheet: import_sheet::ImportSheet,
     // this computer's own queue set aside while the player shows the phone it steers
     pub steer: Option<steer::Steer>,
     // the steered phone's own settings, shown at the top of the settings window
@@ -368,6 +370,7 @@ impl Shell {
             stream_meta: None,
             queued_stream_meta: None,
             playlist_form: playlist_form::PlaylistForm::default(),
+            import_sheet: import_sheet::ImportSheet::default(),
             steer: None,
             clock: 0.0,
             clock_at: 0.0,
@@ -447,6 +450,10 @@ impl Shell {
 
     pub fn launch_onboarding(&mut self) {
         self.onboarding.launch(&self.settings);
+    }
+
+    pub fn open_import_sample(&mut self, stage: &str) {
+        import_sheet::open_sample(self, stage);
     }
 
     pub fn open_onboarding(&mut self, step: Option<&str>, modal: Option<&str>) {
@@ -818,6 +825,11 @@ impl Shell {
             Reply::LocalTracks { tracks, scanning } => self.local.accept(tracks, scanning),
             Reply::Outputs(list) => self.accept_outputs(list),
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
+            Reply::Import(news) => {
+                if let Some(note) = self.import_sheet.accept(news) {
+                    self.toast(note);
+                }
+            }
             Reply::Toast(msg) => {
                 self.modules.adding = false;
                 self.toast(msg);
@@ -1443,6 +1455,8 @@ impl Shell {
             }
         }
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
+        // over the welcome screens too, since those open it
+        import_sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
         alert::draw(self, ui, scene, text, m.width, m.height);
         // on a phone the toast floats over the mini player, on desktop just above the bottom player bar
         let toast_at = match (m.phone, self.full_open) {
@@ -1540,6 +1554,8 @@ impl Shell {
             self.settings_ui.close(&self.backend);
         } else if self.playlist_form.is_open() {
             self.playlist_form.close();
+        } else if self.import_sheet.is_open() {
+            self.import_sheet.back();
         } else if self.sheet.step_back() {
         } else if self.lyrics_menu.is_some() {
             self.lyrics_menu = None;
@@ -1974,6 +1990,7 @@ impl Shell {
                     LibraryAction::Play(songs, i) => self.play_list(songs, i),
                     LibraryAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LibraryAction::NewPlaylist => playlist_form::open_new(self, Vec::new()),
+                    LibraryAction::Import => import_sheet::open(self),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);

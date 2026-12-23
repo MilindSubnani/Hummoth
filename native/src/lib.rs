@@ -10,6 +10,7 @@ mod i18n;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;
+mod importing;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
@@ -1839,6 +1840,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     if flag("--settings") {
         shell.open_settings(value("--settings-cat").map(String::as_str), value("--settings-sub").map(String::as_str));
+    }
+    if let Some(stage) = value("--import") {
+        shell.open_import_sample(stage);
     }
     if flag("--onboarding") {
         shell.open_onboarding(value("--onboarding-step").map(String::as_str), value("--onboarding-modal").map(String::as_str));

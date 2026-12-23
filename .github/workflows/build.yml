@@ -38,6 +38,11 @@ jobs:
       - name: Test the app
         run: cargo test --locked
         working-directory: native
+      # says when spotify or apple change their pages, without failing the build over it
+      - name: Check that playlist links still work
+        continue-on-error: true
+        run: cargo test --locked real_sites -- --ignored --nocapture
+        working-directory: core
 
   windows:
     runs-on: windows-latest

@@ -56,6 +56,8 @@ pub enum LibraryAction {
     Menu(YTItem),
     // the new playlist tile, which opens the playlist sheet
     NewPlaylist,
+    // brings one over from another service
+    Import,
     TogglePin(String),
     Delete(String),
 }
@@ -151,7 +153,7 @@ impl LibraryPage {
             }
             // playing and the song menu are the shell's to do
             // the shell answers these itself
-            LibraryAction::Play(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist => None,
+            LibraryAction::Play(..) | LibraryAction::Menu(_) | LibraryAction::NewPlaylist | LibraryAction::Import => None,
         }
     }
 
@@ -165,6 +167,9 @@ impl LibraryPage {
         // the new playlist field is the one thing here that types, so it goes before the page borrows the rest
         if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
+        }
+        if ui.clicked(id("lib-import")) {
+            action = LibraryAction::Import;
         }
         let this: &'a Self = self;
         let mut page = col().scroll_y(id("library")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x);
@@ -202,6 +207,7 @@ impl LibraryPage {
             .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
             .child(super::downloads::button(ui, id("library-downloads"), "Downloads"))
+            .child(super::downloads::button(ui, id("lib-import"), "Import"))
             .child(new_btn);
         page = page.child(header_row).child(toolbar);
         let Some(snap) = &this.snapshot else {

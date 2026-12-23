@@ -950,12 +950,12 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         shell.backend.link_open_pairing();
         shell.onboarding.open_modal(PhoneModal::Connect, time);
     }
-    for (idx, label) in [(0, "Spotify"), (1, "Apple Music"), (2, "YouTube Music")] {
+    for idx in 0..3 {
         if ui.clicked(id_at("ob-imp-svc", idx)) {
             if idx == 2 {
                 shell.toast("YouTube Music is already built into Hummoth.".into());
             } else {
-                shell.toast(format!("{label} importer coming soon — you can also import a backup JSON."));
+                super::import_sheet::open(shell);
             }
         }
     }
@@ -967,7 +967,7 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
 
     let top_cards = [
         (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
-        (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import library", 0.18),
+        (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import playlists", 0.18),
         (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Hummoth", 0.24),
         (id("ob-imp-local"), "download", "Local music", "Add a folder", 0.30),
     ];

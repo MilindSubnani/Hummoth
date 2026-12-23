@@ -2,6 +2,7 @@
 
 use crate::audio::stream::StreamBuffer;
 use crate::downloads::{self, DownloadPlaylist, Downloads, FileTarget};
+use crate::importing::{ImportAsk, ImportNews, Importer};
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
@@ -104,6 +105,7 @@ pub enum Reply {
     Home(Result<HomePage, String>),
     // one kind of home's recommendation rows, sent as soon as it's ready rather than waiting on the slowest
     Recommended(RowKind, Vec<FeedSection>),
+    Import(ImportNews),
     // a picture picked for the playlist sheet's cover
     PickedPicture(PathBuf),
     // live shows and music videos off the pages of the artists played most
@@ -253,6 +255,7 @@ pub enum LinkReply {
 }
 
 enum Request {
+    Import(ImportAsk),
     Home,
     Recommend { hide_explicit: bool },
     Image { key: String, url: String, width: u32, height: u32, blur: f32, fit: bool },
@@ -410,6 +413,7 @@ impl Backend {
                     // caps concurrent mood category cover prefetches to avoid YouTube rate-limiting
                     let mood_gate = Arc::new(tokio::sync::Semaphore::new(3));
                     let download_gate = Arc::new(tokio::sync::Semaphore::new(2));
+                    let importing = Arc::new(Importer::default());
                     let lyrics_batch = Arc::new(tokio::sync::Semaphore::new(1));
                     let cover_batch = Arc::new(tokio::sync::Semaphore::new(1));
                     let cover_gate = Arc::new(tokio::sync::Semaphore::new(4));
@@ -556,6 +560,7 @@ impl Backend {
                         let image_gate = image_gate.clone();
                         let mood_gate = mood_gate.clone();
                         let mcp_host = mcp_host.clone();
+                        let importing = importing.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -885,6 +890,20 @@ impl Backend {
                                     Some(Reply::Toast(note))
                                 }
                                 Request::Outputs => tokio::task::spawn_blocking(crate::audio::output_devices).await.ok().map(Reply::Outputs),
+                                Request::Import(ask) => {
+                                    let tell = |news| {
+                                        if outgoing.send(Reply::Import(news)).is_ok() {
+                                            wake();
+                                        }
+                                    };
+                                    let saved = || async {
+                                        if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
+                                            wake();
+                                        }
+                                    };
+                                    importing.handle(ask, &library, &innertube, tell, saved).await?;
+                                    None
+                                }
                                 Request::PickPicture => {
                                     let picked = crate::system::pick_file("Choose a playlist cover", "Pictures", &["png", "jpg", "jpeg", "webp"]).await;
                                     picked.map(Reply::PickedPicture)
@@ -1653,6 +1672,10 @@ impl Backend {
 
     pub fn pick_playlist_cover(&self, playlist_id: String) {
         let _ = self.requests.send(Request::PickPlaylistCover { playlist_id });
+    }
+
+    pub fn import(&self, ask: ImportAsk) {
+        let _ = self.requests.send(Request::Import(ask));
     }
 
     pub fn playlist(&self, edit: PlaylistEdit) {

@@ -16,6 +16,8 @@ Changes since 23 December 2026:
 - Credit to Mochy added to Settings, Advanced, About
 - Packaging for macOS, Linux and Android removed, along with the separate
   Windows installer
+- Playlist import from Spotify, Apple Music and CSV files, rewritten in Rust from
+  the importer in Mochy Music for Android
 - Fixed the Linux build
 
 The git history has every change with its date.
