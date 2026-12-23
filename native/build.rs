@@ -35,12 +35,14 @@ fn sound_engine() {
     };
     let build = |cpp: bool| {
         let mut build = cc::Build::new();
-        build.cpp(cpp).std(if cpp { "c++17" } else { "gnu11" }).opt_level(if cpp { 3 } else { 2 }).warnings(false).include("dsp/eel2").include("dsp/fx");
+        build.cpp(cpp).std(if cpp { "c++17" } else if msvc { "c11" } else { "gnu11" }).opt_level(if cpp { 3 } else { 2 }).warnings(false).include("dsp/eel2").include("dsp/fx");
         // leaves out the script language's file, thread and sleep commands, so a downloaded script can only work on sound
         build.define("CUSTOM_CMD", None).define("MOCHY_EEL_SANDBOX", None);
         if msvc {
             // the scripts' c uses gnu extensions that microsoft's own compiler doesn't have
-            build.compiler("clang-cl");
+            build.compiler("clang-cl").define("_USE_MATH_DEFINES", None).define("_CRT_SECURE_NO_WARNINGS", None);
+            // github's clang is a little older than its newest microsoft headers ask for
+            build.define("_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", None);
         }
         build
     };

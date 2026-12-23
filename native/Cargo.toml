@@ -26,6 +26,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 mochy-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# the bedside clocks, the same crate the core one tells the time with
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 # the same client the core crate uses, for downloading songs in ranged chunks
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }

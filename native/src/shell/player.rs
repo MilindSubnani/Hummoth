@@ -2,7 +2,8 @@
 
 use super::cover_fade;
 use super::player_square::{self, Card};
-use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled, square_player};
+use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
+use super::player_styles::{self, Style};
 use super::{lyrics, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT};
@@ -219,11 +220,16 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
 
     // auto-hide transport buttons until hovered over the bottom-left player area (or paused/menu open), gliding the title & seek bar down cleanly when hidden
     let cw = w * COVER_FRAC;
-    let square = square_player(&shell.settings);
+    let style = player_styles::picked(&shell.settings);
+    let square = style == Style::Square;
     let card = Card::new(w, h);
     let pointer = ui.input.pointer;
     shell.fp_last_pointer = pointer;
-    let hovering_player = pointer.is_some_and(|(x, y)| if square { card.near_info(x, y) } else { x < cw && y > h * 0.62 });
+    let hovering_player = pointer.is_some_and(|(x, y)| match style {
+        Style::Square => card.near_info(x, y),
+        Style::Edge => x < cw && y > h * 0.62,
+        _ => ui.over_anything() || y > h * 0.7,
+    });
     let hovering_corners = pointer.is_some_and(|(x, y)| {
         (x > w - 220.0 && y > h - 240.0)
             || (x > w - 160.0 && y < 100.0)
@@ -260,13 +266,16 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let yt_fade = ui.flag(sub(id("fp-yt-bg-fade"), song), yt_active, if anim { 0.55 } else { 0.0 });
     let (edge_left, edge_right, edge_bottom) = shell.yt_ambient.colors(time);
 
+    if style.is_dark() {
+        scene.fill(full, 0.0, Color::BLACK);
+    }
     // album and animated cover wash runs when youtube video isn't fully covering the backdrop
-    if yt_fade < 0.999 {
+    if yt_fade < 0.999 && !style.is_dark() {
         wash(shell, ui, scene, w, h, time, &url, anim);
         scene.fill(full, 0.0, Color::BLACK.with_alpha(WARP_SHADE));
     }
     // youtube video uses calm edge colors sampled from the live video instead of a moving cover warp
-    if yt_fade > 0.001 {
+    if yt_fade > 0.001 && !style.is_dark() {
         scene.fill(
             full,
             0.0,
@@ -291,10 +300,10 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
 
     super::module_theme::player(shell, scene, full, &url, time);
     let stage = Stage { w, h, url: &url, song, anim, yt_active, yt_fade, edge_left, edge_bottom, controls_vis };
-    if square {
-        player_square::draw(shell, ui, scene, text_system, &stage, &card);
-    } else {
-        dissolve_column(shell, ui, scene, text_system, &stage);
+    match style {
+        Style::Square => player_square::draw(shell, ui, scene, text_system, &stage, &card),
+        Style::Edge => dissolve_column(shell, ui, scene, text_system, &stage),
+        _ => player_styles::draw(shell, &mut player_styles::Canvas { ui, scene, text: text_system, area: full, awake: controls_vis, time }, style),
     }
     super::module_theme::decorations(shell, scene, full, anim);
 
@@ -302,7 +311,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let swap = ui.flag(id("fp-queue-open"), shell.queue_open, if anim { 0.3 } else { 0.0 });
     let lyric_x = w * LYRICS_FROM;
     let column = shell.theme.placement(2).apply(Rect::new(lyric_x, 0.0, (w - lyric_x - 20.0).max(200.0), h), w, h);
-    if swap < 0.999 {
+    if swap < 0.999 && style.is_split() {
         super::module_theme::lyrics_background(shell, scene, column, &url, time, anim);
         let scale_pref = (shell.settings.lyrics_size as f32).clamp(0.8, 1.35);
         // bigger editorial default size and generous line spacing toward the bottom, with wide right pad so 1.06x active scale + blur never clips
@@ -341,6 +350,10 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         }
     }
     if swap > 0.001 {
+        if !style.is_split() {
+            // the queue comes in over the other looks on a sheet of its own
+            scene.fill(Rect::new(lyric_x - 24.0, 0.0, w - lyric_x + 24.0, h), 0.0, Color::hex(0x101012).with_alpha(0.94 * swap));
+        }
         let list = queue::view(shell, ui, s, h * 0.14, 150.0);
         ui.render(scene, text_system, col().w_full().h_full().opacity(swap).offset(0.0, 16.0 * (1.0 - swap)).child(list), column);
     }

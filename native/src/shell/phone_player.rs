@@ -2,6 +2,7 @@
 
 use super::player::{self, clock, mode_pill_button, round_button, WARP_SHADE};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
+use super::player_styles::{self, Canvas};
 use super::{cover_fade, lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
@@ -50,7 +51,12 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         scene.push_clip(Rect::new(0.0, pull, w, h), (pull * 0.4).min(32.0));
         scene.push_transform(1.0, (0.0, 0.0), (0.0, pull));
     }
-    wash(shell, ui, scene, w, h, time);
+    let style = player_styles::picked(&shell.settings);
+    if style.is_dark() {
+        scene.fill(Rect::new(0.0, 0.0, w, h), 0.0, Color::BLACK);
+    } else {
+        wash(shell, ui, scene, w, h, time);
+    }
 
     let top = shell.insets.top.max(20.0);
     let row_y = h - (shell.insets.bottom - 4.0).max(14.0) - ROW_H;
@@ -62,7 +68,14 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let away = words.max(list);
 
     top_bar(shell, ui, scene, text_system, w, top);
-    if away < 0.999 {
+    // the other looks bring their own buttons and take the room down to the bottom row, until the lyrics or the queue comes in
+    let own = !style.is_split();
+    if away < 0.999 && own {
+        let area = Rect::new(0.0, head_y, w, row_y - 10.0 - head_y);
+        scene.push_opacity(1.0 - away);
+        player_styles::draw(shell, &mut Canvas { ui, scene, text: text_system, area, awake: 1.0, time }, style);
+        scene.pop_opacity();
+    } else if away < 0.999 {
         cover_view(shell, ui, scene, text_system, w, head_y, controls_y, 1.0 - away);
     }
     if away > 0.001 {
@@ -78,8 +91,10 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         let shown = col().w_full().h_full().px(SIDE - 10.0).opacity(list).offset(0.0, 18.0 * (1.0 - list)).child(rows);
         ui.render(scene, text_system, shown, area);
     }
-    let controls = controls(shell, ui);
-    ui.render(scene, text_system, controls, Rect::new(SIDE, controls_y, w - SIDE * 2.0, CONTROLS_H));
+    if !own || away > 0.5 {
+        let controls = controls(shell, ui).opacity(if own { away } else { 1.0 });
+        ui.render(scene, text_system, controls, Rect::new(SIDE, controls_y, w - SIDE * 2.0, CONTROLS_H));
+    }
     let buttons = bottom_row(shell, ui, 1.0 - away);
     ui.render(scene, text_system, buttons, Rect::new(SIDE - 4.0, row_y, w - SIDE * 2.0 + 8.0, ROW_H));
 

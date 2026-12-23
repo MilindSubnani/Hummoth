@@ -1246,9 +1246,17 @@ pub struct YoutubeVideoPlayer {
     texture: Option<ImageId>,
 }
 
+// the frames of a video shown whole, not as a cover
+pub const WIDE: (u32, u32) = (1280, 720);
+
 impl YoutubeVideoPlayer {
-    pub fn start(song_id: String, stream: VideoStreamInfo, high_quality: bool, wake: Wake) -> Self {
+    pub fn start(song_id: String, stream: VideoStreamInfo, high_quality: bool, wide: bool, wake: Wake) -> Self {
         let side = if high_quality { crate::canvas::FRAME_SIZE_HQ } else { crate::canvas::FRAME_SIZE_LQ };
+        let (width, height) = match (wide, high_quality) {
+            (true, true) => WIDE,
+            (true, false) => (WIDE.0 / 2, WIDE.1 / 2),
+            _ => (side, side),
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let visible = Arc::new(AtomicBool::new(true));
         let hibernate_now = Arc::new(AtomicBool::new(false));
@@ -1266,12 +1274,12 @@ impl YoutubeVideoPlayer {
             latest_edges.clone(),
         );
         let _ = std::thread::Builder::new().name("mochy-yt-video".into()).spawn(move || {
-            run_yt_video(stream, side, side, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
+            run_yt_video(stream, width, height, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
         });
         Self {
             song_id,
-            width: side,
-            height: side,
+            width,
+            height,
             stop,
             visible,
             hibernate_now,
@@ -1285,6 +1293,11 @@ impl YoutubeVideoPlayer {
 
     pub fn song_id(&self) -> &str {
         &self.song_id
+    }
+
+    // no longer for any song, so the next frame lets it go
+    pub fn forget_song(&mut self) {
+        self.song_id.clear();
     }
 
     pub fn set_visible(&self, on: bool) {

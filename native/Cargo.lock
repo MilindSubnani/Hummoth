@@ -2567,6 +2567,7 @@ dependencies = [
  "block2 0.6.2",
  "bytemuck",
  "cc",
+ "chrono",
  "cosmic-text",
  "cpal",
  "dispatch2",

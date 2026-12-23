@@ -7,6 +7,7 @@ use super::settings_prefs::{
     canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, pref_bool, pref_f32, pref_str,
     romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
 };
+use super::player_styles::{self, Style};
 use super::transition_picture;
 use super::Shell;
 use crate::audio::eq::curve_db;
@@ -1465,36 +1466,46 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         )
 }
 
-// square card or edge to edge, each card a tiny full player drawn with the playing song's cover
+// every look the full player has, each card a tiny one drawn with the playing song's cover
 fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let square = square_player(&shell.settings);
+    let now = player_styles::picked(&shell.settings);
     let url = shell.current.as_ref().map(|s| s.thumbnail.clone()).unwrap_or_default();
     let cover = shell.images.get(&shell.backend, &url, 96.0, 96.0, 2.0);
-    let styles = [
-        ("square", "Square", true, BentoMotif::Blocks, MOTIF_SLATE),
-        ("edge", "Edge to edge", false, BentoMotif::Arcs, MOTIF_PLUM),
-    ];
-    let mut cards: Vec<El<'a>> = Vec::with_capacity(2);
-    for (i, (key, label, is_square, motif, tint)) in styles.into_iter().enumerate() {
+    let motifs = [(BentoMotif::Blocks, MOTIF_SLATE), (BentoMotif::Arcs, MOTIF_PLUM), (BentoMotif::Arcs, MOTIF_AMBER), (BentoMotif::Pills, MOTIF_SAGE), (BentoMotif::Bars, MOTIF_ROSE)];
+    let mut rows = col().w_full().gap(12.0);
+    let mut waiting: Option<El<'a>> = None;
+    for (i, (style, _, label)) in player_styles::STYLES.into_iter().enumerate() {
         let me = id_at("np-style", i);
-        if ui.clicked(me) && square != is_square {
-            set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(is_square));
-            set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(key));
+        if ui.clicked(me) && style != now {
+            player_styles::pick(shell, style);
             *dirty = true;
         }
-        let picked = square == is_square;
+        let picked = style == now;
         let h = hover(ui, me);
-        let picture = paint(move |p: &mut Painter<'_>, r: Rect| style_picture(p, r, is_square, cover)).w_full().h(84.0);
+        let picture = paint(move |p: &mut Painter<'_>, r: Rect| match style {
+            Style::Square | Style::Edge => style_picture(p, r, style == Style::Square, cover),
+            _ => player_styles::preview(p, r, style, cover),
+        });
         let body = col()
             .w_full()
             .p(14.0)
             .gap(10.0)
-            .child(picture)
+            .child(picture.w_full().h(84.0))
             .child(row().justify_between().align_center().child(text(label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT)));
-        cards.push(bento_card_frame(me, h, picked, motif, tint, body));
+        let (motif, tint) = motifs[i % motifs.len()];
+        let card = bento_card_frame(me, h, picked, motif, tint, body);
+        match waiting.take() {
+            Some(first) => rows = rows.child(bento_row(shell.phone, first, card)),
+            None => waiting = Some(card),
+        }
     }
-    let mut it = cards.into_iter();
-    bento_row(shell.phone, it.next().unwrap(), it.next().unwrap())
+    let twelve = pref_bool(&shell.settings, &["nowPlaying", "bedside12h"], true);
+    let (r_12, f_12) = toggle_row(ui, id("np-12h"), Some("clock"), "12 hour clock at the bedside", twelve);
+    if f_12 {
+        set_pref(&mut shell.settings, &["nowPlaying", "bedside12h"], json!(!twelve));
+        *dirty = true;
+    }
+    rows.child_if(now.is_dark(), || card_group().child(r_12))
 }
 
 // the cover on the left either filling its half and fading into the wash or as a small rounded square, and lyric lines on the right

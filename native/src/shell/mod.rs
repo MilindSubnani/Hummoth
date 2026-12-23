@@ -22,6 +22,7 @@ mod playback;
 mod profiles;
 mod player;
 mod player_square;
+mod player_styles;
 mod queue;
 mod remote;
 pub(crate) mod hangul;
@@ -222,6 +223,9 @@ pub struct Shell {
     pub link_state: Option<LinkStateView>,
     pub(crate) settings_ui: settings::SettingsUi,
     pub(crate) sound: sound::SoundUi,
+    pub(crate) styles: player_styles::StylesUi,
+    // when something on screen has to change by itself, like a clock's minute, on the ui's own clock
+    pub(crate) wake_by: Option<f32>,
     // a custom effect just opened or pasted, on its way onto the mixer
     pub(crate) new_script: Option<(String, String)>,
     pub(crate) onboarding: onboarding::OnboardingUi,
@@ -405,6 +409,8 @@ impl Shell {
             link_state: None,
             settings_ui: settings::SettingsUi::default(),
             sound: sound::SoundUi::default(),
+            styles: player_styles::StylesUi::default(),
+            wake_by: None,
             new_script: None,
             onboarding: onboarding::OnboardingUi::default(),
             settings_loaded: false,
@@ -654,7 +660,7 @@ impl Shell {
                         self.yt_ambient.reset();
                         if let Some(info) = stream {
                             let hq = settings_prefs::canvas_high_quality(&self.settings);
-                            self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(song_id, info, hq, self.wake.clone()));
+                            self.yt_video = Some(crate::video::YoutubeVideoPlayer::start(song_id, info, hq, player_styles::picked(&self.settings) == player_styles::Style::Video, self.wake.clone()));
                         }
                     }
                 }
@@ -1130,6 +1136,17 @@ impl Shell {
         }
     }
 
+    // the video again from where the song is, in whatever shape the player shows it now
+    pub(crate) fn restart_video(&mut self) {
+        // the old one is let go on the next frame, once it isn't for the playing song any more
+        if let Some(old) = self.yt_video.as_mut() {
+            old.forget_song();
+        }
+        if let Some(song) = self.current.clone().filter(|_| settings_prefs::yt_video_enabled(&self.settings)) {
+            self.backend.video_stream(song, settings_prefs::canvas_high_quality(&self.settings));
+        }
+    }
+
     // whether hidden window ticks are needed at all, only while there's a song or timer to look after
     pub fn needs_background(&self) -> bool {
         self.current.is_some() || self.play.want_now.is_some() || self.sleep_timer.is_running()
@@ -1175,6 +1192,9 @@ impl Shell {
             // the backdrop warp drifts gently over a 48px cover, so 30hz playing and 20hz paused look just as liquid at half the gpu cost
             if self.settings.animated_backgrounds && self.yt_video_image.is_none() {
                 push(Duration::from_millis(if self.playing() { 33 } else { 50 }));
+            }
+            if let Some(at) = self.wake_by {
+                push(Duration::from_secs_f32((at - time).max(0.0)));
             }
             if let Some(left) = player::controls_hide_in(self, time) {
                 push(Duration::from_secs_f32(left.max(0.05)));
@@ -1448,7 +1468,8 @@ impl Shell {
         let full = self.full_progress.unwrap_or(full);
         self.theme.apply_fonts(text, full > 0.5);
         self.theme.tick(time, self.current.as_ref().map(|song| song.id.as_str()), full > 0.001, self.playing(), self.current_liked());
-        self.player.measure_theme_audio(self.theme.has_animation() && full > 0.001
+        self.wake_by = None;
+        self.player.measure_theme_audio((self.theme.has_animation() || player_styles::picked(&self.settings) == player_styles::Style::Tiles) && full > 0.001
             && settings_prefs::animations_enabled(&self.settings));
 
         scene.background = BG;
