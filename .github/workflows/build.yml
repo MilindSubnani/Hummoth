@@ -72,7 +72,8 @@ jobs:
 
   # an unsigned ipa, which altstore or sideloadly signs for the phone it goes on
   iphone:
-    runs-on: macos-latest
+    # apple silicon macs are often all taken, and an intel one builds the same app
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
