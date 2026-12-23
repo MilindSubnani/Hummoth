@@ -63,6 +63,10 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 
 # on a phone the window is android's NativeActivity, which winit starts the app inside
+# youtube music's sign-in page, in the browser part windows and macs already have
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 

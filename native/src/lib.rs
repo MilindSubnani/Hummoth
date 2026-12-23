@@ -6,6 +6,8 @@ mod canvas;
 mod downloads;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod extra;
+#[cfg(any(windows, target_os = "macos"))]
+mod signin;
 mod firewall;
 mod gfx;
 mod i18n;
@@ -141,6 +143,17 @@ pub fn run() {
             std::process::exit(1);
         }
         return;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if args.iter().any(|a| a == "--sign-in") {
+        std::process::exit(match signin::run(signin::PAGE, signin::SITE, &mochy_core::profiles::active_data_dir()) {
+            Ok(true) => 0,
+            Ok(false) => importing::CLOSED,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
     }
     let gpu_prefs = gfx::GpuPrefs::from_args(&args);
     if args.iter().any(|a| a == "--audio-check") {

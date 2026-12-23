@@ -469,6 +469,7 @@ impl Backend {
             .spawn(move || {
                 runtime.block_on(async move {
                     let innertube = InnerTube::new();
+                    innertube.sign_in(mochy_core::youtube::account::read(&library.data_dir())).await;
                     let lyrics = LyricsService::new(innertube.clone());
                     let recommender = Recommender::new(innertube.clone());
 
@@ -957,7 +958,7 @@ impl Backend {
                                     Some(Reply::More { result: innertube.next(endpoint, continuation).await, seed })
                                 }
                                 Request::CorrectSong(song) => {
-                                    if let Err(e) = library.correct_song(song).await {
+                                    if let Err(e) = library.correct_song(downloads::original_song(song)).await {
                                         let _ = outgoing.send(Reply::Toast(e));
                                     }
                                     let _ = lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await));
@@ -1129,7 +1130,14 @@ impl Backend {
                                     note.map(Reply::Toast)
                                 }
                                 Request::ToggleLike(song) => {
-                                    library.toggle_like(downloads::original_song(song)).await?;
+                                    let song = downloads::original_song(song);
+                                    let (id, elsewhere) = (song.id.clone(), song.source.is_some());
+                                    let liked = library.toggle_like(song).await?;
+                                    let settings = library.get_settings().await;
+                                    if !elsewhere && innertube.signed_in().await && crate::shell::likes_go_to_youtube(&settings) {
+                                        let innertube = innertube.clone();
+                                        tokio::spawn(async move { innertube.account_like(&id, liked).await });
+                                    }
                                     if lib_outgoing.send(LibraryReply::Snapshot(library.snapshot().await)).is_ok() {
                                         wake();
                                     }

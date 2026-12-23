@@ -90,6 +90,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
+// whether a like here is passed on to the signed in youtube music account
+pub(crate) fn likes_go_to_youtube(settings: &AppSettings) -> bool {
+    settings_prefs::pref_bool(settings, &["youtube", "sendLikes"], false)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Home,

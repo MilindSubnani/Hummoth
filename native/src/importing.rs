@@ -3,15 +3,25 @@
 use mochy_core::importer::{self, ImportedPlaylist, ImportedTrack};
 use mochy_core::library::imports::Import;
 use mochy_core::library::Library;
-use mochy_core::youtube::innertube::InnerTube;
-use mochy_core::youtube::models::SongItem;
+use mochy_core::youtube::account;
+use mochy_core::youtube::innertube::{InnerTube, SIGNED_OUT};
+use mochy_core::youtube::models::{PlaylistItem, SongItem};
 use std::sync::{Arc, Mutex};
 
 // songs looked up side by side, few enough that youtube music doesn't slow the app down for asking too much
 const TOGETHER: usize = 5;
 const CSV_LIMIT: u64 = 32 * 1024 * 1024;
 
+// what the sign-in window ends with when it's closed before anyone signed in
+pub const CLOSED: i32 = 3;
+pub const CAN_SIGN_IN: bool = cfg!(any(windows, target_os = "macos"));
+
 pub enum ImportAsk {
+    // the playlists in someone's youtube music account, with the sign-in page first when nobody's signed in
+    Account,
+    SignOut,
+    // these playlists out of the account, with their songs
+    Bring(Vec<PlaylistItem>),
     Link(String),
     File,
     // an update adds to what came from the same place before
@@ -25,6 +35,7 @@ pub enum ImportAsk {
 }
 
 pub enum ImportNews {
+    Account(Vec<PlaylistItem>),
     Found(Vec<ImportedPlaylist>),
     Trouble(String),
     // the file picker was closed without a file
@@ -65,11 +76,38 @@ async fn playlist_at(tube: &InnerTube, link: &str) -> Result<ImportedPlaylist, S
     if songs.is_empty() {
         return Err("That playlist is private or empty.".into());
     }
+    Ok(from_youtube(name, cover, songs, source))
+}
+
+fn from_youtube(name: String, cover: Option<String>, songs: Vec<SongItem>, source: String) -> ImportedPlaylist {
     let tracks = songs
         .into_iter()
         .map(|s| ImportedTrack { artist: s.artist_names(), album: s.album.map(|a| a.name), duration_ms: s.duration.map(|d| d * 1000), video_id: Some(s.id), title: s.title })
         .collect();
-    Ok(ImportedPlaylist { name, cover, tracks, source, ..Default::default() })
+    ImportedPlaylist { name, cover, tracks, source, ..Default::default() }
+}
+
+// true once there's an account to ask about, false when someone thought better of signing in
+async fn open_account(tube: &InnerTube, library: &Library) -> Result<bool, String> {
+    if tube.signed_in().await {
+        return Ok(true);
+    }
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    // waited for on a thread of its own, since someone may take minutes over it
+    let ended = tokio::task::spawn_blocking(move || std::process::Command::new(app).arg("--sign-in").status()).await.map_err(|e| e.to_string())?;
+    match ended.ok().and_then(|s| s.code()) {
+        Some(0) => {
+            tube.sign_in(account::read(&library.data_dir())).await;
+            Ok(tube.signed_in().await)
+        }
+        Some(CLOSED) => Ok(false),
+        _ => Err("Couldn't open the sign-in page.".into()),
+    }
+}
+
+async fn close_account(tube: &InnerTube, library: &Library) {
+    let _ = account::keep(&library.data_dir(), None);
+    tube.sign_in(None).await;
 }
 
 #[derive(Default)]
@@ -118,6 +156,40 @@ impl Importer {
                 Ok(playlist) => ImportNews::Found(vec![playlist]),
                 Err(e) => ImportNews::Trouble(e),
             }),
+            ImportAsk::Account => tell(match open_account(tube, library).await {
+                Ok(true) => match tube.account_playlists().await {
+                    Ok(all) => ImportNews::Account(all),
+                    Err(e) => {
+                        // signed out somewhere else, so the next try starts from the sign-in page
+                        if e == SIGNED_OUT {
+                            close_account(tube, library).await;
+                        }
+                        ImportNews::Trouble(e)
+                    }
+                },
+                Ok(false) => ImportNews::NoFile,
+                Err(e) => ImportNews::Trouble(e),
+            }),
+            ImportAsk::SignOut => {
+                close_account(tube, library).await;
+                tell(ImportNews::NoFile);
+            }
+            ImportAsk::Bring(playlists) => {
+                let mut found = Vec::new();
+                for playlist in playlists {
+                    let songs = match tube.account_playlist(&playlist.id).await {
+                        Ok(songs) => songs,
+                        Err(e) => {
+                            tell(ImportNews::Trouble(e));
+                            return Ok(());
+                        }
+                    };
+                    if !songs.is_empty() {
+                        found.push(ImportedPlaylist { liked: playlist.id == "LM", ..from_youtube(playlist.title, playlist.thumbnail, songs, format!("youtube:{}", playlist.id)) });
+                    }
+                }
+                tell(if found.is_empty() { ImportNews::Trouble("There are no songs in there.".into()) } else { ImportNews::Found(found) });
+            }
             ImportAsk::File => tell(match crate::system::pick_file("Choose a playlist file", "Playlist files", &["csv", "txt"]).await {
                 None => ImportNews::NoFile,
                 Some(path) => match read_file(&path) {

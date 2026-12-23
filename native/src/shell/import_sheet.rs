@@ -1,22 +1,24 @@
 // the sheet that brings a playlist over: paste a link or choose a file, look it over, watch it fill, then sort out what wasn't found
 
-use super::settings_prefs::blur_enabled;
+use super::settings::toggle_row;
+use super::settings_prefs::{blur_enabled, pref_bool, set_pref};
 use super::sheet::{panel, scrim, TILE};
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::importing::{can_import, songs, ImportAsk, ImportNews};
+use crate::importing::{can_import, songs, CAN_SIGN_IN, ImportAsk, ImportNews};
 use crate::pages::Covers;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
 use mochy_core::importer::{ImportedPlaylist, ImportedTrack};
 use mochy_core::library::imports::{Import, LIKED};
-use mochy_core::youtube::models::SongItem;
+use mochy_core::youtube::models::{PlaylistItem, SongItem};
+use std::collections::HashSet;
 
 const WIDTH: f32 = 460.0;
 const HEIGHT: f32 = 560.0;
 // the steps without a list
-const SHORT: f32 = 380.0;
+const SHORT: f32 = if CAN_SIGN_IN { 450.0 } else { 390.0 };
 const PAD: f32 = 20.0;
 const BUTTON_H: f32 = 44.0;
 const COVER: f32 = 56.0;
@@ -26,6 +28,8 @@ enum Stage {
     #[default]
     Start,
     Looking,
+    // what's in the account, and which of it is picked
+    Account(Vec<PlaylistItem>, HashSet<usize>),
     Preview(Vec<ImportedPlaylist>),
     // one import's progress and the songs it couldn't find
     Import(String),
@@ -63,6 +67,10 @@ impl ImportSheet {
 
     pub fn accept(&mut self, news: ImportNews) -> Option<String> {
         match news {
+            ImportNews::Account(all) if matches!(self.stage, Stage::Looking) => {
+                let picked = (0..all.len()).collect();
+                self.stage = Stage::Account(all, picked);
+            }
             ImportNews::Found(found) if matches!(self.stage, Stage::Looking) => self.stage = Stage::Preview(found),
             ImportNews::Trouble(trouble) if matches!(self.stage, Stage::Looking) => {
                 self.trouble = Some(trouble);
@@ -70,7 +78,7 @@ impl ImportSheet {
             }
             ImportNews::NoFile if matches!(self.stage, Stage::Looking) => self.stage = Stage::Start,
             // an answer to something that was backed out of
-            ImportNews::Found(_) | ImportNews::Trouble(_) | ImportNews::NoFile => {}
+            ImportNews::Account(_) | ImportNews::Found(_) | ImportNews::Trouble(_) | ImportNews::NoFile => {}
             ImportNews::List { imports, working } => {
                 self.imports = imports;
                 self.working = working;
@@ -113,6 +121,10 @@ pub(super) fn open_sample(shell: &mut Shell, stage: &str) {
     sheet.imports = vec![import];
     sheet.stage = match stage {
         "preview" => Stage::Preview(vec![playlist]),
+        "account" => {
+            let mine = |name: &str, count: &str| PlaylistItem { id: name.into(), title: name.into(), author: None, song_count_text: Some(count.into()), thumbnail: None };
+            Stage::Account(vec![mine("Liked Music", ""), mine("Morning coffee", "42 songs"), mine("Running", "120 songs")], HashSet::from([0, 2]))
+        }
         "running" => {
             sheet.working = Some("x".into());
             Stage::Import("x".into())
@@ -201,6 +213,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let short = match &sheet.stage {
         Stage::Start => !sheet.imports.iter().any(unfinished),
         Stage::Looking => true,
+        Stage::Account(..) => false,
         Stage::Preview(found) => found.len() < 3,
         Stage::Import(of) => !sheet.imports.iter().any(|i| i.id == *of && !i.missing.is_empty()),
         Stage::Pick { .. } => false,
@@ -211,6 +224,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (title, body, next) = match stage {
         Stage::Start => start(shell, ui),
         Stage::Looking => ("Import a playlist", col().grow(1.0).center().child(note("Looking for the songs...")), Stage::Looking),
+        Stage::Account(all, picked) => account(shell, ui, all, picked, scale),
         Stage::Preview(found) => preview(shell, ui, found, scale),
         Stage::Import(import) => progress(shell, ui, import),
         Stage::Pick { import, track, found } => pick(shell, ui, import, track, found, scale),
@@ -252,6 +266,11 @@ fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
             shell.import_sheet.trouble = Some("That isn't a link to a playlist, album or song this can read.".into());
         }
     }
+    if CAN_SIGN_IN && ui.clicked(id("im-account")) {
+        shell.import_sheet.trouble = None;
+        shell.backend.import(ImportAsk::Account);
+        next = Stage::Looking;
+    }
     if ui.clicked(id("im-file")) {
         shell.import_sheet.trouble = None;
         shell.backend.import(ImportAsk::File);
@@ -265,6 +284,7 @@ fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
         .child(row().w_full().child(button(ui, "im-find", "Find the songs", true, ready)))
         .child(note("Works with Spotify, Apple Music, YouTube Music, Deezer, SoundCloud and Tidal. The playlist has to be public. You don't need to sign in."))
         .child(div().h(6.0))
+        .child_if(CAN_SIGN_IN, || row().w_full().child(button(ui, "im-account", "Your YouTube Music account", false, true)))
         .child(row().w_full().child(button(ui, "im-file", "Choose a CSV file", false, true)))
         .child(note("For liked songs, private playlists and ones with more than 100 songs. Make the file with Exportify or TuneMyMusic."));
 
@@ -285,6 +305,43 @@ fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
         body = body.child(text("Not finished", bold(12.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 4.0)).child(rows);
     }
     ("Import a playlist", body, next)
+}
+
+// everything in someone's youtube music account, with a tick on what comes over
+fn account<'a>(shell: &mut Shell, ui: &mut Ui, all: Vec<PlaylistItem>, mut picked: HashSet<usize>, scale: f32) -> Step<'a> {
+    if ui.clicked(id("im-signout")) {
+        shell.backend.import(ImportAsk::SignOut);
+        shell.toast("Signed out of YouTube Music.".into());
+        return ("Import a playlist", col(), Stage::Start);
+    }
+    if ui.clicked(id("im-bring")) && !picked.is_empty() {
+        let wanted = all.iter().enumerate().filter(|(i, _)| picked.contains(i)).map(|(_, p)| p.clone()).collect();
+        shell.backend.import(ImportAsk::Bring(wanted));
+        return ("Import a playlist", col(), Stage::Looking);
+    }
+    let likes = pref_bool(&shell.settings, &["youtube", "sendLikes"], false);
+    let (send, flipped) = toggle_row(ui, id("im-likes"), Some("heart"), "Send my likes to YouTube Music too", likes);
+    if flipped {
+        set_pref(&mut shell.settings, &["youtube", "sendLikes"], serde_json::json!(!likes));
+        shell.backend.update_settings(shell.settings.clone());
+    }
+    let mut rows = col().scroll_y(id("im-account-list")).grow(1.0).min_h(0.0).w_full().gap(4.0);
+    let mut covers = shell.covers(scale);
+    for (at, playlist) in all.iter().enumerate() {
+        let me = id_at("im-mine", at);
+        if ui.clicked(me) && !picked.remove(&at) {
+            picked.insert(at);
+        }
+        let lit = hover(ui, me);
+        let on = picked.contains(&at);
+        let art = cover(&mut covers, playlist.thumbnail.as_deref(), 44.0, 8.0);
+        let tick = row().size(22.0, 22.0).radius(11.0).center().no_shrink().bg(Color::WHITE.with_alpha(if on { 1.0 } else { 0.12 })).child_if(on, || icon("check", 11.0, Color::BLACK));
+        rows = rows.child(row().id(me).w_full().no_shrink().p(8.0).gap(12.0).radius(12.0).align_center().bg(Color::WHITE.with_alpha(0.08 * lit)).child(art).child(two_lines(playlist.title.clone(), playlist.song_count_text.clone().unwrap_or_default())).child(tick));
+    }
+    drop(covers);
+    let ready = !picked.is_empty();
+    let buttons = row().w_full().gap(10.0).child(button(ui, "im-signout", "Sign out", false, true)).child(button(ui, "im-bring", "Bring them over", true, ready));
+    ("Your YouTube Music", col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(rows).child(send).child(buttons), Stage::Account(all, picked))
 }
 
 fn preview<'a>(shell: &mut Shell, ui: &mut Ui, found: Vec<ImportedPlaylist>, scale: f32) -> Step<'a> {

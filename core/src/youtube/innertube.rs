@@ -23,6 +23,74 @@ pub struct InnerTube {
     visitor_mint_lock: tokio::sync::Mutex<()>,
     stream_cache: RwLock<HashMap<String, StreamInfo>>,
     proxy_port: RwLock<u16>,
+    // the signed in account's cookies, only ever sent with the few asks that are about the account
+    account: RwLock<Option<String>>,
+}
+
+pub const SIGNED_OUT: &str = "YouTube Music signed you out. Sign in again.";
+
+// the account asks: what's in it, and passing a like on
+impl InnerTube {
+    pub async fn sign_in(&self, cookies: Option<String>) {
+        *self.account.write().await = cookies;
+    }
+
+    pub async fn signed_in(&self) -> bool {
+        self.account.read().await.is_some()
+    }
+
+    async fn post_signed(&self, endpoint: &str, body: Value, query: &[(&str, &str)]) -> Result<Json, String> {
+        let cookies = self.account.read().await.clone().ok_or("Sign in to YouTube Music first.")?;
+        let client = &YouTubeClient::WEB_REMIX;
+        let visitor = self.visitor_for(client).await;
+        self.post_inner(&self.http, endpoint, client, body, query, visitor.as_deref(), Some(&cookies)).await
+    }
+
+    // every playlist in the account, ones saved from others too, with the songs they liked first
+    pub async fn account_playlists(&self) -> Result<Vec<PlaylistItem>, String> {
+        let page = self.post_signed("browse", json!({ "browseId": "FEmusic_liked_playlists" }), &[]).await?;
+        let grid = page.get("contents").get("singleColumnBrowseResultsRenderer").get("tabs").at(0).get("tabRenderer").get("content").get("sectionListRenderer").get("contents").at(0).get("gridRenderer");
+        // a signed out answer comes back as a page asking to sign in, with no grid on it
+        if !grid.exists() {
+            return Err(SIGNED_OUT.into());
+        }
+        let mut all = vec![PlaylistItem { id: "LM".into(), title: "Liked Music".into(), author: None, song_count_text: None, thumbnail: None }];
+        let read = |grid: &Json, all: &mut Vec<PlaylistItem>| {
+            for row in grid.get("items").children("musicTwoRowItemRenderer") {
+                if let Some(YTItem::Playlist(p)) = renderers::two_row_item(row) {
+                    if !all.iter().any(|a| a.id == p.id) {
+                        all.push(p);
+                    }
+                }
+            }
+            grid.continuation().or_else(|| grid.get("items").continuation())
+        };
+        let mut next = read(grid, &mut all);
+        for _ in 0..40 {
+            let Some(token) = next.take() else { break };
+            let more = self.post_signed("browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await?;
+            next = read(more.get("continuationContents").get("gridContinuation"), &mut all);
+        }
+        Ok(all)
+    }
+
+    // a playlist only the account can see, all of its pages
+    pub async fn account_playlist(&self, id: &str) -> Result<Vec<SongItem>, String> {
+        let page = Self::read_playlist(id, self.post_signed("browse", json!({ "browseId": format!("VL{}", id.trim_start_matches("VL")) }), &[]).await?)?;
+        let (mut songs, mut next) = (page.songs, page.continuation);
+        for _ in 0..100 {
+            let Some(token) = next.take() else { break };
+            let (more, after) = Self::read_more(self.post_signed("browse", json!({}), &[("continuation", &token), ("ctoken", &token)]).await?)?;
+            next = after.filter(|_| !more.is_empty());
+            songs.extend(more);
+        }
+        Ok(songs)
+    }
+
+    pub async fn account_like(&self, song: &str, liked: bool) -> Result<(), String> {
+        let endpoint = if liked { "like/like" } else { "like/removelike" };
+        self.post_signed(endpoint, json!({ "target": { "videoId": song } }), &[]).await.map(|_| ())
+    }
 }
 
 impl InnerTube {
@@ -49,6 +117,7 @@ impl InnerTube {
             visitor_mint_lock: tokio::sync::Mutex::new(()),
             stream_cache: RwLock::new(HashMap::new()),
             proxy_port: RwLock::new(0),
+            account: RwLock::new(None),
         })
     }
 
@@ -137,7 +206,7 @@ impl InnerTube {
             return Some(existing);
         }
         let body = json!({ "context": client.context(None) });
-        let answer = self.post_inner(&self.play_http(), "visitor_id", client, body, &[], None).await.ok()?;
+        let answer = self.post_inner(&self.play_http(), "visitor_id", client, body, &[], None, None).await.ok()?;
         let visitor = answer.get("responseContext").get("visitorData").string()?;
         self.own_visitor_ids.write().await.insert(client.name, visitor.clone());
         Some(visitor)
@@ -171,7 +240,7 @@ impl InnerTube {
         query: &[(&str, &str)],
     ) -> Result<Json, String> {
         let visitor = self.visitor_for(client).await;
-        self.post_inner(http, endpoint, client, body, query, visitor.as_deref()).await
+        self.post_inner(http, endpoint, client, body, query, visitor.as_deref(), None).await
     }
 
     async fn post_inner(
@@ -182,6 +251,7 @@ impl InnerTube {
         mut body: Value,
         query: &[(&str, &str)],
         visitor: Option<&str>,
+        cookies: Option<&str>,
     ) -> Result<Json, String> {
         let mut url = format!(
             "{}/youtubei/v1/{}?prettyPrint=false",
@@ -214,6 +284,10 @@ impl InnerTube {
         if let Some(v) = visitor {
             req = req.header("X-Goog-Visitor-Id", v);
         }
+        if let Some(cookies) = cookies {
+            let auth = super::account::authorization(cookies, chrono::Utc::now().timestamp()).ok_or(SIGNED_OUT)?;
+            req = req.header("Cookie", cookies).header("Authorization", auth).header("X-Goog-AuthUser", "0");
+        }
 
         let resp = req
             .json(&body)
@@ -222,6 +296,9 @@ impl InnerTube {
             .map_err(|e| format!("Network error: {}", e))?;
 
         let status = resp.status();
+        if cookies.is_some() && matches!(status.as_u16(), 401 | 403) {
+            return Err(SIGNED_OUT.into());
+        }
         if !status.is_success() {
             return Err(format!(
                 "YouTube answered with an error ({}).",
@@ -810,6 +887,10 @@ impl InnerTube {
                 &[],
             )
             .await?;
+        Self::read_playlist(playlist_id, response)
+    }
+
+    fn read_playlist(playlist_id: &str, response: Json) -> Result<PlaylistPage, String> {
         let columns = response.get("contents").get("twoColumnBrowseResultsRenderer");
         let base = columns
             .get("tabs")
@@ -876,6 +957,10 @@ impl InnerTube {
                 &[("continuation", token), ("ctoken", token)],
             )
             .await?;
+        Self::read_more(response)
+    }
+
+    fn read_more(response: Json) -> Result<(Vec<SongItem>, Option<String>), String> {
         let appended = response
             .get("onResponseReceivedActions")
             .at(0)
