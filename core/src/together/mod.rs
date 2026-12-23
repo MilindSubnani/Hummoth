@@ -511,6 +511,32 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "needs a mochy-server, its address in MOCHY_ROOM_SERVER and its password, pw, set"]
+    async fn a_room_on_a_real_server() {
+        let server = std::env::var("MOCHY_ROOM_SERVER").unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let pw = Some("pw".to_string());
+        println!("no password: {:?}", make_on(&http, &server, 4, true, None).await.err());
+        println!("no such room: {:?}", join_on(&http, &server, "000000", pw.clone()).await.err());
+        let host = make_on(&http, &server, 4, true, pw.clone()).await.unwrap();
+        let guest = join_on(&http, &server, &host.code, pw).await.unwrap();
+        let (tell, mut at_host) = unbounded_channel();
+        let host = enter(host, "Roo".into(), move |e| drop(tell.send(e)));
+        assert_eq!(until(&mut at_host, "welcome").await["you"]["host"], true);
+        let (tell, mut at_guest) = unbounded_channel();
+        let guest = enter(guest, "Ann".into(), move |e| drop(tell.send(e)));
+        assert_eq!(until(&mut at_guest, "welcome").await["you"]["host"], false);
+        host.send(json!({ "t": "play", "positionMs": 0, "track": { "yt": "dQw4w9WgXcQ", "title": "Song", "artists": ["A"] } }));
+        let rev = until(&mut at_guest, "load").await["rev"].clone();
+        host.send(json!({ "t": "ready", "rev": rev }));
+        guest.send(json!({ "t": "ready", "rev": rev }));
+        let (a, b) = (until(&mut at_host, "start").await, until(&mut at_guest, "start").await);
+        assert!(a["atServerMs"].is_number() && a["atServerMs"] == b["atServerMs"]);
+        host.send(json!({ "t": "end" }));
+        assert_eq!(until(&mut at_guest, "nothing").await["ended"], "ended");
+    }
+
+    #[tokio::test]
     async fn two_devices_hear_a_song_start_together() {
         let host = host_here(4, false).await.unwrap();
         let (code, url) = (host.code.clone(), host.url.clone());
