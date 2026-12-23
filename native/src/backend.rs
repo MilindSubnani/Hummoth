@@ -69,6 +69,7 @@ pub struct StreamMeta {
 }
 
 // a song ready to play, with its bytes arriving in the background and what youtube says about it
+#[derive(Clone)]
 pub struct Playable {
     pub buffer: Arc<StreamBuffer>,
     pub duration: Option<f64>,
@@ -125,6 +126,8 @@ pub enum Reply {
     Cast(Result<Casting, String>),
     // a way into a room to listen together in, or why there isn't one
     Room(Result<RoomWay, String>),
+    // songs for the dj to start with, found by a few words
+    DjSongs(Result<Vec<SongItem>, String>),
     // where backups go and how the last one went, and the ones that are there when they were asked for
     Backup { plan: Plan, files: Option<Result<Vec<String>, String>> },
     // a font someone picked, its name and where it's kept
@@ -349,6 +352,7 @@ enum Request {
     Backup(BackupAsk),
     // how to get in, and the name to go by there
     Room(RoomAsk, String),
+    DjFind(String),
     Outputs,
     // a song living on a paired phone, copied into this computer's music folder
     SaveFromDevice(SongItem),
@@ -1532,6 +1536,10 @@ impl Backend {
                                     }
                                     Err(_) => None,
                                 },
+                                Request::DjFind(query) => Some(Reply::DjSongs(match innertube.search(&query, "songs").await {
+                                    Ok(found) => Ok(found.items.into_iter().filter_map(|item| match item { YTItem::Song(song) => Some(song), _ => None }).take(20).collect()),
+                                    Err(_) => Err("Couldn't search right now. Check your connection.".into()),
+                                })),
                                 Request::Moods => Some(Reply::Moods(innertube.moods_and_genres().await.map_err(|_| "Couldn't load the categories.".to_string()))),
                                 Request::Category { browse_id, params } => {
                                     let result = innertube.browse_section(&browse_id, params.as_deref()).await.map_err(|_| "Couldn't open this category. Try again.".to_string());
@@ -1878,6 +1886,10 @@ impl Backend {
 
     pub fn cast(&self, speaker: cast::Speaker) {
         let _ = self.requests.send(Request::Cast(speaker));
+    }
+
+    pub fn dj_find(&self, query: &str) {
+        let _ = self.requests.send(Request::DjFind(query.into()));
     }
 
     pub fn room(&self, ask: RoomAsk, name: String) {

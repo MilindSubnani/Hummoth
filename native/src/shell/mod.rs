@@ -51,6 +51,7 @@ mod stats;
 mod steer;
 mod rail;
 mod toast;
+mod dj;
 mod together;
 mod transition_picture;
 #[cfg(any(target_os = "linux", windows))]
@@ -247,6 +248,8 @@ pub struct Shell {
     pub(crate) stats: stats::StatsUi,
     pub(crate) backups: backups::BackupUi,
     pub(crate) together: together::TogetherUi,
+    pub(crate) dj: dj::Dj,
+    dj_at: f32,
     // a picture waiting to be drawn and saved, and when it was asked for
     pub(crate) share: Option<share::Share>,
     share_since: Option<f32>,
@@ -446,6 +449,8 @@ impl Shell {
             stats: stats::StatsUi::default(),
             backups: backups::BackupUi::default(),
             together: together::TogetherUi::default(),
+            dj: dj::Dj::default(),
+            dj_at: 0.0,
             share: None,
             share_since: None,
             paused_to_hear: false,
@@ -924,6 +929,7 @@ impl Shell {
             Reply::Speakers(found) => self.play_on.found(found),
             Reply::Cast(result) => self.accept_cast(result),
             Reply::Room(way) => self.accept_room(way),
+            Reply::DjSongs(result) => self.dj_found(result),
             Reply::Backup { plan, files } => self.backups.accept(plan, files),
             Reply::Font(name, path) => {
                 settings_prefs::set_pref(&mut self.settings, &["appearance", "font"], serde_json::json!({ "name": name, "path": path }));
@@ -1300,6 +1306,9 @@ impl Shell {
         if !self.full_open && self.tab == Tab::Local && self.local.scanning {
             push(Duration::from_millis(60));
         }
+        if self.dj.on() {
+            push(Duration::from_millis(100));
+        }
         if self.together.in_room() {
             // a room starts songs at a set moment, so this looks often enough to be on time
             push(Duration::from_millis(30));
@@ -1610,6 +1619,7 @@ impl Shell {
             playlist_form::draw(self, ui, scene, text, m.width, m.height, scene.scale());
             marks::draw(self, ui, scene, text, m.width, m.height);
             together::draw(self, ui, scene, text, m.width, m.height);
+            dj::draw(self, ui, scene, text, m.width, m.height);
             lyrics_menu::draw(self, ui, scene, text, m.width, m.height);
             remote::draw(self, ui, scene, text);
             if !m.phone {
@@ -1718,6 +1728,8 @@ impl Shell {
             self.settings_ui.phone_page = false;
         } else if self.settings_ui.open {
             self.settings_ui.close(&self.backend);
+        } else if self.dj.is_open() {
+            self.dj.close();
         } else if self.together.is_open() {
             self.together.close();
         } else if self.song_form.is_open() {
@@ -1805,6 +1817,9 @@ impl Shell {
             self.tab = Tab::Library;
             self.close_route();
             self.close_artist();
+        }
+        if ui.clicked(id("nav-dj")) {
+            self.show_dj();
         }
         if ui.clicked(id("nav-together")) {
             self.show_together();
@@ -2195,6 +2210,7 @@ impl Shell {
                     LibraryAction::Import => import_sheet::open(self),
                     LibraryAction::Stats => self.show_stats(),
                     LibraryAction::Together => self.show_together(),
+                    LibraryAction::Dj => self.show_dj(),
                     other => {
                         if let Some(opened) = self.library.handle(other, &self.backend) {
                             self.open(opened, clicked_rect);

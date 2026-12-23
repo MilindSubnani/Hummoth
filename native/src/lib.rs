@@ -1898,6 +1898,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     if flag("--settings") {
         shell.open_settings(value("--settings-cat").map(String::as_str), value("--settings-sub").map(String::as_str));
     }
+    if let Some(stage) = value("--dj") {
+        shell.open_dj_sample(stage == "on");
+    }
     if let Some(stage) = value("--import") {
         shell.open_import_sample(stage);
     }

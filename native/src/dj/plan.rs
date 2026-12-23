@@ -270,7 +270,8 @@ pub fn plan(out: &Heard, inc: &Heard, wish: &Wish) -> Mix {
         let falls = (out.energy_around(swap_ms - 3000.0, 4000.0) - out.energy_around(swap_ms + 3000.0, 4000.0)).clamp(-0.3, 0.5);
         let mut leaving = phrase as f32 / 8.0 * 0.9 + falls * 0.6 - voice(out, swap_ms - 500.0, swap_ms + 500.0) * 0.25;
         if wish.urge.is_some() {
-            leaving = leaving * 0.4 - (swap_ms - wish.earliest) as f32 / 1000.0 * 0.12;
+            let hurry = if wish.urge == Some(Urge::Drop) { 0.3 } else { 0.12 };
+            leaving = leaving * 0.4 - (swap_ms - wish.earliest) as f32 / 1000.0 * hurry;
         } else if !wish.parts {
             leaving -= (out.audible_secs(swap_ms, out.ends_ms) - 4.0).max(0.0) * 0.06;
         }

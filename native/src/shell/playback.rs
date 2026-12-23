@@ -518,6 +518,10 @@ impl Shell {
         if self.host_decides() {
             return;
         }
+        // the dj brings the next song in on the beat instead of cutting to it
+        if self.dj_urge(crate::dj::plan::Urge::Next) {
+            return;
+        }
         if self.index + 1 < self.queue.len() {
             self.play_index(self.index + 1);
         } else if self.repeat == REPEAT_ALL {
@@ -615,6 +619,9 @@ impl Shell {
     }
 
     pub(crate) fn accept_stream(&mut self, song_id: String, handoff: Option<String>, result: Result<Playable, String>) {
+        if handoff.is_none() && self.play.want_now.as_deref() != Some(song_id.as_str()) && self.dj.take(&song_id, &result) {
+            return;
+        }
         let expected = self.play.handoff.as_ref().filter(|_| !self.play.handoff_finished);
         if handoff.as_ref() != expected && (handoff.is_some() || self.play.want_now.as_deref() == Some(song_id.as_str())) {
             return;
@@ -811,7 +818,7 @@ impl Shell {
         if self.steer.is_some() {
             return;
         }
-        self.player.set_crossfade(if self.repeat != REPEAT_OFF || self.sleep_timer.is_end_of_song() { 0.0 } else { crossfade_secs(&self.settings) });
+        self.player.set_crossfade(if self.repeat != REPEAT_OFF || self.sleep_timer.is_end_of_song() || self.dj.on() { 0.0 } else { crossfade_secs(&self.settings) });
         if let Some(message) = self.player.error() {
             if self.reported.as_deref() != Some(message.as_str()) {
                 self.reported = Some(message.clone());
@@ -841,6 +848,10 @@ impl Shell {
                 self.player.set_paused(true);
                 self.push_player_mirror(true);
                 self.toast("Sleep timer paused playback.".into());
+            } else if self.dj_done() {
+                self.player.set_paused(true);
+                self.stop_dj();
+                self.toast("That was the end of the set.".into());
             } else if self.repeat == REPEAT_ONE {
                 // Restart the current song by re-streaming it (seek doesn't work on all streams)
                 if let Some(song) = self.current.clone() {
@@ -852,7 +863,7 @@ impl Shell {
                     self.play_index(index);
                 }
             } else if self.index + 1 < self.queue.len() {
-                self.next();
+                self.play_index(self.index + 1);
             } else if self.autoplay_here() {
                 self.play.resume_on_more = true;
                 self.ask_more();
@@ -862,7 +873,12 @@ impl Shell {
         }
         self.tick_room(now);
         self.tick_cast();
-        self.prefetch_next();
+        if self.dj.on() {
+            self.tick_dj(now - self.dj_at);
+        } else {
+            self.prefetch_next();
+        }
+        self.dj_at = now;
         self.keep_queue_full();
         self.watch_stall(now);
         if self.play.failures > 0 && self.player.position() > PLAYING_AGAIN_SECS {
@@ -899,10 +915,10 @@ impl Shell {
     }
 
     fn keep_queue_full(&mut self) {
-        if !self.autoplay_here() || self.steering_remote_name().is_some() || self.together.following() {
+        if !(self.autoplay_here() || self.dj.on()) || self.steering_remote_name().is_some() || self.together.following() {
             return;
         }
-        if self.queue.len() > self.index + AUTOPLAY_AHEAD {
+        if self.queue.len() > self.index + if self.dj.on() { super::dj::QUEUE_AHEAD } else { AUTOPLAY_AHEAD } {
             return;
         }
         self.ask_more();

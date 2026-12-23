@@ -61,6 +61,7 @@ pub enum LibraryAction {
     // the listening stats, from the recap card
     Stats,
     // a room to listen in with others
+    Dj,
     Together,
     TogglePin(String),
     Delete(String),
@@ -113,7 +114,7 @@ impl LibraryPage {
     // applies a library action, sending cover updates to the backend and handing back any playlist to open
     pub fn handle(&mut self, action: LibraryAction, backend: &Backend) -> Option<Opened> {
         match action {
-            LibraryAction::None | LibraryAction::Stats | LibraryAction::Together => None,
+            LibraryAction::None | LibraryAction::Stats | LibraryAction::Together | LibraryAction::Dj => None,
             LibraryAction::Open(opened) => {
                 self.picker = None;
                 Some(opened)
@@ -353,11 +354,12 @@ fn stats_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapsho
 
 // 4 compact bento shortcut cards
 fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
-    let cards: [(&'static str, &'static str, String, LibraryAction); 5] = [
+    let cards: [(&'static str, &'static str, String, LibraryAction); 6] = [
         ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), LibraryAction::Filter(2)),
         ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), LibraryAction::Filter(1)),
         ("clock", "Played lately", song_count(snap.recent_songs.len()), LibraryAction::Filter(3)),
         ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), LibraryAction::Filter(4)),
+        ("graphicEq", "Hummoth DJ", "Live mixes".into(), LibraryAction::Dj),
         ("artist", "Listen together", "2 to 6 people".into(), LibraryAction::Together),
     ];
     let mut grid = row().w_full().gap(10.0).wrap();

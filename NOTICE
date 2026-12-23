@@ -29,6 +29,10 @@ Changes since 23 December 2026:
 - Listen together: rooms on the same Wi-Fi or on a mochy-server, ported from
   Mochy Music for Android, with its protocol tests
 - Playing on Chromecasts and DLNA speakers and TVs
+- Hummoth DJ: hears each song's beat, key, voice and energy, orders a set, plays
+  the best parts and mixes them live. The listening, transitions and planning
+  started from Crossmix in Mochy Music for Android; finding the tempo over whole
+  bars, best parts, set planning and the live buttons are new
 - Pictures to share, song edits, blocked songs and artists, a custom font, a home
   page that can be rearranged, and naming a song that's playing nearby
 - Playlists from YouTube Music, Deezer, SoundCloud and Tidal links, and from a

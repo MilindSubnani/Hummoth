@@ -42,6 +42,7 @@ enum Act {
     HideSong,
     BlockArtist,
     Together,
+    Dj,
     SharePicture,
     ShareLyrics,
     ImportLyrics,
@@ -107,6 +108,7 @@ enum Then {
     PlayNext,
     AddToQueue,
     Radio,
+    Dj,
     AddTo(String, String),
     NewPlaylist,
 }
@@ -245,7 +247,7 @@ fn own_playlist(shell: &Shell, playlist_id: &str) -> Option<bool> {
 // the cards and groups of rows each kind of sheet shows, in the phone's order
 fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
     let play = [Item(Act::Play, "play", "Play"), Item(Act::Shuffle, "shuffle", "Shuffle")];
-    let lists = [Item(Act::PlayNext, "playlistPlay", "Play next"), Item(Act::AddToQueue, "queueMusic", "Add to queue"), Item(Act::AddToPlaylist, "playlistAdd", "Add to a playlist")];
+    let lists = [Item(Act::PlayNext, "playlistPlay", "Play next"), Item(Act::AddToQueue, "queueMusic", "Add to queue"), Item(Act::AddToPlaylist, "playlistAdd", "Add to a playlist"), Item(Act::Dj, "graphicEq", "Mix with the DJ")];
     match target {
         Target::Song { song, playlist, queued } => {
             let from_player = shell.sheet.anchor == id("fp-more");
@@ -295,6 +297,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
                     Item(Act::Output, "volume", "Device output"),
                     Item(Act::Together, "artist", "Listen together"),
+                    Item(Act::Dj, "graphicEq", "Hummoth DJ"),
                 ];
                 if shell.steer.is_none() {
                     defaults.insert(1, Item(Act::Speed, "play", "Playback speed"));
@@ -518,6 +521,8 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             shell.toast("Starting a radio from this song.".into());
         }
         (Act::Together, _) => shell.show_together(),
+        (Act::Dj, Target::Song { .. }) => shell.show_dj(),
+        (Act::Dj, _) => with_songs(shell, &target, Then::Dj),
         (Act::Share, _) => share(shell, &target),
         (Act::SharePicture, _) => shell.share = Some(super::share::Share::Song),
         (Act::ShareLyrics, _) => shell.share = shell.sung_words().map(super::share::Share::Lyrics),
@@ -623,6 +628,12 @@ fn share(shell: &mut Shell, target: &Target) {
     shell.toast(if copied { "Link copied." } else { "Couldn't copy the link. Try again in a moment." }.into());
 }
 
+// the dj mixes a playlist once its songs have loaded
+pub(super) fn dj_with(shell: &mut Shell, list: CollectionId) {
+    shell.backend.collection(list.clone());
+    shell.sheet.pending = Some((Waiting::Collection(list), Then::Dj));
+}
+
 // does then with the target's songs, straight away for a song or a collection that's already open, otherwise once they've loaded
 fn with_songs(shell: &mut Shell, target: &Target, then: Then) {
     let waiting = match target {
@@ -672,6 +683,7 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     let count = songs.len();
     match then {
         Then::Play => shell.play_list(songs, 0),
+        Then::Dj => shell.dj_with(songs),
         Then::Shuffle => {
             shell.play_list(songs, 0);
             shell.set_shuffle(true);
