@@ -4,6 +4,8 @@ mod audio;
 mod backend;
 mod canvas;
 mod downloads;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod extra;
 mod firewall;
 mod gfx;
 mod i18n;
@@ -278,6 +280,8 @@ struct Running {
     edge: Option<ResizeDirection>,
     chrome_pressed: Option<(Instant, (f32, f32))>,
     close_requested: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    extras: Vec<extra::Extra>,
     #[cfg(any(target_os = "linux", windows))]
     tray: TrayWindow,
     // the finger on the glass on a touch screen, how fast a flicked list is still gliding, and whether the pointer goes once the finger's gone
@@ -348,6 +352,10 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(r) = &mut self.running else { return };
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if r.window.as_ref().is_none_or(|w| w.id() != id) {
+            r.extra_event(id, &event);
+        }
         // events still queued for a window the tray destroyed are dropped
         let Some(window) = r.window.clone().filter(|w| w.id() == id) else { return };
         let scale = window.scale_factor();
@@ -616,14 +624,34 @@ impl ApplicationHandler for App {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         if let Some(r) = &mut self.running {
             r.dirty = true;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            r.wake_extras();
             if !r.is_hidden() {
                 r.queue_redraw();
             }
         }
     }
 
-    // only redraws while something is moving, on input, or when a scheduled tick (hero turn, progress bar) comes due
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.tend_window(event_loop);
+        // the small windows keep their own time, so the loop wakes for whichever comes first
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(r) = &mut self.running {
+            r.tend_extras(event_loop);
+            if let Some(at) = r.next_extra() {
+                match event_loop.control_flow() {
+                    ControlFlow::Wait => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+                    ControlFlow::WaitUntil(sooner) => event_loop.set_control_flow(ControlFlow::WaitUntil(sooner.min(at))),
+                    ControlFlow::Poll => {}
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    // only redraws while something is moving, on input, or when a scheduled tick (hero turn, progress bar) comes due
+    fn tend_window(&mut self, event_loop: &ActiveEventLoop) {
         let Some(r) = &mut self.running else { return };
         if r.close_requested {
             event_loop.exit();
@@ -824,6 +852,8 @@ impl Running {
             edge: None,
             chrome_pressed: None,
             close_requested: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            extras: Vec::new(),
             #[cfg(any(target_os = "linux", windows))]
             tray: TrayWindow::default(),
             finger: None,
@@ -857,7 +887,12 @@ impl Running {
     fn sync_background_state(&mut self) {
         if self.is_hidden() {
             self.shell.set_hidden(true);
-            if !self.bg_trimmed && self.shell.background_restriction() {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let watched = false;
+            // a small window still shows the covers and words that would be let go
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let watched = !self.extras.is_empty();
+            if !self.bg_trimmed && !watched && self.shell.background_restriction() {
                 self.bg_trimmed = true;
                 self.unfocused_trimmed = true;
                 self.post_frame_poll = None;

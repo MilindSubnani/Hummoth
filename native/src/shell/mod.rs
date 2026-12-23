@@ -35,6 +35,8 @@ mod settings_modules;
 mod module_theme;
 mod module_pages;
 mod module_motion;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod mini;
 mod module_editor;
 mod settings_prefs;
 mod playlist_form;
@@ -226,6 +228,9 @@ pub struct Shell {
     pub(crate) styles: player_styles::StylesUi,
     // when something on screen has to change by itself, like a clock's minute, on the ui's own clock
     pub(crate) wake_by: Option<f32>,
+    // the small windows that stay on top
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) mini: mini::Mini,
     // a custom effect just opened or pasted, on its way onto the mixer
     pub(crate) new_script: Option<(String, String)>,
     pub(crate) onboarding: onboarding::OnboardingUi,
@@ -411,6 +416,8 @@ impl Shell {
             sound: sound::SoundUi::default(),
             styles: player_styles::StylesUi::default(),
             wake_by: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            mini: mini::Mini::default(),
             new_script: None,
             onboarding: onboarding::OnboardingUi::default(),
             settings_loaded: false,
@@ -1727,6 +1734,12 @@ impl Shell {
             self.full_open = false;
             self.queue_open = false;
             self.sheet.close();
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        for (kind, name) in [(mini::Kind::Player, "pill-mini"), (mini::Kind::Lyrics, "pill-float")] {
+            if ui.clicked(id(name)) {
+                self.mini.toggle(kind);
+            }
         }
         if ui.clicked(id("fp-fullscreen")) {
             self.window_request = Some(WindowRequest::ToggleFullscreen);

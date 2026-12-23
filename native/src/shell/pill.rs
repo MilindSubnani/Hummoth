@@ -173,12 +173,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let right = row()
         .grow(3.0)
         .w(0.0)
-        .min_w(if m.compact { 104.0 } else { 180.0 })
+        .min_w(if m.compact { 104.0 } else { 248.0 })
         .gap(4.0)
         .align_center()
         .justify_end()
         .child(mode_button(ui, id("pill-lyrics"), "lyrics", 30.0, false, pane_on(PaneTab::Lyrics)))
         .child(mode_button(ui, id("pill-queue"), "queue", 30.0, false, pane_on(PaneTab::Queue)))
+        .child_opt(small_windows(shell, ui, m.compact))
         .child_if(!m.compact, || volume::mini(shell, ui))
         .child(expand_btn);
 
@@ -205,6 +206,19 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(center)
         .child(right);
     ui.render(scene, text_system, bar, rect);
+}
+
+// the mini player and the floating lyrics, on a computer with room for their buttons
+fn small_windows<'a>(shell: &Shell, ui: &mut Ui, compact: bool) -> Option<El<'a>> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if !compact {
+        use super::mini::Kind;
+        let mini = mode_button(ui, id("pill-mini"), "window", 30.0, false, shell.mini.wants(Kind::Player));
+        let float = mode_button(ui, id("pill-float"), "float", 30.0, false, shell.mini.wants(Kind::Lyrics));
+        return Some(row().gap(4.0).no_shrink().child(float).child(mini));
+    }
+    let _ = (shell, ui, compact);
+    None
 }
 
 fn mode_button<'a>(ui: &mut Ui, me: Id, name: &'static str, size: f32, on: bool, pane: bool) -> El<'a> {

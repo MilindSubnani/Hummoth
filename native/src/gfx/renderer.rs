@@ -192,6 +192,8 @@ pub struct Renderer {
     input_binds: HashMap<[Tex; MAX_INPUTS], wgpu::BindGroup>,
     input_binds_gen: u64,
     root: Option<OwnedTex>,
+    // the finished frames of the other windows, so taking turns with them doesn't make new ones each time
+    parked: Vec<OwnedTex>,
     glyph_mask: OwnedTex,
     glyph_color: OwnedTex,
     blank: OwnedTex,
@@ -225,6 +227,7 @@ impl Renderer {
             input_binds: HashMap::new(),
             input_binds_gen: 0,
             root: None,
+            parked: Vec::new(),
             glyph_mask,
             glyph_color,
             blank,
@@ -312,7 +315,7 @@ impl Renderer {
     // call alongside text.trim_background() so the glyph cache resets to match the shrunk placeholder atlases
     pub fn trim_background(&mut self, gpu: &Gpu) {
         self.pool.clear();
-        if let Some(old) = self.root.take() {
+        for old in self.root.take().into_iter().chain(self.parked.drain(..)) {
             old.texture.destroy();
         }
         if let Some(old) = self.quad_buffer.take() {
@@ -500,11 +503,19 @@ impl Renderer {
             return;
         }
         if let Some(old) = self.root.take() {
-            old.texture.destroy();
+            self.parked.push(old);
+        }
+        self.input_binds.clear();
+        if let Some(i) = self.parked.iter().position(|r| r.width == width && r.height == height) {
+            self.root = Some(self.parked.remove(i));
+            return;
+        }
+        // three windows at most, so anything more is a size nobody uses any longer
+        if self.parked.len() > 2 {
+            self.parked.remove(0).texture.destroy();
         }
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         self.root = Some(owned_texture(gpu, &self.pipes, width, height, LAYER_FORMAT, usage));
-        self.input_binds.clear();
     }
 
     fn flush_glyphs(&mut self, gpu: &Gpu, text: &mut TextSystem) {
