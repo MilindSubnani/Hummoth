@@ -68,7 +68,7 @@ impl Shell {
                 }
                 MprisCommand::SeekTo(pos) => self.seek(pos),
                 MprisCommand::SetLoop(mode) => {
-                    self.repeat = mode == MprisLoop::Track;
+                    self.repeat = u8::from(mode == MprisLoop::Track);
                     self.push_player_mirror(true);
                 }
                 MprisCommand::SetShuffle(on) => {
@@ -158,7 +158,7 @@ impl Shell {
             position_secs,
             measured_at: now,
             seek_seq: self.mpris.seek_seq,
-            loop_mode: if self.repeat { MprisLoop::Track } else { MprisLoop::None },
+            loop_mode: if self.repeat == 1 { MprisLoop::Track } else { MprisLoop::None },
             shuffle: self.shuffle,
             volume: self.player.volume() as f64,
             can_next: self.can_go_next(),
