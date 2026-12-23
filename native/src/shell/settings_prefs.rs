@@ -120,6 +120,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Modules", keywords: "addon plugin extension source lyrics", cat: Category::Modules, sub: None },
     SearchEntry { title: "Profiles", keywords: "account people passcode password lock switch", cat: Category::Profiles, sub: None },
     SearchEntry { title: "Updates", keywords: "update version github release", cat: Category::Advanced, sub: None },
+    SearchEntry { title: "About", keywords: "credits license mochy version source gpl", cat: Category::Advanced, sub: None },
     SearchEntry { title: "Lyrics text size", keywords: "scale size font", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Romanise lyrics", keywords: "romaji korean hangul pinyin", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Readings in Hangul (Japanese, Chinese)", keywords: "korean hangul pronunciation japanese chinese 한글 발음", cat: Category::NowPlaying, sub: None },

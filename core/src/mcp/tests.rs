@@ -61,7 +61,7 @@ async fn protocol_requires_initialize_and_supports_legacy_batch() {
         .unwrap();
     let init_v: Value = serde_json::from_slice(&init).unwrap();
     assert_eq!(init_v["result"]["protocolVersion"], PROTOCOL_VERSION);
-    assert_eq!(init_v["result"]["serverInfo"]["name"], "mochy");
+    assert_eq!(init_v["result"]["serverInfo"]["name"], "hummoth");
 
     let list = session
         .dispatch(br#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#, |_, _| async {
@@ -119,5 +119,5 @@ async fn ipc_and_stdio_bridge_round_trip() {
 fn config_json_formats_command() {
     let cfg = mcp_config_json(Path::new("/usr/local/bin/mochy-native"));
     let parsed: Value = serde_json::from_str(&cfg).unwrap();
-    assert_eq!(parsed["mcpServers"]["mochy"]["args"], json!(["--mcp"]));
+    assert_eq!(parsed["mcpServers"]["hummoth"]["args"], json!(["--mcp"]));
 }

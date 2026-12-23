@@ -39,8 +39,8 @@ pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         .px(if expanded { 6.0 } else { 0.0 })
         .align_center()
         .justify_center()
-        .child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.94)))
-        .child_if(label_alpha > 0.02, || text("Mochy", bold(15.0, TEXT).lines(1)).opacity(label_alpha));
+        .child(icon("hummoth", 22.0, Color::WHITE.with_alpha(0.94)))
+        .child_if(label_alpha > 0.02, || text("Hummoth", bold(15.0, TEXT).lines(1)).opacity(label_alpha));
 
     let toggle_el = row()
         .id(toggle)

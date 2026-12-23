@@ -148,7 +148,7 @@ impl McpSession {
                     Some(json!({
                         "protocolVersion": negotiated,
                         "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "mochy", "version": self.version},
+                        "serverInfo": {"name": "hummoth", "version": self.version},
                         "instructions": INSTRUCTIONS,
                     })),
                     0,

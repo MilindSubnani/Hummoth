@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
-<dictionary title="Mochy Terminology">
-	<suite name="Mochy Suite" code="Mchy" description="What Mochy is playing, and the controls to steer it.">
+<dictionary title="Hummoth Terminology">
+	<suite name="Hummoth Suite" code="Mchy" description="What Hummoth is playing, and the controls to steer it.">
 		<enumeration name="ePlS" code="ePlS">
 			<enumerator name="stopped" code="kPSS"/>
 			<enumerator name="playing" code="kPSP"/>
 			<enumerator name="paused" code="kPSp"/>
 		</enumeration>
-		<class name="application" code="capp" description="The Mochy application.">
-			<property name="current track" code="pTrk" type="track" access="r" description="The song Mochy is playing or paused on."/>
-			<property name="player state" code="pPlS" type="ePlS" access="r" description="Is Mochy stopped, playing or paused?"/>
+		<class name="application" code="capp" description="The Hummoth application.">
+			<property name="current track" code="pTrk" type="track" access="r" description="The song Hummoth is playing or paused on."/>
+			<property name="player state" code="pPlS" type="ePlS" access="r" description="Is Hummoth stopped, playing or paused?"/>
 			<property name="player position" code="pPos" type="real" description="How far into the current track playback is, in seconds."/>
 		</class>
-		<class name="track" code="cTrk" description="A song in Mochy." plural="tracks">
-			<property name="id" code="ID  " type="text" access="r" description="The song's id in Mochy."/>
+		<class name="track" code="cTrk" description="A song in Hummoth." plural="tracks">
+			<property name="id" code="ID  " type="text" access="r" description="The song's id in Hummoth."/>
 			<property name="name" code="pnam" type="text" access="r" description="The song's title."/>
 			<property name="artist" code="pArt" type="text" access="r" description="The song's artists, separated by commas."/>
 			<property name="album" code="pAlb" type="text" access="r" description="The song's album, empty when it has none."/>

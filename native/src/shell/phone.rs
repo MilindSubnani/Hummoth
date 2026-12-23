@@ -22,7 +22,7 @@ const TABS: [(&str, &str); 5] = [
     ("search", "searchFilled"),
     ("library", "libraryFilled"),
     ("folder", "folderFilled"),
-    ("mochy", "mochy"),
+    ("hummoth", "hummoth"),
 ];
 
 // the parts of the screen the notch, the status bar and the home bar keep for themselves, in points

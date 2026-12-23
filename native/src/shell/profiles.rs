@@ -331,7 +331,7 @@ fn upload_dots_tile(gpu: &Gpu, renderer: &mut Renderer) -> ImageId {
 
 fn upload_giant_tile(gpu: &Gpu, renderer: &mut Renderer) -> (f32, f32, ImageId) {
     let strip_w = 108.0f32;
-    let (pw, ph, tile_h, rgba) = rasterize_rotated_text_rgba("MOCHY   ", strip_w, 108.0, 128.0, Color::hex(0x272727), 1.0);
+    let (pw, ph, tile_h, rgba) = rasterize_rotated_text_rgba("HUMMOTH   ", strip_w, 108.0, 128.0, Color::hex(0x272727), 1.0);
     (pw as f32, tile_h, renderer.upload_image_premul(gpu, pw, ph, &rgba))
 }
 
@@ -657,7 +657,7 @@ impl Shell {
         }
         match std::env::current_exe().map(|exe| std::process::Command::new(exe).arg("--wait-instance").spawn()) {
             Ok(Ok(_)) => self.window_request = Some(super::WindowRequest::Quit),
-            _ => self.toast("Close and open Mochy again to switch profiles.".into()),
+            _ => self.toast("Close and open Hummoth again to switch profiles.".into()),
         }
     }
 
@@ -957,7 +957,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .w_full()
                 .align_center()
                 .gap(10.0)
-                .child(icon("mochy", 22.0, Color::WHITE))
+                .child(icon("hummoth", 22.0, Color::WHITE))
                 .child(text(crate::i18n::tr((format!("Hey, {greeting_name}!")).into()).into_owned(), bold(22.0, TEXT).tracking(-0.02).lines(1)).grow(1.0).min_w(0.0)),
         )
         .child(row().w_full().justify_center().child(card_el))
@@ -1045,7 +1045,7 @@ pub(super) fn settings_page<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         Setup::First => shell.profiles.setup = Some(Setup::Again(code)),
                         Setup::Again(first) if first == code => {
                             shell.backend.profile(ProfileEdit::Passcode { id: p.id.clone(), code: Some(code) });
-                            shell.toast("Passcode set. It's asked for whenever Mochy opens as you.".into());
+                            shell.toast("Passcode set. It's asked for whenever Hummoth opens as you.".into());
                         }
                         Setup::Again(_) => {
                             shell.profiles.setup = Some(Setup::First);

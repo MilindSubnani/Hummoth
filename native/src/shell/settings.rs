@@ -1553,7 +1553,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
     } else if top_bar {
         ("Installed. Log out and back in once so GNOME can load it.", Color::hex(0xfbbf24))
     } else {
-        ("Shows Mochy, Previous, Play/Pause and Next in the top bar", TEXT_SECONDARY)
+        ("Shows Hummoth, Previous, Play/Pause and Next in the top bar", TEXT_SECONDARY)
     };
     let (r_bar, f_bar) = toggle_row_note(ui, id("bh-topbar"), Some("play"), "Show playback buttons in top bar (GNOME)", note, top_bar);
     if f_bar {
@@ -2004,6 +2004,35 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
                 .child(row().p(12.0).child(action_pill(ui, id("adv-reset"), "Reset all Settings to Default", true, false))),
         )
         .child(updates)
+        .child(section_title("About"))
+        .child(about_card(ui))
+}
+
+const MOCHY_URL: &str = "https://github.com/realidkroo/Mochy-Music";
+const MOCHY_DESKTOP_URL: &str = "https://github.com/ryukeicii/Mochy-Desktop";
+
+// hummoth is a changed copy of mochy, and the gpl and the people who made it both ask that this stays easy to find
+fn about_card<'a>(ui: &mut Ui) -> El<'a> {
+    let links = [("about-mochy", "Mochy Music", MOCHY_URL), ("about-mochy-desktop", "Mochy Desktop", MOCHY_DESKTOP_URL), ("about-source", "Hummoth's code", super::integrations::GITHUB_URL)];
+    let mut pills = row().gap(8.0).wrap();
+    for (key, label, url) in links {
+        if ui.clicked(id(key)) {
+            let _ = mochy_core::integrations::open_in_browser(url);
+        }
+        pills = pills.child(action_pill(ui, id(key), label, false, false));
+    }
+    card_group().child(
+        col()
+            .w_full()
+            .p(14.0)
+            .gap(12.0)
+            .child(text("Hummoth is built on Mochy", bold(14.0, TEXT)))
+            .child(text(
+                "It's a changed version of Mochy Desktop, which comes from Mochy Music by realidkroo. Both are free software under the GPL-3.0 license, and so is Hummoth. Thank you to everyone who made them.",
+                font(12.5, TEXT_SECONDARY),
+            ))
+            .child(pills),
+    )
 }
 
 // experimental
@@ -2022,7 +2051,7 @@ fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .gap(13.0)
         .radius(20.0)
         .align_center()
-        .child(light_badge("mochy"))
+        .child(light_badge("hummoth"))
         .child(text("First-user onboarding", bold(14.0, TEXT)).grow(1.0).min_w(0.0))
         .child(action_pill(ui, id("exp-onboarding"), "Launch", false, true));
 

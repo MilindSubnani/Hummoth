@@ -12,9 +12,9 @@ use zbus::zvariant::{ObjectPath, OwnedValue, Str, Value};
 
 use super::{estimated_position_secs, MprisCommand, MprisLoop, MprisPlayback, MprisSnapshot, MprisTrack};
 
-const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.mochy";
+const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.hummoth";
 const MPRIS_OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
-const TRACK_PATH_PREFIX: &str = "/org/mochy/Mochy/track/";
+const TRACK_PATH_PREFIX: &str = "/org/hummoth/Hummoth/track/";
 
 impl MprisPlayback {
     pub fn as_str(self) -> &'static str {
@@ -149,12 +149,12 @@ impl RootInterface {
 
     #[zbus(property(emits_changed_signal = "const"))]
     async fn identity(&self) -> &'static str {
-        "Mochy"
+        "Hummoth"
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
     async fn desktop_entry(&self) -> &'static str {
-        "mochy"
+        "hummoth"
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -573,11 +573,11 @@ mod tests {
     #[test]
     fn track_object_path_encodes_hyphens_and_specials() {
         let p = track_object_path("dQw4w9WgXcQ-1_a");
-        assert_eq!(p, "/org/mochy/Mochy/track/dQw4w9WgXcQ_2d1__a");
+        assert_eq!(p, "/org/hummoth/Hummoth/track/dQw4w9WgXcQ_2d1__a");
         assert!(ObjectPath::try_from(p.as_str()).is_ok());
 
         let empty = track_object_path("");
-        assert_eq!(empty, "/org/mochy/Mochy/track/unknown");
+        assert_eq!(empty, "/org/hummoth/Hummoth/track/unknown");
         assert!(ObjectPath::try_from(empty.as_str()).is_ok());
     }
 

@@ -52,8 +52,8 @@ impl Shell {
                 self.update.checking = false;
                 self.update.note = None;
                 let notes: String = release.notes.lines().filter(|l| !l.trim().is_empty()).take(4).collect::<Vec<_>>().join("\n");
-                let message = if notes.is_empty() { format!("Mochy {} is ready to download. You're on {VERSION}.", release.version) } else { notes };
-                self.alert = Some(Alert::news(format!("Mochy {} is here", release.version), message, vec![AlertAction::UpdateLater, AlertAction::InstallUpdate]));
+                let message = if notes.is_empty() { format!("Hummoth {} is ready to download. You're on {VERSION}.", release.version) } else { notes };
+                self.alert = Some(Alert::news(format!("Hummoth {} is here", release.version), message, vec![AlertAction::UpdateLater, AlertAction::InstallUpdate]));
                 self.update.available = Some(release);
             }
             UpdateNews::UpToDate { manual } => {
@@ -103,7 +103,7 @@ impl Shell {
             return;
         }
         self.update.progress = Some(0.0);
-        self.toast(format!("Downloading Mochy {}...", release.version));
+        self.toast(format!("Downloading Hummoth {}...", release.version));
         self.backend.download_update(release);
     }
 }
@@ -132,7 +132,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
     let state = &shell.update;
     let (line, button) = match (&state.available, state.progress) {
         (_, Some(p)) => (format!("Downloading... {}%", (p * 100.0).round() as i32), "Downloading"),
-        (Some(r), None) => (format!("Mochy {} is ready to download", r.version), "Update now"),
+        (Some(r), None) => (format!("Hummoth {} is ready to download", r.version), "Update now"),
         (None, None) if state.checking => ("Checking...".to_string(), "Checking"),
         (None, None) => (state.note.clone().unwrap_or_else(|| format!("You're on version {VERSION}")), "Check now"),
     };
@@ -142,8 +142,8 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .py(12.0)
         .gap(12.0)
         .align_center()
-        .child(light_badge("mochy"))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Mochy {VERSION}"), bold(14.0, TEXT))).child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(2))))
+        .child(light_badge("hummoth"))
+        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Hummoth {VERSION}"), bold(14.0, TEXT))).child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(2))))
         .child(action_pill(ui, id("upd-check"), button, false, shell.update.available.is_some()));
     col()
         .w_full()

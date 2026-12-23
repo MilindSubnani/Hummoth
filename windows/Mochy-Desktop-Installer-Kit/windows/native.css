@@ -1,8 +1,0 @@
-body{padding:0;background:var(--bg);display:block}
-.shell{width:100%}
-.window{border-radius:0;box-shadow:none}
-.main,.panel{min-height:max(522px,calc(100dvh - 39px))}
-.titlebar{user-select:none}
-.pathLabel + .field svg{cursor:pointer}
-@media(max-width:760px){.main,.panel{min-height:0}}
-@media(max-height:570px) and (min-width:761px){.panel{padding-top:24px;padding-bottom:14px}.footer{margin-top:12px;padding-top:12px}}

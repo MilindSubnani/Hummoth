@@ -1,6 +1,5 @@
-// the first run onboarding, a splash with the onboarding girl, the phone sync modal, the importer, the profile creator and the welcome swipe
+// the first run onboarding, a splash with the hummoth, the phone sync modal, the importer, the profile creator and the welcome swipe
 
-use super::onboarding_girl::{GirlMotion, GirlTextures};
 use super::profiles::{id_card, load_avatar_file, IdCardProps};
 use super::settings_prefs::{
     animations_enabled, ensure_profile_card_meta, profile_avatar_path, profile_card_number, profile_joined_label, profile_name, set_pref,
@@ -75,8 +74,6 @@ pub(crate) struct OnboardingUi {
     pub pinned: bool,
     step_at: Option<f32>,
     modal_at: Option<f32>,
-    girl: Option<GirlTextures>,
-    girl_motion: GirlMotion,
     // crisp vector textures for the welcome swipe panel's outlined chevrons and display type
     swipe_art: Option<(ImageId, ImageId)>,
     // profile creator state + async avatar file picker
@@ -116,8 +113,6 @@ impl Default for OnboardingUi {
             pinned: false,
             step_at: None,
             modal_at: None,
-            girl: None,
-            girl_motion: GirlMotion::default(),
             swipe_art: None,
             username: String::new(),
             username_seeded: false,
@@ -186,12 +181,9 @@ impl OnboardingUi {
         }
     }
 
-    // uploads the mascot, welcome art and avatar textures lazily while open, and frees them as soon as onboarding closes
+    // uploads the welcome art and avatar textures lazily while open, and frees them as soon as onboarding closes
     pub(crate) fn sync_resources(&mut self, gpu: &Gpu, renderer: &mut Renderer) {
         if !self.open {
-            if let Some(girl) = self.girl.take() {
-                girl.dispose(renderer);
-            }
             if let Some((a, b)) = self.swipe_art.take() {
                 renderer.remove_image(a);
                 renderer.remove_image(b);
@@ -206,9 +198,6 @@ impl OnboardingUi {
         }
         if let Some(stale) = self.stale_avatar_tex.take() {
             renderer.remove_image(stale);
-        }
-        if self.girl.is_none() {
-            self.girl = GirlTextures::load(gpu, renderer);
         }
         if self.swipe_art.is_none() {
             self.swipe_art = upload_welcome_art(gpu, renderer);
@@ -435,20 +424,16 @@ fn draw_dot_grid(scene: &mut Scene, r: Rect, spacing: f32, dot_size: f32, alpha:
     }
 }
 
-// screen 0, the hello splash with the animated girl
+// screen 0, the hello splash with the moth
 
 fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, age: f32, time: f32, anim: bool) {
     draw_dot_grid(scene, full, 24.0, 2.2, 0.13, time, anim);
 
-    // animated android onboarding girl on the right half
-    let (girl_a, girl_y) = stagger(age, 0.04, 0.85, 44.0, anim);
-    if let Some(tex) = shell.onboarding.girl.as_ref() {
-        let girl_h = (full.h * 0.90).clamp(420.0, 760.0);
-        let girl_w = girl_h * (super::onboarding_girl::FRAME_WIDTH / super::onboarding_girl::FRAME_HEIGHT);
-        let girl_x = (full.w * 0.50).max(full.w - girl_w - 52.0);
-        let girl_rect = Rect::new(girl_x, full.h - girl_h + girl_y + 24.0, girl_w, girl_h);
-        shell.onboarding.girl_motion.draw(scene, tex, girl_rect, time, anim, girl_a);
-    }
+    // the moth on the right half
+    let (moth_a, moth_y) = stagger(age, 0.04, 0.85, 44.0, anim);
+    let size = (full.h * 0.62).min(full.w * 0.42).clamp(200.0, 620.0);
+    let center = (full.x + full.w * 0.72, full.y + full.h * 0.5 + moth_y);
+    super::onboarding_moth::draw(scene, Rect::new(center.0 - size * 0.5, center.1 - size * 0.5, size, size), time, anim, moth_a);
 
     let (logo_a, logo_y) = stagger(age, 0.04, 0.65, 18.0, anim);
     let (title_a, title_y) = stagger(age, 0.16, 0.65, 22.0, anim);
@@ -456,7 +441,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 
     let load_frac = if shell.onboarding.pinned { 0.68 } else { Curve::Ios.at((age / SPLASH_SECS).clamp(0.0, 1.0)) };
     let dots_n = ((time * 2.4) as usize) % 4;
-    let sub_label = format!("{}{}", crate::i18n::tr_str("loading mochy-desktop"), ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
+    let sub_label = format!("{}{}", crate::i18n::tr_str("loading hummoth"), ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
 
     let left_x = (full.w * 0.11).clamp(64.0, 150.0);
     let left_block = col()
@@ -466,7 +451,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
                 .opacity(logo_a)
                 .offset(0.0, logo_y)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(icon("mochy", 72.0, Color::WHITE)),
+                .child(icon("hummoth", 72.0, Color::WHITE)),
         )
         .child(
             text("Hello, Stranger!", bold(42.0, TEXT).tracking(-0.03))
@@ -528,10 +513,10 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .h_full()
         .justify_center()
         .pad(40.0, left_x, 48.0, left_x)
-        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("mochy", 76.0, Color::WHITE)))
+        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("hummoth", 76.0, Color::WHITE)))
         .child(text("Looks like it's the first time you are here!", bold(38.0, TEXT).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
         .child(
-            text("have you ever used mochy on android phone?", font(21.0, Color::WHITE.with_alpha(0.76)))
+            text("have you ever used Mochy on an Android phone?", font(21.0, Color::WHITE.with_alpha(0.76)))
                 .margin(12.0, 0.0, 44.0, 0.0)
                 .opacity(h2_a)
                 .offset(0.0, h2_y),
@@ -637,7 +622,7 @@ fn phone_silhouette<'a>() -> El<'a> {
         .radius(16.0)
         .center()
         .bg(Color::hex(0xd8d8dc))
-        .child(icon("mochy", 22.0, Color::hex(0x1a1a1d)))
+        .child(icon("hummoth", 22.0, Color::hex(0x1a1a1d)))
 }
 
 fn modal_action_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) -> El<'a> {
@@ -968,7 +953,7 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
     for (idx, label) in [(0, "Spotify"), (1, "Apple Music"), (2, "YouTube Music")] {
         if ui.clicked(id_at("ob-imp-svc", idx)) {
             if idx == 2 {
-                shell.toast("YouTube Music is already built into Mochy.".into());
+                shell.toast("YouTube Music is already built into Hummoth.".into());
             } else {
                 shell.toast(format!("{label} importer coming soon — you can also import a backup JSON."));
             }
@@ -978,12 +963,12 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
     let (h_a, h_y) = stagger(age, 0.04, 0.55, 18.0, anim);
     let left_x = (full.w * 0.065).clamp(48.0, 92.0);
 
-    let crumb = breadcrumb(ui, &[("mochy onboarding", Some(id("ob-crumb-root"))), ("Importer", None)]);
+    let crumb = breadcrumb(ui, &[("hummoth onboarding", Some(id("ob-crumb-root"))), ("Importer", None)]);
 
     let top_cards = [
         (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
         (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import library", 0.18),
-        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Mochy", 0.24),
+        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Hummoth", 0.24),
         (id("ob-imp-local"), "download", "Local music", "Add a folder", 0.30),
     ];
     let row1 = row()
@@ -996,7 +981,7 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .child(importer_card(ui, top_cards[3], age, anim));
     let row3 = row()
         .gap(20.0)
-        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Mochy Backup", "Import .json file", 0.38), age, anim))
+        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Hummoth Backup", "Import .json file", 0.38), age, anim))
         .child(importer_card(ui, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), age, anim));
 
     let skip_id = id("ob-imp-skip");
@@ -1114,7 +1099,7 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     let crumb = breadcrumb(
         ui,
         &[
-            ("mochy onboarding", Some(id("ob-crumb-root"))),
+            ("hummoth onboarding", Some(id("ob-crumb-root"))),
             ("Importer", Some(id("ob-crumb-imp"))),
             ("Profile Creator", None),
         ],
@@ -1292,8 +1277,8 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     let top_bar = row()
         .gap(12.0)
         .align_center()
-        .child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.55)))
-        .child(text("welcome to mochy", font(13.0, Color::WHITE.with_alpha(0.55))));
+        .child(icon("hummoth", 22.0, Color::WHITE.with_alpha(0.55)))
+        .child(text("welcome to hummoth", font(13.0, Color::WHITE.with_alpha(0.55))));
 
     let left_col = col()
         .w(panel_base_x)
@@ -1318,7 +1303,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 }
 
 fn breadcrumb<'a>(ui: &mut Ui, items: &[(&'static str, Option<crate::ui::Id>)]) -> El<'a> {
-    let mut r = row().gap(10.0).align_center().child(icon("mochy", 22.0, Color::WHITE.with_alpha(0.55)));
+    let mut r = row().gap(10.0).align_center().child(icon("hummoth", 22.0, Color::WHITE.with_alpha(0.55)));
     for (idx, (label, click_id)) in items.iter().enumerate() {
         if idx > 0 {
             r = r.child(text(">", font(13.0, Color::WHITE.with_alpha(0.36))));

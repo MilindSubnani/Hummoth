@@ -264,7 +264,7 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let a = activity(&shell.settings, &song, position, duration, playing || shell.current.is_none());
     let scale = 2.0;
     let cover = a.large_image.as_deref().and_then(|url| shell.images.get(&shell.backend, url, 80.0, 80.0, scale));
-    let heading = if a.kind == 2 { "LISTENING TO MOCHY" } else { "PLAYING MOCHY" };
+    let heading = if a.kind == 2 { "LISTENING TO HUMMOTH" } else { "PLAYING HUMMOTH" };
     let art = match cover {
         Some(img) => image(img).size(80.0, 80.0).radius(10.0).clip(),
         None => row().size(80.0, 80.0).radius(10.0).center().bg(Color::hex(0x2b2d31)).child(icon("music", 26.0, DC_MUTED)),
@@ -492,7 +492,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             .pad(14.0, 14.0, 14.0, 14.0)
             .gap(10.0)
             .child(text(
-                "All requests stay local on your machine. Paste the setup prompt into your AI assistant and keep Mochy Desktop open while connected.",
+                "All requests stay local on your machine. Paste the setup prompt into your AI assistant and keep Hummoth open while connected.",
                 font(12.5, TEXT_SECONDARY).line_height(1.4),
             ))
             .child(buttons);
@@ -501,7 +501,7 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             let cfg = exe
                 .as_deref()
                 .map(mochy_core::mcp::mcp_config_json)
-                .unwrap_or_else(|| crate::i18n::tr_str("Could not find Mochy Desktop's executable path.").into());
+                .unwrap_or_else(|| crate::i18n::tr_str("Could not find Hummoth's executable path.").into());
             setup_card = setup_card
                 .child(text(cfg, font(12.0, TEXT).line_height(1.35)))
                 .child(row().child(action_pill(ui, id("mcp-json"), "Copy JSON config", false, false)));

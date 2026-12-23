@@ -60,7 +60,7 @@ pub enum Check {
 
 // the folder every profile lives under, and the first one's data stays right here so nothing moves for people upgrading
 pub fn base_dir() -> PathBuf {
-    let folder = if std::env::var("MOCHY_TOUR_DIR").is_ok() { "Mochy-tour" } else { "Mochy" };
+    let folder = if std::env::var("MOCHY_TOUR_DIR").is_ok() { "Hummoth-tour" } else { "Hummoth" };
     // android has no shared data folder, so the app hands over its own private one
     let root = std::env::var_os("MOCHY_DATA_DIR").map(PathBuf::from).or_else(dirs::data_dir);
     root.unwrap_or_else(|| PathBuf::from(".")).join(folder)

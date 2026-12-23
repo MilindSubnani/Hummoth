@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
-pub const REPO: &str = "ryukeicii/Mochy-Desktop";
+pub const REPO: &str = "MilindSubnani/Hummoth";
 
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -102,7 +102,7 @@ fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
 pub async fn check(http: &reqwest::Client, current: &str, previews: bool) -> Result<Option<Release>, String> {
     let response = http
         .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=15"))
-        .header("User-Agent", "Mochy-Desktop")
+        .header("User-Agent", "Hummoth")
         .header("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(15))
         .send()
@@ -162,7 +162,7 @@ async fn download_in(http: &reqwest::Client, release: &Release, progress: impl F
     let file = dir.join(name);
     let mut response = http
         .get(url)
-        .header("User-Agent", "Mochy-Desktop")
+        .header("User-Agent", "Hummoth")
         .timeout(Duration::from_secs(600))
         .send()
         .await
@@ -230,10 +230,10 @@ fn find_app(dir: &Path) -> Option<PathBuf> {
                 stack.push(p);
                 continue;
             }
-            if cfg!(target_os = "windows") && name.ends_with(".exe") && name.contains("mochy") {
+            if cfg!(target_os = "windows") && name.ends_with(".exe") && name.contains("hummoth") {
                 return Some(p);
             }
-            if cfg!(all(unix, not(target_os = "macos"))) && name.starts_with("mochy") && !name.contains('.') {
+            if cfg!(all(unix, not(target_os = "macos"))) && name.starts_with("hummoth") && !name.contains('.') {
                 return Some(p);
             }
         }
@@ -243,14 +243,14 @@ fn find_app(dir: &Path) -> Option<PathBuf> {
 
 // puts the new app where the running one is and starts it once this one has closed, then the caller closes the app
 pub fn install(prepared: &Prepared) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|_| "Couldn't find where Mochy is installed.".to_string())?;
+    let exe = std::env::current_exe().map_err(|_| "Couldn't find where Hummoth is installed.".to_string())?;
     #[cfg(target_os = "macos")]
     {
         // inside Mochy.app/Contents/MacOS, while a bare program run from the terminal gets the new app shown in the finder instead
         let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf);
         let Some(bundle) = bundle else {
             let _ = Command::new("open").arg("-R").arg(&prepared.path).spawn();
-            return Err("This copy of Mochy isn't an app bundle, so the new one is waiting in the Finder.".into());
+            return Err("This copy of Hummoth isn't an app bundle, so the new one is waiting in the Finder.".into());
         };
         let backup = bundle.with_extension(format!("update-{}.app", uuid::Uuid::new_v4()));
         let script = r#"
@@ -275,7 +275,7 @@ pub fn install(prepared: &Prepared) -> Result<(), String> {
     {
         // a deb, rpm or arch package puts mochy in /usr/bin, which belongs to the package manager and isn't ours to overwrite
         if exe.starts_with("/usr/bin") {
-            return Err("Mochy was installed as a package, so grab the new one from the releases page and install it the same way.".into());
+            return Err("Hummoth was installed as a package, so grab the new one from the releases page and install it the same way.".into());
         }
         replace_executable(&exe, &prepared.path, |path| Command::new(path).arg("--wait-instance").spawn().map(|_| ()))
     }
@@ -297,7 +297,7 @@ fn replace_executable(exe: &Path, prepared: &Path, launch: impl FnOnce(&Path) ->
     }
     if let Err(error) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&next);
-        return Err(format!("Couldn't replace Mochy: {error}"));
+        return Err(format!("Couldn't replace Hummoth: {error}"));
     }
     if let Err(error) = std::fs::rename(&next, exe).and_then(|_| launch(exe)) {
         let _ = std::fs::remove_file(&next);

@@ -9,7 +9,7 @@ use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, Icon, Status, ToolTip, Tray, TrayMethods};
 use tokio::sync::{mpsc, watch};
 
-const MOCHY_TRAY_SVG: &str = include_str!("../assets/icons/mochy.svg");
+const TRAY_SVG: &str = include_str!("../assets/icons/hummoth.svg");
 
 static TRAY_ICONS: LazyLock<Vec<Icon>> = LazyLock::new(decode_tray_icons);
 
@@ -91,7 +91,7 @@ impl MochyTray {
 
 impl Tray for MochyTray {
     fn id(&self) -> String {
-        "mochy".into()
+        "hummoth".into()
     }
 
     fn category(&self) -> Category {
@@ -99,7 +99,7 @@ impl Tray for MochyTray {
     }
 
     fn title(&self) -> String {
-        "Mochy".into()
+        "Hummoth".into()
     }
 
     fn status(&self) -> Status {
@@ -118,7 +118,7 @@ impl Tray for MochyTray {
         ToolTip {
             icon_name: String::new(),
             icon_pixmap: TRAY_ICONS.clone(),
-            title: "Mochy".into(),
+            title: "Hummoth".into(),
             description: format_tooltip(&self.snapshot),
         }
     }
@@ -161,9 +161,9 @@ impl Tray for MochyTray {
         }
 
         let (vis_label, vis_icon, hide_action) = if self.snapshot.window_visible {
-            ("Hide Mochy", "view-conceal-symbolic", true)
+            ("Hide Hummoth", "view-conceal-symbolic", true)
         } else {
-            ("Show Mochy", "view-restore-symbolic", false)
+            ("Show Hummoth", "view-restore-symbolic", false)
         };
         items.push(
             StandardItem {
@@ -272,7 +272,7 @@ fn read_activation_token() -> Option<String> {
 }
 
 fn decode_tray_icons() -> Vec<Icon> {
-    let svg = MOCHY_TRAY_SVG.replace("currentColor", "#ffffff");
+    let svg = TRAY_SVG.replace("currentColor", "#ffffff");
     let Ok(tree) = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()) else {
         return Vec::new();
     };
@@ -329,7 +329,7 @@ fn format_tooltip(snapshot: &TraySnapshot) -> String {
     if snapshot.has_track && !snapshot.track_label.is_empty() {
         snapshot.track_label.clone()
     } else {
-        "Mochy Music".into()
+        "Hummoth".into()
     }
 }
 
@@ -361,7 +361,7 @@ mod tests {
             let cx = (icon.width / 2) as usize;
             let cy = (icon.height / 2) as usize;
             let center_idx = (cy * icon.width as usize + cx) * 4;
-            assert_eq!(icon.data[center_idx], 0);
+            assert_eq!(icon.data[center_idx], 255);
         }
     }
 
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn tooltip_falls_back_when_stopped() {
         let snap = TraySnapshot::default();
-        assert_eq!(format_tooltip(&snap), "Mochy Music");
+        assert_eq!(format_tooltip(&snap), "Hummoth");
         let playing = TraySnapshot {
             has_track: true,
             track_label: "Bairan — Banjaare".into(),
@@ -408,8 +408,8 @@ mod tests {
             Some(MenuItem::Standard(item)) => item.label,
             _ => panic!("expected first item to be standard menu item"),
         };
-        assert_eq!(label(tray.menu()), "Hide Mochy");
+        assert_eq!(label(tray.menu()), "Hide Hummoth");
         tray.snapshot.window_visible = false;
-        assert_eq!(label(tray.menu()), "Show Mochy");
+        assert_eq!(label(tray.menu()), "Show Hummoth");
     }
 }

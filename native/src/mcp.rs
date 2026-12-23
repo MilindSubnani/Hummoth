@@ -264,12 +264,12 @@ async fn send_ui(
     let (tx, rx) = oneshot::channel();
     cmd_tx
         .send(make(tx))
-        .map_err(|_| "Mochy Desktop is closing".to_string())?;
+        .map_err(|_| "Hummoth is closing".to_string())?;
     wake();
     tokio::time::timeout(Duration::from_secs(10), rx)
         .await
-        .map_err(|_| "Mochy Desktop did not respond in time".to_string())?
-        .map_err(|_| "Mochy Desktop is closing".to_string())?
+        .map_err(|_| "Hummoth did not respond in time".to_string())?
+        .map_err(|_| "Hummoth is closing".to_string())?
 }
 
 async fn check_limit(

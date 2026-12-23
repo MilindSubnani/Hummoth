@@ -460,7 +460,7 @@ fn parse_manifest(m: &Value, base: &str, extracted_dir: Option<&Path>, source_la
     // a website's own install manifest has a name too, but nothing a music app can use
     let pwa = ["start_url", "display", "short_name", "icons"].iter().any(|k| m.get(*k).is_some());
     if pwa && resources.is_empty() && !has_look {
-        return Err("That's a website, not a Mochy module.".into());
+        return Err("That's a website, not a Hummoth module.".into());
     }
     if resources.is_empty() && has_look && extracted_dir.is_none() {
         return Err("Import appearance modules as a .zip with their assets.".into());

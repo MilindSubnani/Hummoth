@@ -105,7 +105,7 @@ fn build_menu(s: &TraySnapshot) -> Menu {
         let _ = menu.append(&MenuItem::new(label, false, None));
         let _ = menu.append(&PredefinedMenuItem::separator());
     }
-    let toggle = if s.window_visible { "Hide Mochy" } else { "Show Mochy" };
+    let toggle = if s.window_visible { "Hide Hummoth" } else { "Show Hummoth" };
     let _ = menu.append(&MenuItem::with_id(ID_TOGGLE, crate::i18n::tr_str(toggle), true, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
     let play = if s.playing { "Pause" } else { "Play" };
@@ -137,7 +137,7 @@ fn format_tooltip(s: &TraySnapshot) -> String {
     if s.has_track && !s.track_label.is_empty() {
         truncate_label(&s.track_label, 120)
     } else {
-        "Mochy Music".into()
+        "Hummoth".into()
     }
 }
 
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn tooltip_falls_back_when_stopped() {
-        assert_eq!(format_tooltip(&TraySnapshot::default()), "Mochy Music");
+        assert_eq!(format_tooltip(&TraySnapshot::default()), "Hummoth");
         let playing = TraySnapshot { has_track: true, track_label: "Song — Artist".into(), ..Default::default() };
         assert_eq!(format_tooltip(&playing), "Song — Artist");
     }

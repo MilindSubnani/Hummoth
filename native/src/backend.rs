@@ -379,7 +379,7 @@ impl Backend {
         let library = Library::open(path.clone());
         #[cfg(windows)]
         if let Some(seed) = std::env::current_exe().ok()
-            .and_then(|exe| std::fs::read_to_string(exe.with_file_name("Mochy.locale")).ok())
+            .and_then(|exe| std::fs::read_to_string(exe.with_file_name("Hummoth.locale")).ok())
         {
             let mut settings = runtime.block_on(library.get_settings());
             let key = "/behavior/language";
@@ -2216,7 +2216,7 @@ async fn recommend(recommender: &Recommender, library: &Library, hide_explicit: 
 }
 
 async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &Wake) {
-    let Some(file) = crate::system::save_file("Export Mochy backup", "mochy-backup.json", "JSON", &["json"]).await else { return };
+    let Some(file) = crate::system::save_file("Export Hummoth backup", "hummoth-backup.json", "JSON", &["json"]).await else { return };
     let msg = match library.export_json().await {
         Ok(json) => match std::fs::write(&file, json) {
             Ok(()) => "Exported your library and settings.".into(),
@@ -2230,7 +2230,7 @@ async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &W
 }
 
 async fn import_user_data(library: &Library, out: &mpsc::Sender<Reply>, lib_out: &mpsc::Sender<LibraryReply>, wake: &Wake) {
-    let Some(file) = crate::system::pick_file("Import Mochy backup", "JSON", &["json"]).await else { return };
+    let Some(file) = crate::system::pick_file("Import Hummoth backup", "JSON", &["json"]).await else { return };
     let msg = match std::fs::read_to_string(&file) {
         Ok(raw) => match library.import_json(&raw).await {
             Ok(snap) => {
@@ -2308,7 +2308,7 @@ async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongIte
 // a song living on a paired phone, found again first when it moved, then downloaded over the wi-fi and never asked of youtube
 async fn start_device_stream(link: &Arc<LinkHub>, device_id: &str, song: &SongItem, duration: Option<f64>) -> Result<Playable, String> {
     let path = format!("/file/{}", song.id);
-    let away = "This song lives on a phone that isn't around right now. Open Mochy there and try again.";
+    let away = "This song lives on a phone that isn't around right now. Open Hummoth there and try again.";
     let url = link.reach_file(device_id, &path, false).await.ok_or(away)?;
     let file = link.file_of(device_id, &song.id).await;
     let mime = file.as_ref().map(|f| f.mime.clone()).filter(|m| !m.is_empty());
@@ -2900,7 +2900,7 @@ mod tests {
             ("mahiru-ui.zip", "com.mahiru.music", 4, Some("Lora"), 2),
             ("spotify-style-v4_4_mochyymodule.zip", "spotify-style", 0, None, 0),
         ] {
-            let root = output.join(id).join("Mochy");
+            let root = output.join(id).join("Hummoth");
             let module = mochy_core::modules::install_file(&root, &fixtures.join(zip))
                 .unwrap_or_else(|error| panic!("{zip}: {error}"));
             assert!(module.theme.is_some(), "{zip}");

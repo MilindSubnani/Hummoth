@@ -318,7 +318,7 @@ mod tests {
             .expect("shell-version array");
         assert!(versions.iter().any(|v| v.as_str() == Some("50")));
         assert!(!EXTENSION_JS.trim().is_empty());
-        assert!(EXTENSION_JS.contains("Quit Mochy"));
+        assert!(EXTENSION_JS.contains("Quit Hummoth"));
         assert!(!EXTENSION_JS.contains("_syncMenuLabels"));
         assert!(!STYLESHEET_CSS.trim().is_empty());
         for svg in [
@@ -332,7 +332,7 @@ mod tests {
             assert!(svg.contains("fill="));
             assert!(!svg.contains("stroke="));
         }
-        // the symbolic logo has to stay hollow inside even when drawn straight from its filled paths
+        // the moth's body runs through the middle and its corners stay clear, even drawn straight from its filled paths
         let tree = resvg::usvg::Tree::from_str(MOCHY_SYMBOLIC_SVG, &resvg::usvg::Options::default())
             .expect("symbolic svg parses");
         let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64).expect("pixmap");
@@ -343,7 +343,8 @@ mod tests {
             &mut pixmap.as_mut(),
         );
         let center_idx = (32 * 64 + 32) * 4;
-        assert_eq!(pixmap.data()[center_idx + 3], 0);
+        assert_eq!(pixmap.data()[center_idx + 3], 255);
+        assert_eq!(pixmap.data()[3], 0);
     }
 
     #[test]

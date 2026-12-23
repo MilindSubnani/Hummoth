@@ -1434,7 +1434,7 @@ fn is_wayland(window: &Window) -> bool {
 // the window's look on each system, the same for the first window and one rebuilt after the tray hid it
 fn window_attributes() -> WindowAttributes {
     let attrs = Window::default_attributes()
-        .with_title("Mochy")
+        .with_title("Hummoth")
         .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
         .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
     // the mac keeps its own traffic lights, sitting on top of our content
@@ -1450,7 +1450,7 @@ fn window_attributes() -> WindowAttributes {
     #[cfg(target_os = "linux")]
     let attrs = {
         use winit::platform::wayland::WindowAttributesExtWayland;
-        attrs.with_name("mochy", "mochy")
+        attrs.with_name("hummoth", "hummoth")
     };
     #[cfg(target_os = "windows")]
     let attrs = {
@@ -1623,15 +1623,15 @@ mod diag {
         LOG_PATH.get_or_init(|| {
             let dir = mochy_core::profiles::base_dir();
             let _ = fs::create_dir_all(&dir);
-            dir.join("mochy.log")
+            dir.join("hummoth.log")
         })
     }
 
     pub fn init() {
         let p = path();
         // the last run's log stays beside the new one, since reopening the app is what people do right after something went wrong
-        let _ = fs::rename(p, p.with_file_name("mochy.prev.log"));
-        let header = format!("mochy {} ({}/{})\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+        let _ = fs::rename(p, p.with_file_name("hummoth.prev.log"));
+        let header = format!("hummoth {} ({}/{})\n", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
         let _ = fs::write(p, header);
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -1664,7 +1664,7 @@ mod diag {
         let body = format!("{msg}\n\nLog saved to:\n{}", path().display());
         let wide = |s: &str| OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
         let text = wide(&body);
-        let title = wide("Mochy failed to start");
+        let title = wide("Hummoth failed to start");
         unsafe {
             MessageBoxW(core::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x0000_0010);
         }

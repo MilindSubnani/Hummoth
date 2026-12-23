@@ -850,7 +850,7 @@ impl LinkHub {
             let addrs = lan_ipv4_addrs();
             self.mdns.advertise(
                 PHONE_SERVICE,
-                &format!("Mochy {}", name),
+                &format!("Hummoth {}", name),
                 &host_label(&self.me),
                 port,
                 &addrs,
@@ -1646,7 +1646,7 @@ impl LinkHub {
             let addrs = lan_ipv4_addrs();
             self.mdns.advertise(
                 PAIR_SERVICE,
-                &format!("Mochy {}", name),
+                &format!("Hummoth {}", name),
                 &format!("{}-pair", host_label(&self.me)),
                 port,
                 &addrs,
@@ -1905,7 +1905,7 @@ impl LinkHub {
         match status {
             200 => {}
             403 => return Err("That code didn't match. Check the other screen and try again.".into()),
-            426 => return Err(format!("{} runs an older Mochy. Update it, then try the code again.", peer.name)),
+            426 => return Err(format!("{} runs an older Hummoth. Update it, then try the code again.", peer.name)),
             409 if text == "full" => return Err(format!("{} already has all the devices it takes", peer.name)),
             _ => return Err(format!("Couldn't pair with {}", peer.name)),
         }
@@ -1919,7 +1919,7 @@ impl LinkHub {
             .get("pub")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("{} runs an older Mochy. Update it, then try the code again.", peer.name))?;
+            .ok_or_else(|| format!("{} runs an older Hummoth. Update it, then try the code again.", peer.name))?;
         let key = auth::shared_key(private, other_public, &code, &[&self.me, &id]).ok_or_else(|| format!("Couldn't pair with {}", peer.name))?;
         let device = PairedDevice {
             id: id.clone(),
@@ -1959,7 +1959,7 @@ impl LinkHub {
             .map_err(|_| format!("Nothing answered at {}", address))?
             .json()
             .await
-            .map_err(|_| "That isn't a Mochy pairing screen".to_string())?;
+            .map_err(|_| "That isn't a Hummoth pairing screen".to_string())?;
         Ok(Peer {
             id: hello.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             name: hello.get("name").and_then(|v| v.as_str()).unwrap_or("Device").to_string(),
@@ -2455,7 +2455,7 @@ impl LinkHub {
     // copies a song living on a paired phone into this computer's music folder, so it plays here with the phone away, and says what happened
     pub async fn save_file(&self, device_id: &str, song: &SongItem) -> Result<String, String> {
         let path = format!("/file/{}", song.id);
-        let mut url = self.reach_file(device_id, &path, false).await.ok_or("The phone isn't around right now. Open Mochy there and try again.")?;
+        let mut url = self.reach_file(device_id, &path, false).await.ok_or("The phone isn't around right now. Open Hummoth there and try again.")?;
         let mut copy: Option<(tokio::fs::File, PathBuf, PathBuf)> = None;
         let mut at = 0u64;
         let mut total: Option<u64> = None;
@@ -2518,7 +2518,7 @@ impl LinkHub {
         let folder = match settings.shared_folders.first() {
             Some(first) => PathBuf::from(first),
             None => {
-                let made = dirs::audio_dir().or_else(|| dirs::home_dir().map(|h| h.join("Music"))).ok_or("Couldn't find a music folder on this computer.")?.join("Mochy");
+                let made = dirs::audio_dir().or_else(|| dirs::home_dir().map(|h| h.join("Music"))).ok_or("Couldn't find a music folder on this computer.")?.join("Hummoth");
                 settings.shared_folders.push(made.to_string_lossy().into_owned());
                 self.library.update_settings(settings).await?;
                 made
@@ -2777,7 +2777,7 @@ impl LinkHub {
             200 => Ok(serde_json::from_str(&text).unwrap_or(json!({}))),
             403 => Err(if text.is_empty() { format!("{name} doesn't let this computer steer it") } else { text }),
             409 if !text.is_empty() => Err(text),
-            409 => Err(format!("Open Mochy on {name} first")),
+            409 => Err(format!("Open Hummoth on {name} first")),
             _ => Err(format!("{name} said no ({status})")),
         }
     }

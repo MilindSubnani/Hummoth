@@ -41,12 +41,12 @@ pub fn default_endpoint() -> Result<Endpoint, String> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let mut path = base.join(format!("mochy-mcp-{uid}")).join("control.sock");
+        let mut path = base.join(format!("hummoth-mcp-{uid}")).join("control.sock");
         if path.to_string_lossy().len() >= 104 {
-            path = PathBuf::from("/tmp").join(format!("mochy-mcp-{uid}")).join("control.sock");
+            path = PathBuf::from("/tmp").join(format!("hummoth-mcp-{uid}")).join("control.sock");
         }
         if path.to_string_lossy().len() >= 104 {
-            return Err("Mochy MCP socket path is too long; shorten XDG_RUNTIME_DIR".into());
+            return Err("Hummoth MCP socket path is too long; shorten XDG_RUNTIME_DIR".into());
         }
         Ok(Endpoint::Unix(path))
     }
@@ -54,7 +54,7 @@ pub fn default_endpoint() -> Result<Endpoint, String> {
     {
         let dir = dirs::data_local_dir()
             .unwrap_or_else(std::env::temp_dir)
-            .join("mochy");
+            .join("hummoth");
         Ok(Endpoint::TcpFile(dir.join("mcp-endpoint.json")))
     }
 }
@@ -143,7 +143,7 @@ impl McpServer {
                 }
                 if path.exists() {
                     match tokio::net::UnixStream::connect(path).await {
-                        Ok(_) => return Err("another Mochy Desktop instance is already listening".into()),
+                        Ok(_) => return Err("another Hummoth instance is already listening".into()),
                         Err(_) => {
                             let _ = std::fs::remove_file(path);
                         }
@@ -407,11 +407,11 @@ async fn serve_ipc_conn<R, W>(
     let response = match serde_json::from_str::<ToolCallIpc>(&line) {
         Err(_) => IpcResponse {
             result: None,
-            error: Some("invalid Mochy tool request".into()),
+            error: Some("invalid Hummoth tool request".into()),
         },
         Ok(req) if req.name.is_empty() => IpcResponse {
             result: None,
-            error: Some("invalid Mochy tool request".into()),
+            error: Some("invalid Hummoth tool request".into()),
         },
         Ok(req) => {
             if let Some(expected) = expected_token {
@@ -422,7 +422,7 @@ async fn serve_ipc_conn<R, W>(
                 if !ok {
                     IpcResponse {
                         result: None,
-                        error: Some("unauthorized Mochy MCP request".into()),
+                        error: Some("unauthorized Hummoth MCP request".into()),
                     }
                 } else {
                     run_tool_call(req.name, req.arguments, status, handler, on_change).await
@@ -465,7 +465,7 @@ async fn run_tool_call(
         Err(_) => (
             IpcResponse {
                 result: None,
-                error: Some("Mochy Desktop timed out executing the tool".into()),
+                error: Some("Hummoth timed out executing the tool".into()),
             },
             true,
         ),
@@ -491,19 +491,19 @@ pub async fn call_ipc(endpoint: &Endpoint, name: &str, arguments: Value) -> Resu
         Endpoint::Unix(path) => {
             let stream = tokio::net::UnixStream::connect(path)
                 .await
-                .map_err(|_| "start Mochy Desktop and enable Settings > Integrations > Local MCP server".to_string())?;
+                .map_err(|_| "start Hummoth and enable Settings > Integrations > Local MCP server".to_string())?;
             let (r, w) = tokio::io::split(stream);
             (Box::new(r), Box::new(w))
         }
         Endpoint::TcpFile(path) => {
             let raw = std::fs::read_to_string(path)
-                .map_err(|_| "start Mochy Desktop and enable Settings > Integrations > Local MCP server".to_string())?;
+                .map_err(|_| "start Hummoth and enable Settings > Integrations > Local MCP server".to_string())?;
             let meta: TcpEndpointMeta = serde_json::from_str(&raw)
-                .map_err(|_| "start Mochy Desktop and enable Settings > Integrations > Local MCP server".to_string())?;
+                .map_err(|_| "start Hummoth and enable Settings > Integrations > Local MCP server".to_string())?;
             req.token = Some(meta.token);
             let stream = tokio::net::TcpStream::connect((meta.host.as_str(), meta.port))
                 .await
-                .map_err(|_| "start Mochy Desktop and enable Settings > Integrations > Local MCP server".to_string())?;
+                .map_err(|_| "start Hummoth and enable Settings > Integrations > Local MCP server".to_string())?;
             let (r, w) = tokio::io::split(stream);
             (Box::new(r), Box::new(w))
         }
@@ -511,34 +511,34 @@ pub async fn call_ipc(endpoint: &Endpoint, name: &str, arguments: Value) -> Resu
 
     let mut line = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
     if line.len() > REQUEST_LIMIT {
-        return Err("tool request exceeds Mochy Desktop's 64 KiB limit".into());
+        return Err("tool request exceeds Hummoth's 64 KiB limit".into());
     }
     line.push(b'\n');
 
     tokio::time::timeout(CALL_TIMEOUT + Duration::from_secs(1), async {
         writer.write_all(&line).await.map_err(|_| {
-            "the Mochy Desktop connection closed; check AI control and retry".to_string()
+            "the Hummoth connection closed; check AI control and retry".to_string()
         })?;
         writer.flush().await.map_err(|_| {
-            "the Mochy Desktop connection closed; check AI control and retry".to_string()
+            "the Hummoth connection closed; check AI control and retry".to_string()
         })?;
         let mut lines = BufReader::new((&mut reader).take(RESULT_LIMIT as u64)).lines();
         let reply_line = lines
             .next_line()
             .await
-            .map_err(|_| "the Mochy Desktop connection closed; check AI control and retry".to_string())?
+            .map_err(|_| "the Hummoth connection closed; check AI control and retry".to_string())?
             .ok_or_else(|| {
-                "the Mochy Desktop connection closed; check AI control and retry".to_string()
+                "the Hummoth connection closed; check AI control and retry".to_string()
             })?;
         let resp: IpcResponse = serde_json::from_str(&reply_line)
-            .map_err(|_| "invalid Mochy Desktop reply".to_string())?;
+            .map_err(|_| "invalid Hummoth reply".to_string())?;
         if let Some(err) = resp.error {
             return Err(err);
         }
         Ok(resp.result.unwrap_or(Value::Null))
     })
     .await
-    .map_err(|_| "no reply from Mochy Desktop in time; read now_playing before retrying".to_string())?
+    .map_err(|_| "no reply from Hummoth in time; read now_playing before retrying".to_string())?
 }
 
 pub async fn serve_stdio<R, W>(
@@ -675,7 +675,7 @@ pub fn mcp_config_json(executable: &Path) -> String {
     let (command, args) = mcp_launch_for(executable);
     let payload = json!({
         "mcpServers": {
-            "mochy": {
+            "hummoth": {
                 "command": command,
                 "args": args,
             }
@@ -687,12 +687,12 @@ pub fn mcp_config_json(executable: &Path) -> String {
 pub fn mcp_setup_prompt(executable: &Path) -> String {
     let config = mcp_config_json(executable);
     format!(
-        "Connect my running Mochy Desktop app to this client as a local stdio MCP server named mochy.\n\n\
-         Mochy Desktop must be open with Settings > Integrations > Local MCP server switched on. \
-         If I need to open Mochy Desktop, turn it on, or approve the server in this client, ask me to do it.\n\n\
+        "Connect my running Hummoth app to this client as a local stdio MCP server named hummoth.\n\n\
+         Hummoth must be open with Settings > Integrations > Local MCP server switched on. \
+         If I need to open Hummoth, turn it on, or approve the server in this client, ask me to do it.\n\n\
          Use this client's standard way to add a local stdio MCP server. Preserve the command and args array exactly:\n\n\
          {config}\n\n\
-         Add or update only the mochy entry. List the tools to check the connection, then wait for me to ask before calling one. \
+         Add or update only the hummoth entry. List the tools to check the connection, then wait for me to ask before calling one. \
          Clear upcoming tracks only if I explicitly ask, then pass confirm: true."
     )
 }

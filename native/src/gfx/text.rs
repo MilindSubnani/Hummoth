@@ -715,7 +715,7 @@ mod tests {
             assert!(face.families.iter().any(|(name, _)| name == INTER_FAMILY));
         }
         let mut ts = TextSystem::new();
-        let laid = ts.layout("Mochy", &TextStyle::new(16.0, Weight::Bold, Color::WHITE), 1.0);
+        let laid = ts.layout("Hummoth", &TextStyle::new(16.0, Weight::Bold, Color::WHITE), 1.0);
         assert!(!laid.glyphs.is_empty());
         let font_id = laid.glyphs[0].key.font_id;
         let face = ts.fonts.db().face(font_id).expect("shaped glyph should use a loaded face");

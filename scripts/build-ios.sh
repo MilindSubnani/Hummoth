@@ -18,7 +18,7 @@ fi
 TARGET=aarch64-apple-ios
 # ios 15 still runs on the iphone 6s, and everything the app draws with is there
 MIN_IOS=15.0
-BUNDLE_ID="${MOCHY_IOS_BUNDLE_ID:-com.mochy.native}"
+BUNDLE_ID="${MOCHY_IOS_BUNDLE_ID:-com.hummoth.app}"
 
 # the release workflow passes the tag's version, otherwise it's the one in native/Cargo.toml
 VERSION="${MOCHY_VERSION:-$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)}"
@@ -42,15 +42,15 @@ if [ -f "$HOME/.mochy-keys.env" ]; then
 fi
 
 export IPHONEOS_DEPLOYMENT_TARGET="$MIN_IOS"
-echo "Building Mochy for $TARGET ($PROFILE_DIR)..."
+echo "Building Hummoth for $TARGET ($PROFILE_DIR)..."
 (cd native && cargo build --bin mochy-native --target "$TARGET" ${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"})
 BIN="native/target/$TARGET/$PROFILE_DIR/mochy-native"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-APP="$STAGE/Payload/Mochy.app"
+APP="$STAGE/Payload/Hummoth.app"
 mkdir -p "$APP"
-cp "$BIN" "$APP/Mochy"
+cp "$BIN" "$APP/Hummoth"
 sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/" -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__MIN_IOS__/$MIN_IOS/" \
   native/ios/Info.plist >"$APP/Info.plist"
 
@@ -76,7 +76,7 @@ if [ -n "${MOCHY_IOS_IDENTITY:-}" ]; then
 fi
 
 mkdir -p dist
-OUT="dist/Mochy-$VERSION-ios.ipa"
+OUT="dist/Hummoth-$VERSION-ios.ipa"
 rm -f "$OUT"
 (cd "$STAGE" && zip -qry "$REPO_ROOT/$OUT" Payload)
 echo "Created $OUT ($SIGNED)"

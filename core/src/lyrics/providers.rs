@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
-pub const USER_AGENT: &str = "Mochy (+https://github.com/realidkroo/Mochy-Music)";
+pub const USER_AGENT: &str = "Hummoth (+https://github.com/MilindSubnani/Hummoth)";
 
 pub struct LyricsHTTP {
     pub client: Client,

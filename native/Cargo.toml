@@ -1,8 +1,8 @@
 [package]
 name = "mochy-native"
-version = "1.0.8"
-description = "Mochy Music, drawn natively on the gpu instead of in a webview"
-authors = ["Mochy"]
+version = "0.1.0"
+description = "Hummoth, a music player for Windows and iPhone, built on Mochy Desktop"
+authors = ["Mochy", "Hummoth"]
 edition = "2021"
 default-run = "mochy-native"
 

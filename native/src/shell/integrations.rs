@@ -18,7 +18,7 @@ const PRESENCE_EVERY: f32 = 15.0;
 // seconds heard between saves of the song playing now
 const CHECKPOINT_EVERY: f64 = 30.0;
 
-pub(crate) const GITHUB_URL: &str = "https://github.com/ryukeicii/Mochy-Desktop";
+pub(crate) const GITHUB_URL: &str = "https://github.com/MilindSubnani/Hummoth";
 
 #[derive(Default)]
 pub(crate) struct Integrations {
@@ -154,7 +154,7 @@ pub(crate) fn activity(settings: &AppSettings, song: &SongItem, position: f64, d
     let mut buttons = Vec::new();
     if pref_bool(settings, &["integrations", "discord", "buttons"], true) {
         buttons.push(("Listen on YouTube Music".to_string(), format!("https://music.youtube.com/watch?v={}", song.id)));
-        buttons.push(("Get Mochy".to_string(), GITHUB_URL.to_string()));
+        buttons.push(("Get Hummoth".to_string(), GITHUB_URL.to_string()));
     }
     let cover = song.thumbnail.trim();
     Activity {

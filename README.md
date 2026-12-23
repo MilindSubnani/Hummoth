@@ -1,241 +1,56 @@
 <div align="center">
-
-  <img src="native/assets/app-icons/icon.png" width="128" height="128" alt="Mochy icon"/>
-
-  <h1>Mochy Desktop</h1>
-
-  <sub>wallahi its still on alpha</sub>
-  <br/><br/>
-
-<p align="center">
-  <a href="https://github.com/ryukeicii/Mochy-Desktop/releases">
-    <img src="https://shieldcn.dev/github/downloads/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=fab387" alt="Downloads">
-  </a>
-  <a href="https://github.com/ryukeicii/Mochy-Desktop/stargazers">
-    <img src="https://shieldcn.dev/github/stars/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=f9e2af" alt="Stars">
-  </a>
-  <a href="https://github.com/ryukeicii/Mochy-Desktop/releases/latest">
-    <img src="https://shieldcn.dev/github/release/ryukeicii/Mochy-Desktop.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=cba6f7" alt="Release">
-  </a>
-  <a href="#hhhh-how-to-install-3">
-    <img src="https://shieldcn.dev/badge/Desktop-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logoColor=94e2d5" alt="macOS, Windows and Linux">
-  </a>
-  <a href="https://github.com/realidkroo/mochy-music">
-    <img src="https://shieldcn.dev/badge/Android-Get%20the%20app-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=android&logoColor=a6e3a1" alt="Mochy for Android">
-  </a>
-  <a href="https://discord.gg/4DAafDMxZb">
-    <img src="https://shieldcn.dev/badge/Discord-Join%20Server-313244.svg?mode=dark&radius=999&font=geist&split=true&height=28&fontSize=13&labelColor=1e1e2e&labelTextColor=ffffff&color=313244&valueColor=ffffff&logo=discord&logoColor=b4befe" alt="Mochy's Bar">
-  </a>
-</p>
+  <img src="native/assets/app-icons/icon.png" width="128" height="128" alt="Hummoth icon"/>
+  <h1>Hummoth</h1>
+  <p>A music player for Windows and iPhone.</p>
 </div>
 
-# Desktop version development is paused until version 11 of the main app is released
-> [!WARNING]
-> Mochy Desktop is still in alpha, expect some bugs! Reporting them helps a lot.
+Hummoth is a changed version of **[Mochy Desktop](https://github.com/ryukeicii/Mochy-Desktop)**, which comes from **[Mochy Music](https://github.com/realidkroo/Mochy-Music)** by realidkroo. Most of what you see here is their work. [NOTICE](NOTICE) lists what changed.
 
----
+It's early and made for personal use, so expect bugs.
 
+## Install
 
-## Hhhh-how t..tt.to installl????
+Get the files from this project's Releases page.
 
-1. Open the [latest release](https://github.com/ryukeicii/Mochy-Desktop/releases/latest).
-2. Download the file for your computer from the table below.
-3. Open it and you're in. Mochy checks for new versions by itself and updates in place
+- **Windows 10 or 11:** download `Hummoth-<version>-win64.exe` and open it. The app isn't signed, so Windows shows a warning. Press **More info**, then **Run anyway**, only if you got the file from this page.
+- **iPhone, iOS 15 or newer:** download `Hummoth-<version>-ios.ipa` and install it with AltStore or Sideloadly. With a free Apple Account you have to refresh it every 7 days.
 
-| Your computer | Download |
-|---|---|
-| **Windows 10 or 11** | `Mochy-<version>-win64.exe`, or `Mochy-<version>-windows-x64.zip` if you'd rather unzip it |
-| **Old 32-bit Windows** | `Mochy-<version>-win32.exe` or `Mochy-<version>-windows-x86.zip` |
-| **Mac with Apple Silicon (M1 and newer)** | `Mochy-<version>-arm64.dmg` |
-| **Intel Mac** | `Mochy-<version>-x86_64.dmg`, or `Mochy-<version>-universal.dmg` which runs on both |
-| **Debian, Ubuntu, Mint, Pop!_OS** | `mochy_<version>_amd64.deb` |
-| **Fedora, Nobara** | `mochy-<version>-1.x86_64.rpm` |
-| **Arch, EndeavourOS, Manjaro, CachyOS** | `mochy-<version>-1-x86_64.pkg.tar.zst` |
-| **Any other Linux (x64)** | `Mochy-<version>-linux-x64.tar.gz` |
-| **Linux on ARM** | Build it yourself, see [How to build it yourself](#how-to-build-it-yourself) |
+Hummoth keeps its own data folder, so it can sit beside Mochy without touching its library.
 
-On a Mac, open the `.dmg` and drag Mochy into Applications. On Linux, install the `.deb`, `.rpm`, or `.pkg.tar.zst` with your package manager (or unpack the `.tar.gz` into `~/.local/bin`). The Linux packages don't update themselves, so grab the new one the same way when there's an update.
+## Build it yourself
 
-> [!TIP]
-> Only download Mochy from the releases page of this repo. A random link somewhere else could be a modified app, 
+GitHub builds both apps on every push. See [.github/workflows/build.yml](.github/workflows/build.yml).
 
-### Animated covers need ffmpeg
-
-Animated album covers are decoded by `ffmpeg`. Without it, covers stay still and everything else works fine.
-
-| System | Command |
-|---|---|
-| macOS | `brew install ffmpeg` |
-| Windows | `winget install ffmpeg` |
-| Linux | Your distro's `ffmpeg` package, like `sudo apt install ffmpeg` |
-
----
-
-# FAQ
-
-**Q: Do I need the phone app?**
-
-A: Nope, Mochy Desktop works on its own. If you do have Mochy on your phone, pair them in Settings → Device integration and they keep each other in sync.
-
-**Q: My Mac says Mochy can't be opened because it can't check it for malware**
-
-A: Mochy isn't notarized by Apple (that costs money every year). Open System Settings → Privacy & Security, scroll down and press **Open Anyway** next to Mochy. You only do this once.
-
-**Q: Windows says it protected my PC**
-
-A: Same thing, the app isn't signed with a paid certificate. Press **More info**, then **Run anyway**.
-
-**Q: Covers don't move**
-
-A: Install ffmpeg, see [Animated covers need ffmpeg](#animated-covers-need-ffmpeg). Data saver keeps them still too.
-
-**Q: The window doesn't open on Linux**
-
-A: Mochy draws with Vulkan, so your graphics driver needs Vulkan support (`mesa-vulkan-drivers` / `vulkan-radeon` / `vulkan-intel`, or the proprietary NVIDIA driver). Older GPUs without Vulkan (e.g. Intel HD 2000/3000) fall back to OpenGL 3.3 / GLES 3.0 instead of the slow llvmpipe software renderer; force it with `--backend gl`. If Wayland misbehaves on your compositor, try `WAYLAND_DISPLAY= mochy` to compare under XWayland.
-
-**Q: Where's my data?**
-
-A: All on your computer. On Linux it's `~/.local/share/Mochy`, and nothing is sent to a server of ours, because there isn't one.
-
-**Q: Can I contribute?**
-
-A: Ofc! See [Contributing](#contributing).
-
----
-
-## How to build it yourself
-
-You only need this if you want to change the code or you're on a system without a download (like Linux on ARM).
-
-### What you need
-
-- [Rust](https://rustup.rs), the latest stable
-- About 10 GB free disk space, the first build downloads a lottt
-- Internet for the first build
-- **Mac:** Apple's command line tools (`xcode-select --install`)
-- **Windows:** [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** ticked
-- **Linux:** the build packages for your distro, see below
-
-### Steps
-
-```bash
-git clone https://github.com/ryukeicii/Mochy-Desktop.git
-cd Mochy-Desktop/native
-cargo run --release
-```
-
-First build takes a while, the next ones are much faster. The app lands in `native/target/release/mochy-native` (`mochy-native.exe` on Windows).
-
-### Building on Linux
-
-Install the build packages for your distro first.
-
-**Debian, Ubuntu, Linux Mint, Pop!_OS**
-
-```bash
-sudo apt update && sudo apt install -y \
-  build-essential pkg-config \
-  libasound2-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev \
-  libx11-dev libxcursor-dev libxrandr-dev libxi-dev libvulkan-dev
-```
-
-**Fedora, Nobara and other RHEL-based distros**
-
-```bash
-sudo dnf install -y \
-  gcc gcc-c++ make pkgconf-pkg-config \
-  alsa-lib-devel fontconfig-devel libxkbcommon-devel wayland-devel \
-  libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-loader-devel
-```
-
-**Arch, EndeavourOS, Manjaro, CachyOS**
-
-```bash
-sudo pacman -S --needed \
-  base-devel pkgconf \
-  alsa-lib fontconfig libxkbcommon wayland \
-  libx11 libxcursor libxrandr libxi vulkan-icd-loader vulkan-headers
-```
-
-**openSUSE Tumbleweed and Leap**
-
-```bash
-sudo zypper install -y \
-  gcc gcc-c++ make pkg-config \
-  alsa-devel fontconfig-devel libxkbcommon-devel wayland-devel \
-  libX11-devel libXcursor-devel libXrandr-devel libXi-devel vulkan-devel
-```
-
-Then build it, or let the helper script install the packages, build Mochy and add it to your app launcher in one go:
-
-```bash
-cargo build --release --manifest-path native/Cargo.toml   # build only
-./scripts/build-linux.sh --deps --install                 # or everything at once
-```
-
-### Optional keys
-
-Mochy builds fine without these, people then type their own under Settings → Integrations. To bake them in, set them in your terminal before building (or as repository secrets for the GitHub workflow):
-
-```bash
-export LASTFM_API_KEY=...
-export LASTFM_SECRET=...
-export DISCORD_CLIENT_ID=...
-```
-
-Never commit your keys.
-
-### Check your change
+To run it on your computer, install [Rust](https://rustup.rs) and, on Windows, the Visual Studio Build Tools with **Desktop development with C++**. Then:
 
 ```bash
 cd native
-cargo check    # does it compile?
-cargo test     # engine, toolkit and layout tests
+cargo run --release
 ```
 
-Use `cargo run` (a dev build) while you're playing around, it compiles much much faster. Judge smoothness on a `--release` build.
+`cargo test` in `core` and in `native` runs the tests. The iPhone app needs a Mac: `./scripts/build-ios.sh --release`.
 
----
-
-## Contributing
-
-Want to send a fix? The short version:
-
-1. Fork, make a short branch, keep one fix or feature per pull request.
-2. Match the code around you. make comment readable lol. says why, not what.
-3. Test it on your system, then open the pull request.
-
-> [!NOTE]
-> AI written code is fine, blind AI slop is not. Read it, run it and understand it before you send it.
-
-Found a bug? Report it on [issues](https://github.com/ryukeicii/Mochy-Desktop/issues) with your Mochy version, your system (macOS, Windows or which Linux distro), and what happened. Running Mochy from a terminal prints what went wrong, so paste that too, plus a screenshot if you can.
-
----
+Last.fm and Discord need your own keys. Type them under Settings, Integrations, or set `LASTFM_API_KEY`, `LASTFM_SECRET` and `DISCORD_CLIENT_ID` when you build. Never commit keys.
 
 ## Disclaimer
 
-Mochy is an independent, unofficial project made for personal and educational use. It is provided as is, without warranty of any kind.
+Hummoth is an independent, unofficial project for personal and educational use, with no warranty of any kind.
 
-- Mochy is fully open source and made purely for educational and personal use. That's why we don't sell or monetize it, and we have no plans to. Thanks!
-- We deeply respect the hard work of artists, musicians and content creators. Without them there is no Mochy either. Please subscribe to Apple Music or YouTube Premium to support the creators you listen to.
+- We deeply respect the hard work of artists, musicians and content creators. Without them there is no Hummoth either. Please subscribe to Apple Music or YouTube Premium to support the creators you listen to.
 - It is **not affiliated with, endorsed by, or sponsored by** YouTube, YouTube Music, Google, Apple, Last.fm, ListenBrainz, Discord or any other service it can connect to. All names, logos and brands belong to their respective owners.
-- Mochy does not host, store or distribute any music. Everything is fetched from third-party services when you ask for it, and those services can change or stop working at any time.
+- Hummoth does not host, store or distribute any music. Everything is fetched from third-party services when you ask for it, and those services can change or stop working at any time.
 - You are responsible for how you use the app, including the terms of service of the accounts and services you connect and the copyright laws where you live.
 
----
+## License
 
-## Forking Mochy
-
-Forks are welcome, that's what open source is for! Just two asks:
-
-- **Keep the credit.** If you rename it, please keep the credits of this app and of the projects that made Mochy possible.
-- **Keep it free.** Mochy is not monetized and never will be. Please don't put features behind a paywall. A donation page is fine.
+[GPL-3.0](LICENSE), the same as Mochy. If you share a changed copy, share its source too and keep the credits. Mochy's authors also ask that forks stay free, with no paywalls.
 
 ---
 
 ## These incredible projects helped mochy a lot! check them out too :3
 
 - **[Mochy Music](https://github.com/realidkroo/mochy-music)**, the Android app this one comes from. The design, the transport animations and the Mochy Link protocol all started there.
+- **[Mochy Desktop](https://github.com/ryukeicii/Mochy-Desktop)**, the app Hummoth is built on, by ryukeicii and its contributors.
 - **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** ([Web](https://autoeq.app)), the headphone equalizer profiles.
 - **[Inter](https://github.com/rsms/inter)** by [rsms](https://github.com/rsms), the typeface.
 - **[wgpu](https://github.com/gfx-rs/wgpu)**, drawing on Metal, DirectX 12, Vulkan and OpenGL from one codebase.
@@ -262,9 +77,3 @@ These are the open source APIs mochy gets its lyrics from. They r free for every
 - **LRCLIB** by [tranxuanthang](https://github.com/tranxuanthang) ([repos](https://github.com/tranxuanthang/lrclib) / [Website](https://lrclib.net/))
 - **Unison Lyrics** ([repos](https://github.com/better-lyrics/unison))
 - **lrc.red** ([Web](https://lrc.red)), word timed lyrics for millions of songs, free for everyone
-
----
-
-<div align="center">
-  <sub>star the repo plssss apreciate it!!!!!</sub>
-</div>
