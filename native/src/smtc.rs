@@ -1,4 +1,4 @@
-// windows' system media controls
+// the system's media controls, windows' own and the iphone's lock screen and control center
 
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -30,15 +30,18 @@ pub struct SmtcService {
 }
 
 impl SmtcService {
-    pub fn start(hwnd: *mut c_void, wake: Wake) -> Option<Self> {
+    // windows ties the controls to a window, and an iphone has none to give
+    pub fn start(hwnd: Option<*mut c_void>, wake: Wake) -> Option<Self> {
         let config = PlatformConfig {
             dbus_name: "hummoth",
             display_name: "Hummoth",
-            hwnd: Some(hwnd),
+            hwnd,
         };
         let mut controls = MediaControls::new(config).ok()?;
         let events: Arc<Mutex<Vec<MediaControlEvent>>> = Arc::default();
         let queue = events.clone();
+        #[cfg(target_os = "ios")]
+        crate::ios::watch_audio(events.clone(), wake.clone());
         controls
             .attach(move |event| {
                 if let Ok(mut queue) = queue.lock() {

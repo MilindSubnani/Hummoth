@@ -1,0 +1,210 @@
+// the parts of the iphone app that only the system can do: the audio session, the files app's picker, and opening links
+
+use crate::backend::Wake;
+use block2::{DynBlock, RcBlock};
+use dispatch2::DispatchQueue;
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyObject, Bool, NSObject};
+use objc2::{class, define_class, msg_send, AnyThread, DefinedClass};
+use objc2_avf_audio::{
+    AVAudioSession, AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions,
+    AVAudioSessionInterruptionType, AVAudioSessionInterruptionTypeKey, AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReason, AVAudioSessionRouteChangeReasonKey,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL};
+use souvlaki::MediaControlEvent;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+// the types a picker takes live here, which nothing else links
+#[link(name = "UniformTypeIdentifiers", kind = "framework")]
+extern "C" {}
+
+// every app keeps to its own folder, so the library goes in its application support, and songs need the playback audio session
+pub fn prepare() {
+    if let Some(home) = std::env::var_os("HOME") {
+        let support = PathBuf::from(home).join("Library").join("Application Support");
+        let _ = std::fs::create_dir_all(&support);
+        std::env::set_var("MOCHY_DATA_DIR", support);
+    }
+    mochy_core::integrations::set_opener(open_link);
+    // playback keeps songs going with the screen locked and through the silent switch, like any music app
+    let session = unsafe { AVAudioSession::sharedInstance() };
+    if let Some(category) = unsafe { AVAudioSessionCategoryPlayback } {
+        let _ = unsafe { session.setCategory_error(category) };
+    }
+    activate();
+}
+
+// takes the speaker back, which a phone call or another app may have ended up with
+pub fn activate() {
+    let _ = unsafe { AVAudioSession::sharedInstance().setActive_error(true) };
+}
+
+fn number(notification: &NSNotification, key: Option<&NSString>) -> Option<usize> {
+    let value = notification.userInfo()?.objectForKey(key?)?;
+    Some(value.downcast::<NSNumber>().ok()?.unsignedIntegerValue())
+}
+
+// pauses for a phone call and picks up after it, and pauses when headphones come out so songs never blare from the speaker
+pub fn watch_audio(events: Arc<Mutex<Vec<MediaControlEvent>>>, wake: Wake) {
+    let send = move |event| {
+        if let Ok(mut events) = events.lock() {
+            events.push(event);
+        }
+        wake();
+    };
+    let center = NSNotificationCenter::defaultCenter();
+    let interrupted = {
+        let send = send.clone();
+        RcBlock::new(move |notification: NonNull<NSNotification>| {
+            let notification = unsafe { notification.as_ref() };
+            let Some(kind) = number(notification, unsafe { AVAudioSessionInterruptionTypeKey }) else { return };
+            if AVAudioSessionInterruptionType(kind) == AVAudioSessionInterruptionType::Began {
+                return send(MediaControlEvent::Pause);
+            }
+            let options = AVAudioSessionInterruptionOptions(number(notification, unsafe { AVAudioSessionInterruptionOptionKey }).unwrap_or(0));
+            if options.contains(AVAudioSessionInterruptionOptions::ShouldResume) {
+                send(MediaControlEvent::Play);
+            }
+        })
+    };
+    let rerouted = RcBlock::new(move |notification: NonNull<NSNotification>| {
+        let reason = number(unsafe { notification.as_ref() }, unsafe { AVAudioSessionRouteChangeReasonKey });
+        if reason.map(AVAudioSessionRouteChangeReason) == Some(AVAudioSessionRouteChangeReason::OldDeviceUnavailable) {
+            send(MediaControlEvent::Pause);
+        }
+    });
+    // these stay for as long as the app runs, so the tokens for taking them back aren't kept
+    unsafe {
+        if let Some(name) = AVAudioSessionInterruptionNotification {
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &interrupted));
+        }
+        if let Some(name) = AVAudioSessionRouteChangeNotification {
+            std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &rerouted));
+        }
+    }
+}
+
+type Answer = oneshot::Sender<Vec<PathBuf>>;
+
+pub struct Asked(RefCell<Option<Answer>>);
+
+define_class!(
+    // SAFETY: NSObject asks nothing of its subclasses, and this one has no Drop of its own
+    #[unsafe(super(NSObject))]
+    #[name = "HummothPickerDelegate"]
+    #[ivars = Asked]
+    struct PickerDelegate;
+
+    impl PickerDelegate {
+        #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
+        fn picked(&self, _picker: &AnyObject, urls: &NSArray<NSURL>) {
+            self.answer(urls.iter().filter_map(|url| url.path()).map(|path| PathBuf::from(path.to_string())).collect());
+        }
+
+        #[unsafe(method(documentPickerWasCancelled:))]
+        fn cancelled(&self, _picker: &AnyObject) {
+            self.answer(Vec::new());
+        }
+    }
+);
+
+impl PickerDelegate {
+    fn new(answer: Answer) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(Asked(RefCell::new(Some(answer))));
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn answer(&self, paths: Vec<PathBuf>) {
+        if let Some(answer) = self.ivars().0.borrow_mut().take() {
+            let _ = answer.send(paths);
+        }
+    }
+}
+
+thread_local! {
+    // a picker only borrows its delegate, so the one on screen is kept here until the next takes its place
+    static DELEGATE: RefCell<Option<Retained<PickerDelegate>>> = const { RefCell::new(None) };
+}
+
+fn app() -> Option<Retained<AnyObject>> {
+    unsafe { msg_send![class!(UIApplication), sharedApplication] }
+}
+
+// the screen on top, which is the one that can put another over itself
+fn top_screen() -> Option<Retained<AnyObject>> {
+    let app = app()?;
+    let key: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, keyWindow] };
+    let window = key.or_else(|| {
+        let windows: Retained<NSArray<AnyObject>> = unsafe { msg_send![&*app, windows] };
+        windows.firstObject()
+    })?;
+    let root: Option<Retained<AnyObject>> = unsafe { msg_send![&*window, rootViewController] };
+    let mut top = root?;
+    loop {
+        let over: Option<Retained<AnyObject>> = unsafe { msg_send![&*top, presentedViewController] };
+        match over {
+            Some(over) => top = over,
+            None => return Some(top),
+        }
+    }
+}
+
+// shows a picker made on the main thread, answering with nothing when it can't
+fn show(answer: Answer, make: impl FnOnce(Allocated<AnyObject>) -> Option<Retained<AnyObject>>) {
+    let Some(screen) = top_screen() else { return };
+    let blank: Allocated<AnyObject> = unsafe { msg_send![class!(UIDocumentPickerViewController), alloc] };
+    let Some(picker) = make(blank) else { return };
+    let delegate = PickerDelegate::new(answer);
+    unsafe {
+        let _: () = msg_send![&*picker, setDelegate: &*delegate];
+        let _: () = msg_send![&*screen, presentViewController: &*picker, animated: true, completion: None::<&DynBlock<dyn Fn()>>];
+    }
+    DELEGATE.with(|kept| *kept.borrow_mut() = Some(delegate));
+}
+
+// files from the files app, already copied somewhere this app can read until it closes
+pub async fn pick(extensions: &[&str], several: bool) -> Vec<PathBuf> {
+    let (answer, picked) = oneshot::channel();
+    let extensions: Vec<String> = extensions.iter().map(|e| e.to_string()).collect();
+    DispatchQueue::main().exec_async(move || {
+        show(answer, |blank| {
+            let kind = |extension: &String| -> Option<Retained<AnyObject>> { unsafe { msg_send![class!(UTType), typeWithFilenameExtension: &*NSString::from_str(extension)] } };
+            let kinds: Vec<Retained<AnyObject>> = extensions.iter().filter_map(kind).collect();
+            let kinds = NSArray::from_retained_slice(&kinds);
+            let picker: Option<Retained<AnyObject>> = unsafe { msg_send![blank, initForOpeningContentTypes: &*kinds, asCopy: true] };
+            if let Some(picker) = &picker {
+                let _: () = unsafe { msg_send![&**picker, setAllowsMultipleSelection: several] };
+            }
+            picker
+        });
+    });
+    picked.await.unwrap_or_default()
+}
+
+// lets people choose where in the files app a copy of this file goes, true when it was saved
+pub async fn export(file: &Path) -> bool {
+    let (answer, saved) = oneshot::channel();
+    let path = file.to_string_lossy().into_owned();
+    DispatchQueue::main().exec_async(move || {
+        show(answer, |blank| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+            let urls = NSArray::from_retained_slice(&[url]);
+            unsafe { msg_send![blank, initForExportingURLs: &*urls, asCopy: true] }
+        });
+    });
+    !saved.await.unwrap_or_default().is_empty()
+}
+
+fn open_link(link: &str) -> bool {
+    let link = link.to_string();
+    DispatchQueue::main().exec_async(move || {
+        let (Some(app), Some(url)) = (app(), NSURL::URLWithString(&NSString::from_str(&link))) else { return };
+        let options = NSDictionary::<AnyObject, AnyObject>::new();
+        let _: () = unsafe { msg_send![&*app, openURL: &*url, options: &*options, completionHandler: None::<&DynBlock<dyn Fn(Bool)>>] };
+    });
+    true
+}

@@ -2568,6 +2568,7 @@ dependencies = [
  "bytemuck",
  "cosmic-text",
  "cpal",
+ "dispatch2",
  "etagere",
  "image",
  "ksni",

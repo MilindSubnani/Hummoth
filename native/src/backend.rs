@@ -106,6 +106,9 @@ pub enum Reply {
     // one kind of home's recommendation rows, sent as soon as it's ready rather than waiting on the slowest
     Recommended(RowKind, Vec<FeedSection>),
     Import(ImportNews),
+    // the playing song's cover, saved where the lock screen can read it
+    #[cfg(target_os = "ios")]
+    LockCover { url: String, file: String },
     // a picture picked for the playlist sheet's cover
     PickedPicture(PathBuf),
     // live shows and music videos off the pages of the artists played most
@@ -256,6 +259,8 @@ pub enum LinkReply {
 
 enum Request {
     Import(ImportAsk),
+    #[cfg(target_os = "ios")]
+    LockCover(String),
     Home,
     Recommend { hide_explicit: bool },
     Image { key: String, url: String, width: u32, height: u32, blur: f32, fit: bool },
@@ -515,7 +520,13 @@ impl Backend {
                     }
 
                     // send initial settings and link state right away
-                    let initial_settings = library.get_settings().await;
+                    let mut initial_settings = library.get_settings().await;
+                    // an update can move an iphone app's folder, so its songs folder is looked up afresh each time
+                    if let Some(songs) = crate::system::songs_folder().filter(|songs| initial_settings.shared_folders != [songs.clone()] || !initial_settings.local_files.is_empty()) {
+                        initial_settings.shared_folders = vec![songs];
+                        initial_settings.local_files.clear();
+                        let _ = library.update_settings(initial_settings.clone()).await;
+                    }
                     let mcp_host = Arc::new(tokio::sync::Mutex::new(crate::mcp::McpHost::new(
                         innertube.clone(),
                         library.clone(),
@@ -890,6 +901,21 @@ impl Backend {
                                     Some(Reply::Toast(note))
                                 }
                                 Request::Outputs => tokio::task::spawn_blocking(crate::audio::output_devices).await.ok().map(Reply::Outputs),
+                                #[cfg(target_os = "ios")]
+                                Request::LockCover(url) => {
+                                    let bytes = match local_image_path(&url) {
+                                        Some(path) => std::fs::read(path).ok(),
+                                        None => match own_art(&link, &local, &url).await {
+                                            Some(bytes) => bytes,
+                                            None => fetch_bytes(&innertube, &crate::images::sized_cover(&url, 600)).await,
+                                        },
+                                    };
+                                    // two files in turn, since the lock screen may still be reading the last one
+                                    static TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                    let turn = TURN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                                    let file = std::env::temp_dir().join(format!("lock-cover-{}.img", turn as u8));
+                                    bytes.filter(|bytes| std::fs::write(&file, bytes).is_ok()).map(|_| Reply::LockCover { url, file: file.to_string_lossy().into_owned() })
+                                }
                                 Request::Import(ask) => {
                                     let tell = |news| {
                                         if outgoing.send(Reply::Import(news)).is_ok() {
@@ -1049,6 +1075,11 @@ impl Backend {
                                         let mut s = library.get_settings().await;
                                         let mut added = 0usize;
                                         for p in picked {
+                                            // an iphone gets a copy in its songs folder, which is scanned as a whole
+                                            if crate::system::MOBILE {
+                                                added += usize::from(crate::system::keep_song(&p));
+                                                continue;
+                                            }
                                             let path = p.to_string_lossy().into_owned();
                                             if !s.local_files.contains(&path) {
                                                 s.local_files.push(path);
@@ -1064,7 +1095,9 @@ impl Backend {
                                             let _ = outgoing.send(Reply::LocalTracks { tracks: local.all().await, scanning: false });
                                             let _ = outgoing.send(Reply::Storage(compute_storage(&library, &local).await));
                                             let _ = link_outgoing.send(LinkReply::State(link.state().await));
-                                            let msg = if added == 1 { "Imported 1 song in-place.".into() } else { format!("Imported {added} songs in-place.") };
+                                            let msg = if crate::system::MOBILE {
+                                                format!("Added {}.", crate::importing::songs(added))
+                                            } else if added == 1 { "Imported 1 song in-place.".into() } else { format!("Imported {added} songs in-place.") };
                                             let _ = outgoing.send(Reply::Toast(msg));
                                             wake();
                                         }
@@ -1674,6 +1707,11 @@ impl Backend {
         let _ = self.requests.send(Request::PickPlaylistCover { playlist_id });
     }
 
+    #[cfg(target_os = "ios")]
+    pub fn lock_cover(&self, url: String) {
+        let _ = self.requests.send(Request::LockCover(url));
+    }
+
     pub fn import(&self, ask: ImportAsk) {
         let _ = self.requests.send(Request::Import(ask));
     }
@@ -2242,6 +2280,7 @@ async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &W
     let Some(file) = crate::system::save_file("Export Hummoth backup", "hummoth-backup.json", "JSON", &["json"]).await else { return };
     let msg = match library.export_json().await {
         Ok(json) => match std::fs::write(&file, json) {
+            Ok(()) if !crate::system::hand_over(&file).await => return,
             Ok(()) => "Exported your library and settings.".into(),
             Err(_) => "Couldn't write the backup file.".into(),
         },
@@ -2794,11 +2833,8 @@ fn local_image_path(url: &str) -> Option<PathBuf> {
     if url.starts_with("http://") || url.starts_with("https://") {
         return None;
     }
-    if let Some(rest) = url.strip_prefix("file://") {
-        return (!rest.is_empty()).then(|| PathBuf::from(rest));
-    }
-    let path = Path::new(url);
-    path.is_absolute().then(|| path.to_path_buf())
+    let path = Path::new(url.strip_prefix("file://").unwrap_or(url));
+    path.is_absolute().then(|| crate::system::rehome(path))
 }
 
 // a cover that never answers would sit loading forever, so past the timeout it's given up on like any failed one

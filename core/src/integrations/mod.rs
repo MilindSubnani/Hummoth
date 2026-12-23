@@ -63,9 +63,19 @@ fn open_windows(url: &str) -> bool {
 }
 
 // opens a link in the person's own browser
+// how links open where there's no command for it, which on an iphone the app hands over as it starts
+static OPENER: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+pub fn set_opener(open: fn(&str) -> bool) {
+    let _ = OPENER.set(open);
+}
+
 pub fn open_in_browser(url: &str) -> bool {
     if !is_web_url(url) {
         return false;
+    }
+    if let Some(open) = OPENER.get() {
+        return open(url);
     }
     #[cfg(target_os = "macos")]
     {

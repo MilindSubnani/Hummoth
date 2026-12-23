@@ -1,4 +1,4 @@
-// the shell's side of windows' media controls, keeping the taskbar and other media apps in step with the player
+// the shell's side of the system's media controls, keeping windows' taskbar and the iphone's lock screen in step with the player
 
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,9 @@ pub(crate) struct SmtcState {
     last_sent: Option<Published>,
     // where a seek is heading, shown until the player catches up so windows' bar doesn't snap back
     seek_hold: Option<(f64, Instant)>,
+    // the lock screen only takes a picture from a file, so each cover is saved first; its address, then the file once it's there
+    #[cfg(target_os = "ios")]
+    lock_cover: (String, Option<String>),
 }
 
 // everything windows shows, kept so only real changes are sent
@@ -44,7 +47,7 @@ enum Playing {
 
 impl Shell {
     pub fn start_smtc(&mut self, hwnd: Option<*mut std::ffi::c_void>) {
-        self.smtc.service = hwnd.and_then(|hwnd| SmtcService::start(hwnd, self.wake.clone()));
+        self.smtc.service = if cfg!(windows) && hwnd.is_none() { None } else { SmtcService::start(hwnd, self.wake.clone()) };
         self.sync_smtc();
     }
 
@@ -94,6 +97,10 @@ impl Shell {
                 || prev.cover != next.cover
                 || prev.duration != next.duration
         });
+        #[cfg(target_os = "ios")]
+        if next.playback == Playing::Playing && self.smtc.last_sent.as_ref().is_none_or(|prev| prev.playback != Playing::Playing) {
+            crate::ios::activate();
+        }
         self.smtc.last_sent = Some(next.clone());
         let Some(service) = self.smtc.service.as_mut() else { return };
         if metadata_changed {
@@ -149,6 +156,24 @@ impl Shell {
         actual
     }
 
+    #[cfg(target_os = "ios")]
+    fn lock_cover(&mut self, url: String) -> String {
+        if self.smtc.lock_cover.0 != url {
+            self.smtc.lock_cover = (url.clone(), None);
+            if !url.is_empty() {
+                self.backend.lock_cover(url);
+            }
+        }
+        self.smtc.lock_cover.1.clone().unwrap_or_default()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn accept_lock_cover(&mut self, url: String, file: String) {
+        if self.smtc.lock_cover.0 == url {
+            self.smtc.lock_cover.1 = Some(file);
+        }
+    }
+
     fn smtc_snapshot(&mut self) -> Published {
         let has_track = self.current.is_some();
         let playback = if !has_track || (!self.player.has_song() && self.play.want_now.is_none()) {
@@ -170,6 +195,8 @@ impl Shell {
             ),
             None => (String::new(), String::new(), String::new(), String::new(), None),
         };
+        #[cfg(target_os = "ios")]
+        let cover = self.lock_cover(cover);
         let player_duration = self.player.duration();
         let duration = if player_duration.is_finite() && player_duration > 0.0 {
             player_duration

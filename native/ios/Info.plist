@@ -37,6 +37,11 @@
 	</array>
 	<key>MinimumOSVersion</key>
 	<string>__MIN_IOS__</string>
+	<!-- shows the songs folder in the files app, so songs can be dropped in there too -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIDeviceFamily</key>

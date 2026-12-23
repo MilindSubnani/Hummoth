@@ -294,7 +294,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 }
                 groups.push(extra);
             }
-            if !crate::system::MOBILE {
+            if !cfg!(target_os = "android") {
                 groups.push(vec![Item(Act::ImportLyrics, "lyrics", "Import lyrics")]);
             }
             let mut take_out = Vec::new();

@@ -103,6 +103,9 @@ pub struct LocalMusic {
 
 // a stable id from the file's path, so a device that queued it yesterday still finds it
 pub fn id_for(path: &Path) -> String {
+    // an iphone moves the app's folder when it updates, so only the part inside it counts
+    let home = std::env::var_os("HOME").filter(|_| cfg!(target_os = "ios"));
+    let path = home.and_then(|home| path.strip_prefix(home).ok()).unwrap_or(path);
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in path.to_string_lossy().as_bytes() {
         hash ^= *b as u64;

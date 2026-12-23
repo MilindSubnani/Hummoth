@@ -18,7 +18,9 @@ mod mcp;
 mod mpris;
 mod pages;
 mod shell;
-#[cfg(target_os = "windows")]
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(any(target_os = "windows", target_os = "ios"))]
 mod smtc;
 mod system;
 mod theme;
@@ -784,6 +786,12 @@ impl Running {
             shell.start_smtc(window_hwnd(&window));
             shell
         };
+        #[cfg(target_os = "ios")]
+        let shell = {
+            let mut shell = shell;
+            shell.start_smtc(None);
+            shell
+        };
         Ok(Self {
             window: Some(window),
             surface: Some(surface),
@@ -1496,30 +1504,6 @@ fn toggle_fullscreen(window: &Window) {
         window.set_fullscreen(None);
     } else {
         window.set_fullscreen(Some(Fullscreen::Borderless(None)));
-    }
-}
-
-// the iphone keeps every app in its own folder, so the library goes in its application support, and songs need the playback audio session
-#[cfg(target_os = "ios")]
-mod ios {
-    use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
-
-    pub fn prepare() {
-        if let Some(home) = std::env::var_os("HOME") {
-            let support = std::path::PathBuf::from(home).join("Library").join("Application Support");
-            let _ = std::fs::create_dir_all(&support);
-            std::env::set_var("MOCHY_DATA_DIR", support);
-        }
-        start_audio_session();
-    }
-
-    // playback keeps songs going with the screen locked and through the silent switch, like any music app
-    fn start_audio_session() {
-        let session = unsafe { AVAudioSession::sharedInstance() };
-        if let Some(category) = unsafe { AVAudioSessionCategoryPlayback } {
-            let _ = unsafe { session.setCategory_error(category) };
-        }
-        let _ = unsafe { session.setActive_error(true) };
     }
 }
 

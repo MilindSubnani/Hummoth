@@ -66,7 +66,11 @@ winit = { version = "0.30.13", features = ["android-native-activity"] }
 # on an iphone the music app's audio session keeps songs playing in the background and past the silent switch, and the clipboard is uikit's, all already pulled in by cpal and winit
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSEnumerator", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSValue"] }
+# hears phone calls and headphones come and go, shows the files app's picker, and puts the song on the lock screen
+block2 = "0.6"
+dispatch2 = "0.3"
+souvlaki = { version = "0.9.3", default-features = false }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
 [target.'cfg(windows)'.build-dependencies]
