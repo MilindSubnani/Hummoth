@@ -177,6 +177,14 @@ impl Default for TextSystem {
     }
 }
 
+// what a font file calls itself, none when it isn't one
+pub(crate) fn font_name(bytes: &[u8]) -> Option<String> {
+    let mut db = fontdb::Database::new();
+    db.load_font_data(bytes.to_vec());
+    let face = db.faces().next()?;
+    face.families.first().map(|f| f.0.clone())
+}
+
 impl TextSystem {
     // loads system fonts up front, for headless snapshots and tests that render immediately
     pub fn new() -> Self {

@@ -1749,6 +1749,30 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         )
         .child(section_title("Fine-tuning"))
         .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(section_title("Font"))
+        .child(font_card(shell, ui, dirty))
+}
+
+// the app's own letters, or a font file of someone's own
+fn font_card<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    if ui.clicked(id("ap-font")) {
+        shell.backend.pick_font();
+    }
+    if ui.clicked(id("ap-font-back")) {
+        set_pref(&mut shell.settings, &["appearance", "font"], json!(null));
+        *dirty = true;
+    }
+    let name = pref_str(&shell.settings, &["appearance", "font", "name"], "").to_string();
+    let mut buttons = row().gap(8.0).no_shrink();
+    if !name.is_empty() {
+        buttons = buttons.child(action_pill(ui, id("ap-font-back"), "Use Hummoth's", false, false));
+    }
+    let shown = if name.is_empty() { text("Inter", bold(16.0, TEXT)) } else { text_raw(name, bold(16.0, TEXT).lines(1)) };
+    card_group().child(
+        row().w_full().px(20.0).py(14.0).gap(12.0).align_center()
+            .child(col().grow(1.0).min_w(0.0).gap(3.0).child(shown).child(text("Any .ttf or .otf file works.", font(12.5, TEXT_SECONDARY))))
+            .child(buttons.child(action_pill(ui, id("ap-font"), "Choose a font", false, false))),
+    )
 }
 
 // the app's language: the computer's own, or english, korean, spanish, french, portuguese whatever the computer uses
@@ -1886,6 +1910,7 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                     .child(action_pill(ui, id("st-import"), "Import Backup (.json)", false, false)),
             ),
         )
+        .child(super::backups::section(shell, ui))
 }
 
 // local music

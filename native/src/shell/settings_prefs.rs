@@ -194,6 +194,12 @@ pub(crate) fn pref_value<T: serde::de::DeserializeOwned + Default>(settings: &Ap
     dig(&settings.prefs, path).and_then(|v| T::deserialize(v).ok()).unwrap_or_default()
 }
 
+// the font file someone picked for the whole app
+pub(crate) fn own_font(settings: &AppSettings) -> Option<std::path::PathBuf> {
+    let path = pref_str(settings, &["appearance", "font", "path"], "");
+    (!path.is_empty()).then(|| crate::system::rehome(std::path::Path::new(path)))
+}
+
 pub(crate) fn set_pref(settings: &mut AppSettings, path: &[&str], val: Value) {
     if !settings.prefs.is_object() {
         settings.prefs = json!({});

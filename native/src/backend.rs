@@ -5,6 +5,7 @@ use crate::downloads::{self, DownloadPlaylist, Downloads, FileTarget};
 use crate::importing::{ImportAsk, ImportNews, Importer};
 use mochy_core::integrations::discord::{Activity, Discord, DiscordStatus};
 use mochy_core::integrations::scrobble::{self, Accounts, Listen};
+use mochy_core::backup::{self, Place, Plan};
 use mochy_core::library::{AppSettings, Library, LibrarySnapshot, PendingListen, PlayerSession};
 use mochy_core::modules::{self, Module};
 use mochy_core::profiles::{self, Check, Registry};
@@ -115,6 +116,10 @@ pub enum Reply {
     // the playing song's cover, saved where the lock screen can read it
     #[cfg(target_os = "ios")]
     LockCover { url: String, file: String },
+    // where backups go and how the last one went, and the ones that are there when they were asked for
+    Backup { plan: Plan, files: Option<Result<Vec<String>, String>> },
+    // a font someone picked, its name and where it's kept
+    Font(String, String),
     // a picture picked for the playlist sheet's cover
     PickedPicture(PathBuf),
     // live shows and music videos off the pages of the artists played most
@@ -234,6 +239,16 @@ pub enum CoverPick {
     Picture(PathBuf),
 }
 
+// what the storage page can ask of backups
+pub enum BackupAsk {
+    Look,
+    Now,
+    Set(Plan),
+    Often(u32),
+    PickFolder,
+    Restore(String),
+}
+
 // which lyrics to fetch, the usual (a remembered pick or the best source), a fresh automatic search, or one source in particular
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LyricsPick {
@@ -296,6 +311,8 @@ enum Request {
     SetPlaylistCover { playlist_id: String, cover: Option<String> },
     PickPlaylistCover { playlist_id: String },
     PickPicture,
+    PickFont,
+    Backup(BackupAsk),
     Outputs,
     // a song living on a paired phone, copied into this computer's music folder
     SaveFromDevice(SongItem),
@@ -569,6 +586,22 @@ impl Backend {
                                 let _ = out_bg.send(Reply::LocalTracks { tracks: local_bg.all().await, scanning: false });
                                 wk_bg();
                                 let _ = req_bg.send(Request::LinkState);
+                            }
+                        });
+                    }
+
+                    // backups that are due are made in the background, looked at a minute in and then every half hour
+                    {
+                        let (library, http, out, wake) = (library.clone(), innertube.http.clone(), outgoing.clone(), wake.clone());
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                            loop {
+                                if Plan::read(&library).due(chrono::Utc::now().timestamp_millis()) {
+                                    let _ = backup::run(&library, &http).await;
+                                    let _ = out.send(Reply::Backup { plan: Plan::read(&library), files: None });
+                                    wake();
+                                }
+                                tokio::time::sleep(Duration::from_secs(1800)).await;
                             }
                         });
                     }
@@ -969,6 +1002,15 @@ impl Backend {
                                         }
                                     };
                                     importing.handle(ask, &library, &innertube, tell, saved).await?;
+                                    None
+                                }
+                                Request::PickFont => match crate::system::pick_file("Choose a font", "Fonts", &["ttf", "otf", "ttc"]).await {
+                                    None => None,
+                                    Some(file) => Some(keep_font(&file, &library.data_dir().join("fonts")).map_or_else(|| Reply::Toast("That file isn't a font this app can read.".into()), |(name, path)| Reply::Font(name, path))),
+                                },
+                                Request::Backup(ask) => {
+                                    backup(ask, &library, &innertube.http, &outgoing, &lib_outgoing).await;
+                                    wake();
                                     None
                                 }
                                 Request::PickPicture => {
@@ -1739,6 +1781,14 @@ impl Backend {
     }
 
     // a picture for a playlist that doesn't exist yet, cropped once the playlist is made
+    pub fn pick_font(&self) {
+        let _ = self.requests.send(Request::PickFont);
+    }
+
+    pub fn backup(&self, ask: BackupAsk) {
+        let _ = self.requests.send(Request::Backup(ask));
+    }
+
     pub fn pick_picture(&self) {
         let _ = self.requests.send(Request::PickPicture);
     }
@@ -2348,6 +2398,68 @@ async fn save_picture(name: &str, w: u32, h: u32, pixels: Vec<u8>) -> Option<Str
         return Some("Couldn't save this picture.".into());
     }
     crate::system::hand_over(&file).await.then(|| "Saved the picture.".into())
+}
+
+// a copy of a picked font beside the library, with the name it calls itself, none when it isn't one
+fn keep_font(file: &Path, folder: &Path) -> Option<(String, String)> {
+    const FONT_LIMIT: u64 = 12 * 1024 * 1024;
+    if std::fs::metadata(file).ok()?.len() > FONT_LIMIT {
+        return None;
+    }
+    let name = crate::gfx::font_name(&std::fs::read(file).ok()?)?;
+    std::fs::create_dir_all(folder).ok()?;
+    let kept = folder.join(file.file_name()?);
+    if kept != file {
+        std::fs::copy(file, &kept).ok()?;
+    }
+    Some((name, kept.to_string_lossy().into_owned()))
+}
+
+async fn backup(ask: BackupAsk, library: &Library, http: &reqwest::Client, out: &mpsc::Sender<Reply>, lib_out: &mpsc::Sender<LibraryReply>) {
+    let toast = |words: String| drop(out.send(Reply::Toast(words)));
+    match ask {
+        BackupAsk::Look => {}
+        BackupAsk::Now => match backup::run(library, http).await {
+            Ok(_) => toast("Backed up.".into()),
+            Err(e) => toast(e),
+        },
+        BackupAsk::Often(every_days) => {
+            if let Err(e) = (Plan { every_days, ..Plan::read(library) }).save(library) {
+                toast(e);
+            }
+        }
+        BackupAsk::PickFolder => {
+            if let Some(folder) = crate::system::pick_folder("Choose a folder for backups").await {
+                let plan = Plan { place: Place::Folder { path: folder.to_string_lossy().into_owned() }, every_days: 1, ..Plan::default() };
+                if let Err(e) = plan.save(library) {
+                    toast(e);
+                }
+            }
+        }
+        // a server is asked first, so a wrong password is caught while the form's still there
+        BackupAsk::Set(plan) => match backup::list(http, &plan.place).await.and_then(|_| plan.save(library)) {
+            Ok(()) => {}
+            Err(e) => toast(e),
+        },
+        BackupAsk::Restore(name) => match backup::fetch(http, &Plan::read(library).place, &name).await {
+            Ok(raw) => match library.import_json(&raw).await {
+                Ok(snap) => {
+                    let _ = lib_out.send(LibraryReply::Snapshot(snap));
+                    let _ = out.send(Reply::Settings(library.get_settings().await));
+                    toast("Your backup is back.".into());
+                }
+                Err(e) => toast(format!("Couldn't import that backup ({e}).")),
+            },
+            Err(e) => toast(e),
+        },
+    }
+    let plan = Plan::read(library);
+    let files = (plan.place != Place::Off).then_some(());
+    let files = match files {
+        Some(()) => Some(backup::list(http, &plan.place).await),
+        None => None,
+    };
+    let _ = out.send(Reply::Backup { plan, files });
 }
 
 async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &Wake) {

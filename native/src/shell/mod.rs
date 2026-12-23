@@ -1,6 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
 
 mod alert;
+mod backups;
 mod cover_fade;
 mod devices;
 mod integrations;
@@ -232,6 +233,7 @@ pub struct Shell {
     pub(crate) settings_ui: settings::SettingsUi,
     pub(crate) sound: sound::SoundUi,
     pub(crate) stats: stats::StatsUi,
+    pub(crate) backups: backups::BackupUi,
     // a picture waiting to be drawn and saved, and when it was asked for
     pub(crate) share: Option<share::Share>,
     share_since: Option<f32>,
@@ -427,6 +429,7 @@ impl Shell {
             settings_ui: settings::SettingsUi::default(),
             sound: sound::SoundUi::default(),
             stats: stats::StatsUi::default(),
+            backups: backups::BackupUi::default(),
             share: None,
             share_since: None,
             styles: player_styles::StylesUi::default(),
@@ -881,6 +884,11 @@ impl Shell {
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
+            Reply::Backup { plan, files } => self.backups.accept(plan, files),
+            Reply::Font(name, path) => {
+                settings_prefs::set_pref(&mut self.settings, &["appearance", "font"], serde_json::json!({ "name": name, "path": path }));
+                self.backend.update_settings(self.settings.clone());
+            }
             Reply::Stats(found) => self.stats.found = Some(std::sync::Arc::new(found)),
             Reply::Headphones(found) => self.sound.headphones = Some(found.map(std::sync::Arc::new)),
             Reply::Headphone(name, text) => {
@@ -1513,7 +1521,11 @@ impl Shell {
         );
         let full = ui.flag(id("full-player"), self.full_open, if self.full_open { player::OPEN_SECS } else { player::CLOSE_SECS });
         let full = self.full_progress.unwrap_or(full);
-        self.theme.apply_fonts(text, full > 0.5);
+        // a font of someone's own goes everywhere, and a module's font only where they haven't picked one
+        match settings_prefs::own_font(&self.settings) {
+            Some(font) => text.set_module_fonts(&[font], true),
+            None => self.theme.apply_fonts(text, full > 0.5),
+        }
         self.theme.tick(time, self.current.as_ref().map(|song| song.id.as_str()), full > 0.001, self.playing(), self.current_liked());
         self.wake_by = None;
         self.player.measure_theme_audio((self.theme.has_animation() || player_styles::picked(&self.settings) == player_styles::Style::Tiles) && full > 0.001

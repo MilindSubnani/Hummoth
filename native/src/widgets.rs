@@ -110,6 +110,8 @@ pub struct TextFieldOpts<'a> {
     pub placeholder: &'a str,
     pub max_len: usize,
     pub digits_only: bool,
+    // shows dots in place of what's typed
+    pub secret: bool,
     pub font_size: f32,
     pub height: f32,
     pub radius: f32,
@@ -128,6 +130,7 @@ impl<'a> Default for TextFieldOpts<'a> {
             placeholder: "",
             max_len: 80,
             digits_only: false,
+            secret: false,
             font_size: 13.5,
             height: 40.0,
             radius: 20.0,
@@ -171,11 +174,10 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
         let label = if caret_on { format!("|{placeholder}") } else { placeholder.into_owned() };
         text(label, font(opts.font_size, Color::WHITE.with_alpha(0.42 + 0.08 * focus_t)).tracking(0.0).lines(1))
     } else {
-        let shown = if caret_on && !selected {
-            format!("{value}|")
-        } else {
-            value.clone()
-        };
+        let mut shown = if opts.secret { "•".repeat(value.chars().count()) } else { value.clone() };
+        if caret_on && !selected {
+            shown.push('|');
+        }
         let content = text(
             shown,
             font(opts.font_size, TEXT).tracking(opts.tracking).lines(1),
