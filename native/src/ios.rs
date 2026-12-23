@@ -7,7 +7,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{class, define_class, msg_send, AnyThread, DefinedClass};
 use objc2_avf_audio::{
-    AVAudioSession, AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions,
+    AVAudioSession, AVAudioSessionCategoryPlayAndRecord, AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions,
     AVAudioSessionInterruptionType, AVAudioSessionInterruptionTypeKey, AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReason, AVAudioSessionRouteChangeReasonKey,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL};
@@ -35,6 +35,25 @@ pub fn prepare() {
     let session = unsafe { AVAudioSession::sharedInstance() };
     if let Some(category) = unsafe { AVAudioSessionCategoryPlayback } {
         let _ = unsafe { session.setCategory_error(category) };
+    }
+    activate();
+}
+
+// the small knock under a finger, which only the thread the app draws on may ask for
+pub fn knock() {
+    unsafe {
+        let made: Allocated<AnyObject> = msg_send![class!(UIImpactFeedbackGenerator), alloc];
+        // 0 is the light one
+        let made: Retained<AnyObject> = msg_send![made, initWithStyle: 0isize];
+        let _: () = msg_send![&*made, impactOccurred];
+    }
+}
+
+// an iphone only lets an app hear once it says it records as well as plays, and plays better when it says that no longer
+pub fn hearing(on: bool) {
+    let wanted = if on { unsafe { AVAudioSessionCategoryPlayAndRecord } } else { unsafe { AVAudioSessionCategoryPlayback } };
+    if let Some(category) = wanted {
+        let _ = unsafe { AVAudioSession::sharedInstance().setCategory_error(category) };
     }
     activate();
 }

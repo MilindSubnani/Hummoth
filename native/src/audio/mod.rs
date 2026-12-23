@@ -3,6 +3,7 @@
 mod decode;
 pub mod eq;
 pub mod fx;
+pub mod mic;
 pub mod mixer;
 mod output;
 pub mod stream;

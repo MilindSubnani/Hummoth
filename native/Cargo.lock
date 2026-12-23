@@ -2769,6 +2769,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pinyin",
  "pollster",
+ "regex",
  "reqwest",
  "resvg",
  "rfd",

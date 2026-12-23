@@ -4,7 +4,7 @@ use super::devices;
 use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
     animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality, build_eq_settings,
-    canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, pref_bool, pref_f32, pref_str,
+    canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, pref_bool, pref_value, pref_f32, pref_str,
     romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
 };
 use super::player_styles::{self, Style};
@@ -1556,6 +1556,13 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let (r_bg, f_bg) = toggle_row(ui, id("bh-bg-restrict"), Some("clock"), "Background restriction", bg_restrict);
     let (r_exp, f_exp) = toggle_row(ui, id("bh-exp"), Some("close"), "Hide explicit songs on Home", shell.settings.hide_explicit);
 
+    let no_ai = pref_bool(&shell.settings, &["behavior", "hideAiMusic"], true);
+    let (r_ai, f_ai) = toggle_row(ui, id("bh-ai"), Some("sparkles"), "Leave AI-made music out of suggestions", no_ai);
+    if f_ai {
+        set_pref(&mut shell.settings, &["behavior", "hideAiMusic"], json!(!no_ai));
+        *dirty = true;
+    }
+
     if f_data {
         set_pref(&mut shell.settings, &["behavior", "dataSaver"], json!(!data_saver));
         *dirty = true;
@@ -1577,10 +1584,22 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(r_bg)
         .child(row_divider())
         .child(r_exp)
+        .child(row_divider())
+        .child(r_ai)
         .child(spacer)
         .child(language_row(shell, ui, dirty));
     #[cfg(any(target_os = "linux", windows))]
     let group = tray_rows(shell, ui, dirty, group);
+    #[cfg(target_os = "ios")]
+    let group = {
+        let on = pref_bool(&shell.settings, &["behavior", "haptics"], true);
+        let (row, flipped) = toggle_row(ui, id("bh-haptics"), Some("phone"), "Vibrate on taps", on);
+        if flipped {
+            set_pref(&mut shell.settings, &["behavior", "haptics"], json!(!on));
+            *dirty = true;
+        }
+        group.child(row_divider()).child(row)
+    };
 
     col()
         .w_full()
@@ -1749,8 +1768,60 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         )
         .child(section_title("Fine-tuning"))
         .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(section_title("Home page"))
+        .child(home_card(shell, ui, dirty))
         .child(section_title("Font"))
         .child(font_card(shell, ui, dirty))
+}
+
+// home with or without its big banner, and its rows to hide or move
+fn home_card<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
+    let compact = pref_bool(&shell.settings, &["home", "compact"], false);
+    let (top, flipped) = toggle_row(ui, id("hm-compact"), Some("home"), "Big banner on top", !compact);
+    if flipped {
+        set_pref(&mut shell.settings, &["home", "compact"], json!(!compact));
+        *dirty = true;
+    }
+    let mut layout = crate::pages::sections::Layout { order: pref_value(&shell.settings, &["home", "order"]), hidden: pref_value(&shell.settings, &["home", "hidden"]) };
+    let slots = layout.slots();
+    let mut card = card_group().child(top);
+    let mut moved = None;
+    for (i, (key, name)) in slots.iter().enumerate() {
+        let (up, down, show) = (id_at("hm-up", i), id_at("hm-down", i), id_at("hm-show", i));
+        let shown = !layout.hidden.iter().any(|k| k == key);
+        if ui.clicked(up) && i > 0 {
+            moved = Some((i, i - 1));
+        }
+        if ui.clicked(down) && i + 1 < slots.len() {
+            moved = Some((i, i + 1));
+        }
+        if ui.clicked(show) {
+            if shown {
+                layout.hidden.push(key.to_string());
+            } else {
+                layout.hidden.retain(|k| k != key);
+            }
+            set_pref(&mut shell.settings, &["home", "hidden"], json!(layout.hidden));
+            *dirty = true;
+        }
+        let arrow = |ui: &mut Ui, me: Id, glyph: &'static str, on: bool| {
+            let lit = if on { hover(ui, me) } else { 0.0 };
+            row().id(me).size(30.0, 30.0).radius(15.0).center().no_shrink().bg(Color::WHITE.with_alpha(0.1 * lit)).opacity(if on { 1.0 } else { 0.25 }).child(icon(glyph, 14.0, TEXT_SECONDARY))
+        };
+        let line = row().w_full().h(46.0).px(20.0).gap(4.0).align_center()
+            .child(text(*name, bold(13.5, if shown { TEXT } else { TEXT_SECONDARY })).grow(1.0).min_w(0.0))
+            .child(arrow(ui, up, "up", i > 0))
+            .child(arrow(ui, down, "down", i + 1 < slots.len()))
+            .child(action_pill(ui, show, if shown { "Hide" } else { "Show" }, false, false));
+        card = card.child(row_divider()).child(line);
+    }
+    if let Some((from, to)) = moved {
+        let mut order: Vec<&str> = slots.iter().map(|(key, _)| *key).collect();
+        order.swap(from, to);
+        set_pref(&mut shell.settings, &["home", "order"], json!(order));
+        *dirty = true;
+    }
+    card
 }
 
 // the app's own letters, or a font file of someone's own

@@ -90,6 +90,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
+// whether a tap is felt as well as seen, on a phone that can
+#[cfg(target_os = "ios")]
+pub(crate) fn knocks(settings: &AppSettings) -> bool {
+    settings_prefs::pref_bool(settings, &["behavior", "haptics"], true)
+}
+
 // whether a like here is passed on to the signed in youtube music account
 pub(crate) fn likes_go_to_youtube(settings: &AppSettings) -> bool {
     settings_prefs::pref_bool(settings, &["youtube", "sendLikes"], false)
@@ -244,6 +250,8 @@ pub struct Shell {
     // a picture waiting to be drawn and saved, and when it was asked for
     pub(crate) share: Option<share::Share>,
     share_since: Option<f32>,
+    // the song here waits while the microphone listens for another
+    paused_to_hear: bool,
     pub(crate) styles: player_styles::StylesUi,
     // when something on screen has to change by itself, like a clock's minute, on the ui's own clock
     pub(crate) wake_by: Option<f32>,
@@ -440,6 +448,7 @@ impl Shell {
             together: together::TogetherUi::default(),
             share: None,
             share_since: None,
+            paused_to_hear: false,
             styles: player_styles::StylesUi::default(),
             wake_by: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -530,6 +539,8 @@ impl Shell {
 
     pub(crate) fn apply_settings(&mut self) {
         self.marks = marks::Marks::read(&self.settings);
+        let layout = crate::pages::sections::Layout { order: settings_prefs::pref_value(&self.settings, &["home", "order"]), hidden: settings_prefs::pref_value(&self.settings, &["home", "hidden"]) };
+        self.home.set_layout(layout, settings_prefs::pref_bool(&self.settings, &["home", "compact"], false));
         crate::i18n::set_choice(settings_prefs::language(&self.settings));
         crate::theme::set_cover_rounding(settings_prefs::pref_f32(&self.settings, &["appearance", "coverRadius"], 14.0));
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
@@ -892,6 +903,24 @@ impl Shell {
             Reply::PickedPicture(path) => self.playlist_form.picked(path),
             #[cfg(target_os = "ios")]
             Reply::LockCover { url, file } => self.accept_lock_cover(url, file),
+            Reply::Heard(result) => {
+                self.search.hearing = false;
+                if std::mem::take(&mut self.paused_to_hear) {
+                    self.resume_or_retry();
+                }
+                match result {
+                    Ok(Some(song)) => {
+                        let query = format!("{} {}", song.title, song.artist);
+                        self.toast(format!("That's {} by {}.", song.title, song.artist));
+                        self.tab = Tab::Search;
+                        self.close_route();
+                        self.close_artist();
+                        self.snapshot_search(query.trim());
+                    }
+                    Ok(None) => self.toast("Nobody knows that one. Try again closer to the sound.".into()),
+                    Err(trouble) => self.toast(trouble),
+                }
+            }
             Reply::Speakers(found) => self.play_on.found(found),
             Reply::Cast(result) => self.accept_cast(result),
             Reply::Room(way) => self.accept_room(way),
@@ -2269,6 +2298,15 @@ impl Shell {
                         SearchAction::LoadMore { query, filter, token } => self.backend.search_more(&query, filter, &token, hide_explicit),
                         SearchAction::Suggest(q) => self.backend.search_suggestions(&q, hide_explicit),
                         SearchAction::Moods => self.backend.moods(),
+                        SearchAction::Hear => {
+                            // the song playing here would be the one it hears
+                            self.paused_to_hear = self.playing() && self.steer.is_none();
+                            if self.paused_to_hear {
+                                self.pause_playback();
+                            }
+                            self.search.hearing = true;
+                            self.backend.hear();
+                        }
                         SearchAction::PrefetchMoodCovers { browse_id, params } => self.backend.mood_covers(&browse_id, params.as_deref()),
                         SearchAction::OpenCategory { browse_id, params, title, color } => {
                             self.backend.category(&browse_id, params.as_deref());

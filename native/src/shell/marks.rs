@@ -1,6 +1,6 @@
 // what someone changed on a song by hand, and the songs and artists they don't want suggested, laid over everything youtube sends (the phone's SongEdits.kt and BlockedArtists.kt)
 
-use super::settings_prefs::{blur_enabled, pref_value, set_pref};
+use super::settings_prefs::{blur_enabled, pref_bool, pref_value, set_pref};
 use super::sheet::{panel, scrim, TILE};
 use super::Shell;
 use crate::backend::Reply;
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 // a song as it was changed, and as it was before, for putting it back
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,6 +29,21 @@ pub(crate) struct Marks {
     // channel id, or the name in small letters for an artist without one, to the name shown in settings
     artists: HashMap<String, String>,
     songs: HashMap<String, String>,
+    // whether songs that say they're made by ai stay out of what's suggested
+    no_ai: bool,
+}
+
+// the words ai music goes by in its own titles, the phone's list
+fn says_ai(text: &str) -> bool {
+    static WORDS: OnceLock<regex::Regex> = OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(ai[\s-]*(covers?|generated|made|music|songs?|remix|version|voice|vocals?|singer|sung)|a\.i\.\s*(covers?|generated|music|songs?)|suno\s*(ai|v\d+)|udio|riffusion|mubert|(made|created|generated|produced|composed|sung)\s*(with|by|using|in)\s*(ai|suno|udio))\b",
+            r"|[(\[【]\s*(ai|suno|udio)\s*[)\]】]|#(ai|aimusic|aisongs?|aicovers?|aigenerated|suno|sunoai|udio)\b|\bai\s*(カバー|歌ってみた|翻唱|커버)"
+        ))
+        .expect("ai words")
+    });
+    words.is_match(text)
 }
 
 fn artist_key(artist: &ArtistRef) -> String {
@@ -36,7 +52,7 @@ fn artist_key(artist: &ArtistRef) -> String {
 
 impl Marks {
     pub fn read(settings: &AppSettings) -> Self {
-        Self { edits: pref_value(settings, &["songEdits"]), artists: pref_value(settings, &["blockedArtists"]), songs: pref_value(settings, &["notRecommended"]) }
+        Self { edits: pref_value(settings, &["songEdits"]), artists: pref_value(settings, &["blockedArtists"]), songs: pref_value(settings, &["notRecommended"]), no_ai: pref_bool(settings, &["behavior", "hideAiMusic"], true) }
     }
 
     pub fn wear(&self, song: &mut SongItem) {
@@ -59,16 +75,20 @@ impl Marks {
         !self.artists.is_empty() && artists.iter().any(|a| self.artists.contains_key(&artist_key(a)) || self.artists.values().any(|name| name.eq_ignore_ascii_case(&a.name)))
     }
 
+    fn ai(&self, title: &str, artists: &[ArtistRef]) -> bool {
+        self.no_ai && (says_ai(title) || artists.iter().any(|a| says_ai(&a.name)))
+    }
+
     pub fn unwanted(&self, song: &SongItem) -> bool {
-        self.songs.contains_key(&song.id) || self.blocks(&song.artists)
+        self.songs.contains_key(&song.id) || self.blocks(&song.artists) || self.ai(&song.title, &song.artists) || song.album.as_ref().is_some_and(|a| self.ai(&a.name, &[]))
     }
 
     fn unwanted_item(&self, item: &YTItem) -> bool {
         match item {
             YTItem::Song(song) => self.unwanted(song),
-            YTItem::Album(album) => self.blocks(&album.artists),
+            YTItem::Album(album) => self.blocks(&album.artists) || self.ai(&album.title, &album.artists),
+            YTItem::Playlist(list) => self.no_ai && says_ai(&list.title),
             YTItem::Artist(artist) => self.artists.contains_key(&artist.id),
-            _ => false,
         }
     }
 
@@ -90,7 +110,7 @@ impl Marks {
 
     // goes over an answer before anything keeps it, only what's suggested loses songs and what was asked for keeps them all
     pub fn polish(&self, reply: &mut Reply) {
-        if self.edits.is_empty() && self.artists.is_empty() && self.songs.is_empty() {
+        if !self.no_ai && self.edits.is_empty() && self.artists.is_empty() && self.songs.is_empty() {
             return;
         }
         match reply {
@@ -149,10 +169,12 @@ impl Marks {
 
     // the library as home shows it, without what isn't wanted there
     pub fn suggestions(&self, mut snapshot: LibrarySnapshot) -> LibrarySnapshot {
+        // songs played here on purpose are only left out when they were blocked by name
+        let blocked = |s: &SongItem| self.songs.contains_key(&s.id) || self.blocks(&s.artists);
         for list in [&mut snapshot.recent_songs, &mut snapshot.forgotten_favorites, &mut snapshot.gacha_pool] {
-            list.retain(|s| !self.unwanted(s));
+            list.retain(|s| !blocked(s));
         }
-        snapshot.on_repeat = snapshot.on_repeat.filter(|s| !self.unwanted(s));
+        snapshot.on_repeat = snapshot.on_repeat.filter(|s| !blocked(s));
         snapshot
     }
 
@@ -407,6 +429,16 @@ mod tests {
         let mut saved = Reply::Session(Some(mochy_core::library::PlayerSession { queue: vec![song("a", "Ann")], index: 0, position: 0.0, title: None }));
         marks.polish(&mut saved);
         assert!(matches!(saved, Reply::Session(Some(s)) if s.queue[0].title == "Mine"));
+    }
+
+    #[test]
+    fn ai_music_is_known_by_its_own_words() {
+        for title in ["Hello (AI Cover)", "Made with Suno", "Night drive [ai]", "lofi #aimusic"] {
+            assert!(says_ai(title), "{title}");
+        }
+        for title in ["Ai Se Eu Te Pego", "AI", "Paid in Full", "Audio", "Said I Made It"] {
+            assert!(!says_ai(title), "{title}");
+        }
     }
 
     #[test]

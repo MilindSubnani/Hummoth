@@ -2,7 +2,7 @@
 
 use super::artwork::CoverStyle;
 use super::hero::{Hero, HeroAction, Personal};
-use super::sections::{self, Look, Own, Row};
+use super::sections::{self, Layout, Look, Own, Row};
 use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
@@ -29,6 +29,9 @@ pub struct Home {
     // built once when the feed, library or recommendations change, never inside a frame
     rows: Vec<Row>,
     rows_built: bool,
+    layout: Layout,
+    // only a greeting on top in place of the big banner
+    pub compact: bool,
 }
 
 // home's recommendation rows by kind as they arrive, put in the phone's order, and the video rows from the artists played most
@@ -51,6 +54,16 @@ impl Home {
             recommended: Recommended::default(),
             rows: Vec::new(),
             rows_built: false,
+            layout: Layout::default(),
+            compact: false,
+        }
+    }
+
+    pub fn set_layout(&mut self, layout: Layout, compact: bool) {
+        self.compact = compact;
+        if self.layout != layout {
+            self.layout = layout;
+            self.rebuild_rows();
         }
     }
 
@@ -122,6 +135,7 @@ impl Home {
             _ => &[],
         };
         self.rows = arrange_rows(sections, self.library.as_ref(), &self.recommended);
+        self.layout.apply(&mut self.rows);
         self.rows_built = true;
     }
 
@@ -168,8 +182,12 @@ impl Home {
                 self.rows.iter().enumerate().map(|(i, row)| shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref())),
             ),
             Feed::Ready(home) => {
-                let hero_h = Hero::height(viewport_h);
-                let hero = self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time);
+                let hero_h = if self.compact { frame.top + 60.0 } else { Hero::height(viewport_h) };
+                let hero = if self.compact {
+                    div().w_full().h(hero_h).no_shrink().pad(frame.top, frame.gutter, 0.0, frame.content_x).child(text(self.hero.greeting.clone(), bold(30.0, TEXT).tracking(-0.04)))
+                } else {
+                    self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time)
+                };
                 // only build shelves overlapping the viewport plus a generous overscan, replacing far ones with exact-height spacers
                 let vis_top = scroll_y - 360.0;
                 let vis_bot = scroll_y + viewport_h + 360.0;

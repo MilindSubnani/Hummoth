@@ -48,6 +48,65 @@ pub enum Kind {
     Feed(usize),
 }
 
+// home's rows as someone can arrange them, in the order they come by themselves, each with its place in the settings and its name
+pub const SLOTS: [(&str, &str); 12] = [
+    ("recent", "Recently played"),
+    ("pinned", "Pinned"),
+    ("mostPlayed", "Most played"),
+    ("picks", "Recommendations"),
+    ("community", "From the community"),
+    ("history", "History"),
+    ("live", "Live shows"),
+    ("playlists", "Your playlists"),
+    ("forgotten", "Don't forget these songs"),
+    ("videos", "Music videos"),
+    ("hits", "All time hits"),
+    ("feed", "From YouTube Music"),
+];
+
+impl Kind {
+    fn slot(self) -> &'static str {
+        match self {
+            Kind::RecentlyPlayed => "recent",
+            Kind::Pinned => "pinned",
+            Kind::MostPlayed => "mostPlayed",
+            Kind::Category(_) => "picks",
+            Kind::Community => "community",
+            Kind::History => "history",
+            Kind::LiveShows => "live",
+            Kind::YourPlaylists => "playlists",
+            Kind::DontForget => "forgotten",
+            Kind::MusicVideos => "videos",
+            Kind::AllTimeHits => "hits",
+            Kind::Feed(_) => "feed",
+        }
+    }
+}
+
+// the order someone put home's rows in and the ones they took off, both empty until they do
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
+impl Layout {
+    // every slot in the order it's shown, ones newer than the saved order at the end
+    pub fn slots(&self) -> Vec<(&'static str, &'static str)> {
+        let mut slots = SLOTS.to_vec();
+        slots.sort_by_key(|(key, _)| self.order.iter().position(|k| k == key).unwrap_or(usize::MAX));
+        slots
+    }
+
+    pub fn apply(&self, rows: &mut Vec<Row>) {
+        rows.retain(|r| !self.hidden.iter().any(|k| k == r.kind.slot()));
+        if !self.order.is_empty() {
+            let slots = self.slots();
+            rows.sort_by_key(|r| slots.iter().position(|(key, _)| *key == r.kind.slot()));
+        }
+    }
+}
+
 // how a row asks to be drawn, auto leaves it to shelves.rs which picks from what's in it
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {

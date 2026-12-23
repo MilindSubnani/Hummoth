@@ -118,6 +118,8 @@ pub enum Reply {
     // the playing song's cover, saved where the lock screen can read it
     #[cfg(target_os = "ios")]
     LockCover { url: String, file: String },
+    // the song playing nearby, none when nobody knows it
+    Heard(Result<Option<mochy_core::recognise::Heard>, String>),
     // the network speakers around, and one that's being played on or why it can't be
     Speakers(Vec<cast::Speaker>),
     Cast(Result<Casting, String>),
@@ -340,6 +342,8 @@ enum Request {
     PickPlaylistCover { playlist_id: String },
     PickPicture,
     PickFont,
+    // names the song playing nearby
+    Hear,
     FindSpeakers,
     Cast(cast::Speaker),
     Backup(BackupAsk),
@@ -1058,6 +1062,22 @@ impl Backend {
                                         });
                                         RoomWay { line, heard, code, local }
                                     })))
+                                }
+                                Request::Hear => {
+                                    let heard = tokio::task::spawn_blocking(|| {
+                                        #[cfg(target_os = "ios")]
+                                        crate::ios::hearing(true);
+                                        let heard = crate::audio::mic::listen(Duration::from_secs(10));
+                                        #[cfg(target_os = "ios")]
+                                        crate::ios::hearing(false);
+                                        heard.map(|(sound, channels, rate)| mochy_core::recognise::fit(&sound, channels, rate))
+                                    });
+                                    let result = match heard.await {
+                                        Ok(Ok(sound)) => mochy_core::recognise::name(&innertube.http, sound).await,
+                                        Ok(Err(e)) => Err(e),
+                                        Err(e) => Err(e.to_string()),
+                                    };
+                                    Some(Reply::Heard(result))
                                 }
                                 Request::FindSpeakers => Some(Reply::Speakers(cast::find(&innertube.http).await)),
                                 Request::Cast(speaker) => Some(Reply::Cast(cast::Live::open(48_000).await.map(|live| {
@@ -1846,6 +1866,10 @@ impl Backend {
     // a picture for a playlist that doesn't exist yet, cropped once the playlist is made
     pub fn pick_font(&self) {
         let _ = self.requests.send(Request::PickFont);
+    }
+
+    pub fn hear(&self) {
+        let _ = self.requests.send(Request::Hear);
     }
 
     pub fn find_speakers(&self) {

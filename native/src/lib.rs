@@ -1042,6 +1042,10 @@ impl Running {
 
     // after a tap or a scroll the finger is gone, so nothing should stay lit as if a mouse rested there, and the keyboard follows the text field
     fn after_touch_frame(&mut self, window: &Window) {
+        #[cfg(target_os = "ios")]
+        if self.ui.clicked_rect().is_some() && shell::knocks(&self.shell.settings) {
+            ios::knock();
+        }
         if self.lift_pointer && self.finger.is_none() && self.fling.is_none() {
             self.lift_pointer = false;
             self.ui.input.left();

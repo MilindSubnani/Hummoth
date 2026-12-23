@@ -56,6 +56,8 @@ pub struct SearchPage {
     pub shown: Option<(String, usize)>,
     pub results: Option<Result<SearchOutcome, String>>,
     pub loading: bool,
+    // the microphone is listening for a song
+    pub hearing: bool,
     pub loading_more: bool,
     pub filter: usize,
     pub moods: Option<Result<Vec<MoodSection>, String>>,
@@ -87,6 +89,8 @@ pub enum SearchAction {
     LoadMore { query: String, filter: &'static str, token: String },
     Suggest(String),
     Moods,
+    // names the song playing nearby
+    Hear,
     PrefetchMoodCovers { browse_id: String, params: Option<String> },
     OpenCategory { browse_id: String, params: Option<String>, title: String, color: Color },
     CloseCategory,
@@ -237,6 +241,27 @@ impl SearchPage {
         if changed {
             self.typed_at = now;
         }
+        let hear = id("search-hear");
+        if ui.clicked(hear) && !self.hearing {
+            actions.push(SearchAction::Hear);
+        }
+        let lit = hover(ui, hear);
+        // breathes while it listens
+        let glow = if self.hearing { 0.35 + 0.25 * (now * 4.0).sin() } else { 0.0 };
+        if self.hearing {
+            ui.keep_moving();
+        }
+        let listen = row()
+            .id(hear)
+            .h(42.0)
+            .px(14.0)
+            .gap(8.0)
+            .radius(21.0)
+            .no_shrink()
+            .align_center()
+            .bg(SURFACE.lerp(SURFACE_HOVER, lit).lerp(Color::hex(0xff5a5f), glow))
+            .child(icon("mic", 16.0, TEXT))
+            .child_if(self.hearing, || text("Listening…", bold(13.0, TEXT)));
 
         let mut forced_submit = submitted;
         self.handle_interactive_clicks(ui, history, now, &mut forced_submit, &mut actions);
@@ -300,7 +325,7 @@ impl SearchPage {
         let this: &'a Self = self;
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
         let title = text("Search", bold(26.0, TEXT));
-        let search_bar = div().w_full().max_w(560.0).child(field);
+        let search_bar = row().w_full().max_w(620.0).gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(field)).child(listen);
         let mut body = col().w_full().gap(16.0).child(title).child(search_bar);
         let mode_fade = fade_progress(ui, this.mode_at, 0.22);
         if query.is_empty() {

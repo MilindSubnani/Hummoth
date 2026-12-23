@@ -210,7 +210,7 @@ impl Gacha {
 }
 
 pub struct Hero {
-    greeting: String,
+    pub greeting: String,
     cards: Vec<HeroCard>,
     pool: Vec<SongItem>,
     index: usize,
