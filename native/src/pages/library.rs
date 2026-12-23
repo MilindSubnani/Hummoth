@@ -325,8 +325,8 @@ fn stats_card<'a>(covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32
     for entry in recap.top_songs.iter().take(5) {
         let art = covers.get(&entry.song.thumbnail, 52.0, 52.0);
         let tile = match art {
-            Some(img) => crate::ui::image(img).size(52.0, 52.0).radius(10.0),
-            None => div().size(52.0, 52.0).radius(10.0).bg(SURFACE_HOVER),
+            Some(img) => crate::ui::image(img).size(52.0, 52.0).radius(crate::theme::cover_corner(10.0)),
+            None => div().size(52.0, 52.0).radius(crate::theme::cover_corner(10.0)).bg(SURFACE_HOVER),
         };
         stack = stack.child(tile.stroke(2.0, SURFACE));
     }
@@ -414,8 +414,8 @@ fn song_list<'a>(
             *action = LibraryAction::Menu(YTItem::Song(song.clone()));
         }
         let art = match covers.get(&song.thumbnail, 40.0, 40.0) {
-            Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
-            None => div().size(40.0, 40.0).radius(8.0).bg(SURFACE).no_shrink(),
+            Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(crate::theme::cover_corner(8.0)).no_shrink(),
+            None => div().size(40.0, 40.0).radius(crate::theme::cover_corner(8.0)).bg(SURFACE).no_shrink(),
         };
         let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
         let dur = song.duration.filter(|&d| d > 0).map(|d| format!("{}:{:02}", d / 60, d % 60));
@@ -481,7 +481,7 @@ fn new_tile<'a>(ui: &mut Ui) -> El<'a> {
         .child(
             col()
                 .size(ART_SIZE, ART_SIZE)
-                .radius(ART_RADIUS)
+                .radius(crate::theme::cover_corner(ART_RADIUS))
                 .center()
                 .stroke(1.0, BORDER_SUBTLE)
                 .child(row().size(40.0, 40.0).radius(20.0).center().bg(SURFACE.lerp(SURFACE_HOVER, lit)).child(icon("plus", 16.0, TEXT))),

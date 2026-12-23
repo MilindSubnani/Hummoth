@@ -552,10 +552,10 @@ fn track_list<'a>(
             None
         };
         let thumb = match art {
-            Some(img) => image(img).size(40.0, 40.0).radius(8.0).no_shrink(),
+            Some(img) => image(img).size(40.0, 40.0).radius(crate::theme::cover_corner(8.0)).no_shrink(),
             None => row()
                 .size(40.0, 40.0)
-                .radius(8.0)
+                .radius(crate::theme::cover_corner(8.0))
                 .center()
                 .no_shrink()
                 .bg(SURFACE)
@@ -666,10 +666,10 @@ fn albums_grid<'a>(
         let art_id = members.iter().find(|&&idx| tracks[idx].has_art).map(|&idx| format!("local-art:{}", tracks[idx].id));
         let art = art_id.as_deref().and_then(|u| covers.get(u, ART_SIZE, ART_SIZE));
         let cover = match art {
-            Some(img) => image(img).size(ART_SIZE, ART_SIZE).radius(ART_RADIUS),
+            Some(img) => image(img).size(ART_SIZE, ART_SIZE).radius(crate::theme::cover_corner(ART_RADIUS)),
             None => row()
                 .size(ART_SIZE, ART_SIZE)
-                .radius(ART_RADIUS)
+                .radius(crate::theme::cover_corner(ART_RADIUS))
                 .center()
                 .bg(SURFACE)
                 .child(icon("album", 36.0, TEXT_TERTIARY)),
@@ -729,10 +729,10 @@ fn album_detail<'a>(
 
     let art_id = members.iter().find(|&&idx| tracks[idx].has_art).map(|&idx| format!("local-art:{}", tracks[idx].id));
     let cover = match art_id.as_deref().and_then(|u| covers.get(u, 112.0, 112.0)) {
-        Some(img) => image(img).size(112.0, 112.0).radius(12.0).no_shrink(),
+        Some(img) => image(img).size(112.0, 112.0).radius(crate::theme::cover_corner(12.0)).no_shrink(),
         None => row()
             .size(112.0, 112.0)
-            .radius(12.0)
+            .radius(crate::theme::cover_corner(12.0))
             .center()
             .no_shrink()
             .bg(SURFACE)

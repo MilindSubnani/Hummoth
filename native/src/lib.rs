@@ -1805,6 +1805,20 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
             }
         }
     }
+    if let Some(style) = value("--style") {
+        shell.snapshot_style(style);
+    }
+    if flag("--play-local") {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !shell.snapshot_play_local() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            draw(&mut ui, &mut shell, time - 2.0);
+        }
+        while (shell.waiting() || !shell.player.has_song()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            draw(&mut ui, &mut shell, time - 2.0);
+        }
+    }
     if flag("--fake-words") {
         shell.fake_word_timing();
     }

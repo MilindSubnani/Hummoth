@@ -175,7 +175,7 @@ fn playlist_view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, playlist: &Dow
 
 fn cover<'a>(covers: &mut super::Covers<'_>, file: Option<&str>, fallback: &'static str, size: f32) -> El<'a> {
     let art = file.and_then(|file| covers.get(file, size, size));
-    div().size(size, size).no_shrink().radius(8.0).clip().center().bg(Color::WHITE.with_alpha(0.06))
+    div().size(size, size).no_shrink().radius(crate::theme::cover_corner(8.0)).clip().center().bg(Color::WHITE.with_alpha(0.06))
         .child(match art {
             Some(art) => image(art).size(size, size),
             None => icon(fallback, 20.0, TEXT_SECONDARY),

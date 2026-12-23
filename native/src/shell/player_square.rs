@@ -49,7 +49,7 @@ impl Card {
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, stage: &Stage, card: &Card) {
     let Stage { w, h, url, song, anim, controls_vis, .. } = *stage;
-    let (s, side) = (scene.scale(), card.side);
+    let (s, side, corner) = (scene.scale(), card.side, crate::theme::cover_corner(RADIUS));
     scene.fill(Rect::new(0.0, 0.0, w, h), 0.0, Color::BLACK.with_alpha(SHADE));
 
     // the card rises with the transport the same way the edge to edge look's title settles
@@ -61,17 +61,17 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let pose = shell.theme.entrance(false, anim);
     scene.push_transform(pose.scale, (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5), (pose.x, pose.y));
     scene.push_opacity(pose.opacity);
-    scene.soft(rect.translate(0.0, 18.0), RADIUS, 44.0, Color::BLACK.with_alpha(0.42));
+    scene.soft(rect.translate(0.0, 18.0), corner, 44.0, Color::BLACK.with_alpha(0.42));
     if still.gap() > 0.001 && live_fade < 0.999 {
-        scene.fill(rect, RADIUS, SURFACE);
+        scene.fill(rect, corner, SURFACE);
     }
     if live_fade < 0.999 {
-        still.draw(scene, rect, RADIUS, 1.0);
+        still.draw(scene, rect, corner, 1.0);
     }
     if let Some(cv) = live.filter(|_| live_fade > 0.001) {
-        scene.image(cv, rect, RADIUS, live_fade);
+        scene.image(cv, rect, corner, live_fade);
     }
-    scene.stroke(rect, RADIUS, 0.75, Color::WHITE.with_alpha(0.08));
+    scene.stroke(rect, corner, 0.75, Color::WHITE.with_alpha(0.08));
     scene.pop_opacity();
     scene.pop_transform();
 

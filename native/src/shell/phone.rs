@@ -117,8 +117,8 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let (title, artist) = song.as_ref().map(|s| (s.title.clone(), s.artist_names())).unwrap_or_default();
     let cover = song.as_ref().and_then(|s| shell.covers(scale).get(&s.thumbnail, 40.0, 40.0));
     let art = match cover {
-        Some(c) => image(c).size(40.0, 40.0).radius(10.0),
-        None => row().size(40.0, 40.0).radius(10.0).center().no_shrink().bg(SURFACE).child(icon("music", 16.0, TEXT_SECONDARY)),
+        Some(c) => image(c).size(40.0, 40.0).radius(crate::theme::cover_corner(10.0)),
+        None => row().size(40.0, 40.0).radius(crate::theme::cover_corner(10.0)).center().no_shrink().bg(SURFACE).child(icon("music", 16.0, TEXT_SECONDARY)),
     };
     // while the song is still arriving the cover dims and breathes instead of showing a spinner
     let breath = ui.flag(id("mini-buffering"), shell.buffering(), 0.3);

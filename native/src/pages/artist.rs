@@ -243,8 +243,8 @@ impl ArtistView {
             _ => ("Nothing new yet".to_string(), String::new(), None),
         };
         let art = match cover.as_deref().and_then(|u| covers.get(u, 72.0, 72.0)) {
-            Some(img) => image(img).size(72.0, 72.0).radius(10.0).no_shrink(),
-            None => div().size(72.0, 72.0).radius(10.0).bg(SURFACE_HOVER).no_shrink(),
+            Some(img) => image(img).size(72.0, 72.0).radius(crate::theme::cover_corner(10.0)).no_shrink(),
+            None => div().size(72.0, 72.0).radius(crate::theme::cover_corner(10.0)).bg(SURFACE_HOVER).no_shrink(),
         };
         let latest = col()
             .id(me)

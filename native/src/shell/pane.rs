@@ -189,8 +189,8 @@ fn queue<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         let url = shell.backend.downloads.song_cover(&next);
         let cover = shell.covers(scale).get(&url, 40.0, 40.0);
         let art = match cover {
-            Some(c) => image(c).size(40.0, 40.0).radius(8.0),
-            None => div().size(40.0, 40.0).no_shrink().radius(8.0).bg(SURFACE),
+            Some(c) => image(c).size(40.0, 40.0).radius(crate::theme::cover_corner(8.0)),
+            None => div().size(40.0, 40.0).no_shrink().radius(crate::theme::cover_corner(8.0)).bg(SURFACE),
         };
         let shift = ui.reorder_shift(&drag, k, id(&next.id), QUEUE_PITCH);
         let lifted = drag.lifts(k);

@@ -169,16 +169,17 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     let still = cover_fade::cover(ui, id("fpp-cover"), &url, anim, |u| shell.images.get(&shell.backend, u, side, side, s));
     let live = shell.yt_video_image.or(shell.canvas_image);
     let live_fade = ui.flag(sub(id("fpp-canvas-fade"), id(&song_key)), live.is_some(), if anim { 0.45 } else { 0.0 });
+    let corner = crate::theme::cover_corner(16.0);
     scene.push_opacity(shown);
     scene.soft(rect.translate(0.0, 16.0), 18.0, 36.0, Color::BLACK.with_alpha(0.5));
     if still.gap() > 0.001 && live.is_none() {
-        scene.fill(rect, 16.0, SURFACE);
+        scene.fill(rect, corner, SURFACE);
     }
     if live_fade < 0.999 {
-        still.draw(scene, rect, 16.0, 1.0);
+        still.draw(scene, rect, corner, 1.0);
     }
     if let Some(cv) = live.filter(|_| live_fade > 0.001) {
-        scene.image(cv, rect, 16.0, live_fade);
+        scene.image(cv, rect, corner, live_fade);
     }
     scene.pop_opacity();
 
@@ -219,8 +220,8 @@ fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
     let Some(song) = shell.current.clone() else { return };
     let cover = shell.covers(scene.scale()).get(&song.thumbnail, HEADER_H, HEADER_H);
     let art = match cover {
-        Some(c) => image(c).size(HEADER_H, HEADER_H).radius(10.0),
-        None => div().size(HEADER_H, HEADER_H).no_shrink().radius(10.0).bg(SURFACE),
+        Some(c) => image(c).size(HEADER_H, HEADER_H).radius(crate::theme::cover_corner(10.0)),
+        None => div().size(HEADER_H, HEADER_H).no_shrink().radius(crate::theme::cover_corner(10.0)).bg(SURFACE),
     };
     let source = (shell.lyrics_open && !shell.queue_open).then(|| lyrics_menu::chip(ui, id("fp-lyrics-src"), pane::source_name(shell)));
     let head = row()

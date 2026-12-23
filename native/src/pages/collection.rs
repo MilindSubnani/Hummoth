@@ -179,11 +179,11 @@ impl CollectionPage {
 
         let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
         let cover_box = match cover_img {
-            Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(12.0).stroke(1.0, BORDER_SUBTLE),
+            Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(crate::theme::cover_corner(12.0)).stroke(1.0, BORDER_SUBTLE),
             None => row()
                 .size(cover_size, cover_size)
                 .no_shrink()
-                .radius(12.0)
+                .radius(crate::theme::cover_corner(12.0))
                 .center()
                 .bg(SURFACE)
                 .stroke(1.0, BORDER_SUBTLE)
@@ -247,7 +247,7 @@ impl CollectionPage {
                         .gap(NAME_GAP)
                         .align_center()
                         .child(div().w(INDEX_W).no_shrink())
-                        .child(div().size(THUMB, THUMB).radius(8.0).bg(SURFACE))
+                        .child(div().size(THUMB, THUMB).radius(crate::theme::cover_corner(8.0)).bg(SURFACE))
                         .child(block(180.0))
                 };
                 list.children((0..10).map(skeleton))
@@ -284,7 +284,7 @@ impl CollectionPage {
                     let art = div()
                         .size(THUMB, THUMB)
                         .no_shrink()
-                        .radius(8.0)
+                        .radius(crate::theme::cover_corner(8.0))
                         .bg(SURFACE)
                         .clip()
                         .child_opt(thumb.map(|t| image(t).size(THUMB, THUMB)))

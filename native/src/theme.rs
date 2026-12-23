@@ -24,6 +24,18 @@ pub const GLASS_BLUR: f32 = 18.0;
 pub const GLASS_SATURATION: f32 = 1.2;
 pub const GLASS_TINT: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0, 0.80);
 
+// how round covers are, as a share of how they were drawn, which the cover rounding setting moves
+static COVER_ROUNDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0f32.to_bits());
+
+// 14 is the setting's middle, where every cover keeps the corners it was designed with
+pub fn set_cover_rounding(setting: f32) {
+    COVER_ROUNDING.store((setting / 14.0).clamp(0.0, 2.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn cover_corner(designed: f32) -> f32 {
+    designed * f32::from_bits(COVER_ROUNDING.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 // 3-pane bento shell measurements
 pub const OUTER_GAP: f32 = 8.0;
 pub const PANEL_RADIUS: f32 = 12.0;

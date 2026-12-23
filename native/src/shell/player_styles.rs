@@ -562,13 +562,13 @@ fn poster(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let a = c.area;
     // a great circle of the cover swung in from the corner, with the words beside it or under it
     let (center, r, line, side) = if c.upright() {
-        let unit = a.w.min(a.h * 0.6);
+        let unit = a.w.min((a.h - CONTROLS_H - 130.0) / 1.2);
         let top = a.y + unit * 1.2;
         ((a.x + unit * 0.13, a.y + unit * 0.02), unit * 1.14, Rect::new(a.x + 28.0, top, a.w - 56.0, (a.bottom() - CONTROLS_H - top - 12.0).max(60.0)), Rect::new(a.x + 28.0, a.bottom() - CONTROLS_H, a.w - 56.0, CONTROLS_H))
     } else {
         let from = a.x + (a.h * 1.06).max(a.w * 0.5);
         let width = (a.right() - from - a.w * 0.05).max(240.0);
-        ((a.x + a.h * 0.04, a.y + a.h * 0.3), a.h * 0.953, Rect::new(from, a.y + a.h * 0.13, width, a.h - CONTROLS_H - a.h * 0.13 - 96.0), Rect::new(from, a.bottom() - CONTROLS_H - 74.0, width.min(480.0), CONTROLS_H))
+        ((a.x + a.h * 0.04, a.y + a.h * 0.3), a.h * 0.953, Rect::new(from, a.y + a.h * 0.13, width, a.h - CONTROLS_H - a.h * 0.13 - 96.0), Rect::new(from, a.bottom() - CONTROLS_H - 74.0, width.min(a.right() - from - 100.0).min(480.0), CONTROLS_H))
     };
     let circle = Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0);
     let seen = Rect::new(a.x.min(0.0), 0.0, center.0 + r - a.x.min(0.0), center.1 + r);
@@ -685,7 +685,7 @@ fn video(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
             }
         }
     }
-    let foot = Rect::new(full.x, full.bottom() - 330.0, full.w, 330.0);
+    let foot = Rect::new(full.x, c.scene.height() - 330.0, full.w, 330.0);
     let shown = c.awake;
     c.scene.fill(foot, 0.0, Fill::Linear { from: (0.0, foot.y), to: (0.0, foot.bottom()), start: Color::TRANSPARENT, end: Color::BLACK.with_alpha(0.75 * shown) });
     let width = (a.w - 56.0).min(620.0);

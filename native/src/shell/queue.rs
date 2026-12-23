@@ -114,7 +114,7 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
     let art = div()
         .size(THUMB, THUMB)
         .no_shrink()
-        .radius(8.0)
+        .radius(crate::theme::cover_corner(8.0))
         .bg(SURFACE)
         .clip()
         .child_opt(picture.map(|p| image(p).size(THUMB, THUMB)))

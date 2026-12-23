@@ -497,6 +497,7 @@ impl Shell {
 
     pub(crate) fn apply_settings(&mut self) {
         crate::i18n::set_choice(settings_prefs::language(&self.settings));
+        crate::theme::set_cover_rounding(settings_prefs::pref_f32(&self.settings, &["appearance", "coverRadius"], 14.0));
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
         self.player.set_eq(settings_prefs::build_eq_settings(&self.settings));
         self.player.set_fx(sound::fx_settings(&self.settings));
@@ -1406,6 +1407,23 @@ impl Shell {
             _ => None,
         };
         found.map(|song| self.pick(song)).is_some()
+    }
+
+    // snapshots only, plays the songs in the local music folders once they've been read
+    pub fn snapshot_play_local(&mut self) -> bool {
+        let songs: Vec<SongItem> = self.local.tracks.iter().map(|track| track.song()).collect();
+        let found = !songs.is_empty();
+        if found {
+            self.play_list(songs, 0);
+        }
+        found
+    }
+
+    // snapshots only, shows the player in one of its looks
+    pub fn snapshot_style(&mut self, key: &str) {
+        if let Some((style, ..)) = player_styles::STYLES.iter().find(|s| s.1 == key) {
+            player_styles::pick(self, *style);
+        }
     }
 
     // snapshots only, opens the first artist the search found
