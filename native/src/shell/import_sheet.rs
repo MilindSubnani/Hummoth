@@ -16,7 +16,7 @@ use mochy_core::youtube::models::SongItem;
 const WIDTH: f32 = 460.0;
 const HEIGHT: f32 = 560.0;
 // the steps without a list
-const SHORT: f32 = 350.0;
+const SHORT: f32 = 380.0;
 const PAD: f32 = 20.0;
 const BUTTON_H: f32 = 44.0;
 const COVER: f32 = 56.0;
@@ -257,7 +257,7 @@ fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
         shell.backend.import(ImportAsk::File);
         next = Stage::Looking;
     }
-    let mut body = col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(field);
+    let mut body = col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(field.no_shrink());
     if let Some(trouble) = &shell.import_sheet.trouble {
         body = body.child(text(crate::i18n::tr(trouble.clone().into()), font(12.5, Color::hex(0xff9d8a))));
     }

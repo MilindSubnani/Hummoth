@@ -206,9 +206,14 @@ impl LibraryPage {
             .gap(10.0)
             .margin(16.0, 0.0, 0.0, 0.0)
             .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
-            .child(super::downloads::button(ui, id("library-downloads"), "Downloads"))
-            .child(super::downloads::button(ui, id("lib-import"), "Import"))
-            .child(new_btn);
+            .child(
+                row()
+                    .gap(10.0)
+                    .align_center()
+                    .child(super::downloads::button(ui, id("library-downloads"), "Downloads"))
+                    .child(super::downloads::button(ui, id("lib-import"), "Import"))
+                    .child(new_btn),
+            );
         page = page.child(header_row).child(toolbar);
         let Some(snap) = &this.snapshot else {
             return (div().w_full().h_full().child(page.child(skeleton_grid())), action);
