@@ -20,7 +20,7 @@ Hummoth keeps its own data folder, so it can sit beside Mochy without touching i
 ## Good to know
 
 - **Listen together over the internet** needs a room server that everyone can reach. [mochy-server](https://github.com/ryukeicii/mochy-server) runs for free on Cloudflare, or on any computer with Docker. Rooms on the same Wi-Fi need nothing.
-- **Hummoth DJ** works everything out on your own device. It can't hear the room, so the energy slider and the Drop, Build up, Next and Keep this buttons are how you tell it. It doesn't work in a Listen together room.
+- **Hummoth DJ** works everything out on your own device. It can't hear the room, so the energy slider and the Drop, Build up, Next and Keep this buttons are how you tell it. Songs run into each other so the change is hard to notice: long even blends, tempos that meet halfway, and a semitone up or down when the keys would rub. Turn on "Big DJ moves between songs" for echoes, risers and backspins. It doesn't work in a Listen together room.
 - **Signing in to YouTube Music** is optional and on Windows only. The sign-in is kept in a file on your computer and only sent to YouTube Music.
 - **Naming a song nearby** listens for ten seconds when you press the microphone. Only a fingerprint of the sound goes to Shazam, never the recording or where you are.
 - **Backups** never include your passwords for the server they go to, or your YouTube Music sign-in.

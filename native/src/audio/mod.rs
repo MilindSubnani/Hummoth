@@ -321,8 +321,12 @@ impl Player {
     }
 
     // the song that follows, brought in the way the dj planned it
-    pub fn queue_mix(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, mix: crate::dj::plan::Mix, tone: (f32, f32)) {
-        self.queue(Song { source, duration, gain: evening(loudness_db), mix: Some(decode::Mixed { mix, tone }) });
+    // level is how much louder this song is where they meet, in db
+    pub fn queue_mix(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, mix: crate::dj::plan::Mix, tone: (f32, f32), level: f32) {
+        let gain = evening(loudness_db);
+        let ours = self.current.as_ref().map_or(1.0, |s| s.gain);
+        let trim = (level + 20.0 * (ours / gain).log10()).clamp(-5.0, 5.0);
+        self.queue(Song { source, duration, gain, mix: Some(decode::Mixed { mix, tone, trim }) });
     }
 
     fn queue(&mut self, song: Song) {

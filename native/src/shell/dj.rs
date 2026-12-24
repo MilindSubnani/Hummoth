@@ -21,14 +21,15 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 // songs loaded and heard ahead of the playing one, so there's a choice of what follows
-const AHEAD: usize = 4;
+const AHEAD: usize = 8;
 // the queue keeps this many to come, filled with similar songs
-pub(super) const QUEUE_AHEAD: usize = 6;
-const LOADING: usize = 2;
+pub(super) const QUEUE_AHEAD: usize = 10;
+const LOADING: usize = 3;
 // the speaker is half a second behind the decoder, and the plan takes a moment
 const SOONEST: f64 = 1300.0;
-// how long the last chance to mix is before a song ends
-const LAST_CALL: f64 = 25_000.0;
+// a plan has to be made this long before the hand-over, for a long blend and a tempo eased toward it unheard, and this long at the very latest
+const LAST_CALL: f64 = 55_000.0;
+const VERY_LAST_CALL: f64 = 25_000.0;
 // set lengths in minutes, 0 plays on until it's stopped
 const LENGTHS: [u32; 4] = [30, 60, 120, 0];
 
@@ -143,6 +144,11 @@ impl Shell {
 
     fn dj_parts(&self) -> bool {
         pref_bool(&self.settings, &["dj", "bestParts"], true)
+    }
+
+    // moves meant to be heard, off unless they're asked for
+    fn dj_tricks(&self) -> bool {
+        pref_bool(&self.settings, &["dj", "tricks"], false)
     }
 
     fn dj_wild(&self) -> f32 {
@@ -394,7 +400,7 @@ impl Shell {
         // whatever was wanted, it has to be still to come and before the song is over
         let from = from.max(soonest + 2.0 * beat).min((ends - 8000.0).max(soonest));
         let to = to.max(from + 16.0 * beat).min(ends.max(from));
-        Wish { earliest: soonest, swap: (from, to), parts, wild, urge: self.dj.urge, recent: self.dj.moves.clone() }
+        Wish { earliest: soonest, swap: (from, to), parts, wild, tricks: self.dj_tricks(), urge: self.dj.urge, recent: self.dj.moves.clone() }
     }
 
     fn dj_think(&mut self, current: &SongItem, ahead: &[SongItem], position: f64) {
@@ -406,7 +412,9 @@ impl Shell {
         let wish = self.dj_wish(&out, position);
         let keeps = self.dj_keeps_order();
         // with time in hand it waits until it has heard them all, so the order is the best one
-        let hurry = self.dj.urge.is_some() || wish.swap.0 - position < LAST_CALL;
+        // songs whose beats can meet are worth waiting a little longer for
+        let left = wish.swap.0 - position;
+        let hurry = self.dj.urge.is_some() || left < VERY_LAST_CALL || left < LAST_CALL && (keeps || ready.iter().any(|(_, _, h)| plan::locks(&out, h)));
         if !hurry && if keeps { ready[0].0 != 0 } else { ready.len() < ahead.len() } {
             return;
         }
@@ -423,7 +431,7 @@ impl Shell {
             .collect();
         let (tell, choice) = channel();
         std::thread::spawn(move || {
-            let best = options.into_iter().map(|(id, h, extra)| (plan::follows(&out, &h, energy) + extra, id, h)).max_by(|a, b| a.0.total_cmp(&b.0));
+            let best = options.into_iter().map(|(id, h, extra)| (plan::follows(&out, &h, energy, wish.tricks) + extra, id, h)).max_by(|a, b| a.0.total_cmp(&b.0));
             let _ = tell.send(best.map(|(_, id, h)| (id, plan::plan(&out, &h, &wish))));
         });
         self.dj.planning = Some(choice);
@@ -441,7 +449,9 @@ impl Shell {
         // a song that comes without youtube's own measure is evened out by what was heard, which reads about a db over it
         let loudness = self.settings.normalize_volume.then(|| song.loudness_db.unwrap_or(f64::from(heard.loud_db) + 13.0));
         self.queued_stream_meta = Some(song.meta);
-        self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard));
+        // the two are brought level where they meet
+        let level = self.dj.song.as_ref().and_then(|s| self.dj.of(s)).map_or(0.0, |ours| ours.level_around(mix.swap_at(), 12_000.0) - heard.level_around(mix.in_cue + 3000.0, 12_000.0));
+        self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard), level);
         self.play.queued_id = Some(id.clone());
         self.dj.next = Some(Next { id, mix });
     }
@@ -462,7 +472,7 @@ impl Shell {
         self.dj.on = true;
         self.dj.song = Some(now.id.clone());
         self.dj.shelf.insert(next.id.clone(), Playable { buffer: StreamBuffer::new(), duration: None, loudness_db: None, meta: Default::default() });
-        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::BassSwap, length: 16.0, swap: 8.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0 } });
+        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0 } });
         self.current = Some(now.clone());
         self.queue = songs;
     }
@@ -522,8 +532,8 @@ fn choices<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         lengths = lengths.child(action_pill(ui, me, name, false, minutes == length));
     }
     let mut body = col().w_full().gap(10.0).child(lengths);
-    for (name, title, on) in [("bestParts", "Play only the best parts", shell.dj_parts()), ("keepOrder", "Keep my order", shell.dj_keeps_order())] {
-        let (el, flipped) = toggle_row(ui, id(if name == "bestParts" { "dj-parts" } else { "dj-order" }), None, title, on);
+    for (i, (name, title, on)) in [("bestParts", "Play only the best parts", shell.dj_parts()), ("tricks", "Big DJ moves between songs", shell.dj_tricks()), ("keepOrder", "Keep my order", shell.dj_keeps_order())].into_iter().enumerate() {
+        let (el, flipped) = toggle_row(ui, id_at("dj-toggle", i), None, title, on);
         if flipped {
             save(shell, name, json!(!on));
             if shell.dj.on && !shell.dj_locked() {
@@ -594,7 +604,7 @@ fn door<'a>(shell: &mut Shell, ui: &mut Ui) -> (El<'a>, f32) {
         .child(pills)
         .child(energy(shell, ui))
         .child(choices(shell, ui));
-    (body, if shell.phone { 520.0 } else { 476.0 } + rows * 44.0)
+    (body, if shell.phone { 552.0 } else { 508.0 } + rows * 44.0)
 }
 
 // the song's energy as bars, lit up to where it is, with a mark where the next one comes in

@@ -5,9 +5,9 @@ use std::f32::consts::PI;
 
 const BLOCK: usize = 32;
 const HISTORY_SECS: usize = 8;
-// where the two songs together are held, a little under full
-const CEILING: f32 = 0.85;
-const KNEE: f32 = 0.89;
+// where the two songs together are held, so near full that one loud song by itself isn't turned down as a mix begins
+const CEILING: f32 = 0.97;
+const KNEE: f32 = 0.95;
 // so a dying echo never turns into numbers the processor is slow with
 const TINY: f32 = 1e-20;
 
@@ -117,8 +117,8 @@ pub struct Side {
     echo_tone: [f32; 2],
     echo_low: [f32; 2],
     room: Room,
-    // gliding toward each block's knobs: gain, low, mid, echo, reverb, width, noise, pan
-    now: Option<[f32; 8]>,
+    // gliding toward each block's knobs: gain, low, mid, echo, reverb, width, noise, pan, high
+    now: Option<[f32; 9]>,
     pub peak: f32,
     duck: f32,
 }
@@ -184,7 +184,7 @@ impl Side {
 
     fn block(&mut self, sound: &mut [f32], beat: f32, beat_frames: f32, partner: f32, dry: f32, k: &Knobs) {
         let rate = self.rate;
-        let goal = [k.gain, k.low, k.mid, k.echo, k.reverb, k.width, k.noise, k.pan];
+        let goal = [k.gain, k.low, k.mid, k.echo, k.reverb, k.width, k.noise, k.pan, k.high];
         let mut now = self.now.unwrap_or(goal);
         let glide = 4.0 * 2.0 / sound.len() as f32;
         let hz = 20.0 * 10f32.powf(k.bass_cut.clamp(0.0, 1.0));
@@ -266,7 +266,7 @@ impl Side {
                 }
                 let low = self.low_band[side].run(*v).0;
                 let high = self.high_band[side].run(*v).2;
-                *v = low * now[1] + (*v - low - high) * now[2] + high;
+                *v = low * now[1] + (*v - low - high) * now[2] + high * now[8];
                 *v = self.low_cut[side].run(*v).2;
                 *v = self.high_cut[side].run(*v).0;
                 let first = self.bass_cut[side][0].run(*v).2;
@@ -326,29 +326,84 @@ pub fn limit(x: f32) -> f32 {
     (KNEE + (1.0 - KNEE) * over / (1.0 + over)).copysign(x)
 }
 
-// plays a song faster or slower at its own pitch, in short overlapping pieces laid where they line up best
+// plays a song faster or slower without its pitch following, or moves the pitch on purpose
+// the song runs untouched and only now and then skips or repeats a few milliseconds where it matches itself, so there's far less to hear than in one rebuilt from small pieces
 #[derive(Default)]
 pub struct Stretch {
     held: Vec<f32>,
-    out: Vec<f32>,
-    // where the last piece would carry on, and where the song should be by now, in held frames
+    // where it's playing from, and where it should be by now, in held frames
     tail: usize,
     want: f64,
+    since: usize,
     ended: bool,
+    // frames waiting to be read at another pitch, and how far into them it is
+    pitched: Vec<f32>,
+    at: f64,
 }
 
 impl Stretch {
     pub fn is_empty(&self) -> bool {
-        self.held.len() / 2 <= self.tail && self.out.is_empty()
+        self.held.len() / 2 <= self.tail && self.pitched.is_empty()
     }
 
     // exactly this many frames, less only at the end of the song
-    pub fn pull(&mut self, frames: usize, speed: f32, rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>) -> Vec<f32> {
-        let hop = rate as usize / 50;
-        let reach = rate as usize / 125;
-        while self.out.len() < frames * 2 {
-            let steady = (speed - 1.0).abs() < 1e-4;
-            let need = if steady { self.tail + 1 } else { self.tail.max(self.want as usize + reach) + hop + 1 };
+    pub fn pull(&mut self, frames: usize, speed: f32, pitch: f32, rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>) -> Vec<f32> {
+        if (pitch - 1.0).abs() < 1e-5 {
+            // what was waiting goes first, so going back to the song's own pitch skips nothing
+            let mut out = self.pitched.split_off(self.pitched.len().min(self.at.round() as usize * 2));
+            (self.pitched, self.at) = (Vec::new(), 0.0);
+            let left = frames.saturating_sub(out.len() / 2);
+            self.run(&mut out, left, speed, rate, &mut more);
+            if out.len() > frames * 2 {
+                self.pitched = out.split_off(frames * 2);
+            }
+            return out;
+        }
+        if self.pitched.is_empty() {
+            self.at = 1.0;
+            let mut first = Vec::new();
+            self.run(&mut first, 1, speed / pitch, rate, &mut more);
+            self.pitched = first.repeat(2);
+        }
+        let need = (self.at + frames as f64 * f64::from(pitch)) as usize + 3;
+        let short = need.saturating_sub(self.pitched.len() / 2);
+        let mut waiting = std::mem::take(&mut self.pitched);
+        self.run(&mut waiting, short, speed / pitch, rate, &mut more);
+        let have = waiting.len() / 2;
+        let mut out = Vec::with_capacity(frames * 2);
+        while out.len() < frames * 2 && self.at as usize + 2 < have && self.at >= 1.0 {
+            let (i, f) = (self.at as usize, self.at.fract() as f32);
+            for side in 0..2 {
+                let p: [f32; 4] = std::array::from_fn(|n| waiting[(i + n - 1) * 2 + side]);
+                let c1 = 0.5 * (p[2] - p[0]);
+                let c2 = p[0] - 2.5 * p[1] + 2.0 * p[2] - 0.5 * p[3];
+                let c3 = 0.5 * (p[3] - p[0]) + 1.5 * (p[1] - p[2]);
+                out.push(((c3 * f + c2) * f + c1) * f + p[1]);
+            }
+            self.at += f64::from(pitch);
+        }
+        if self.ended && out.len() < frames * 2 {
+            return out;
+        }
+        let gone = (self.at as usize).saturating_sub(1).min(have);
+        waiting.drain(..gone * 2);
+        self.at -= gone as f64;
+        self.pitched = waiting;
+        out
+    }
+
+    // adds frames at a speed, at the pitch they have
+    fn run(&mut self, out: &mut Vec<f32>, frames: usize, speed: f32, rate: u32, more: &mut impl FnMut() -> Option<Vec<f32>>) {
+        let (blend, reach) = (rate as usize * 12 / 1000, rate as usize / 125);
+        let off = (speed - 1.0).abs();
+        // about five thousandths of a second drift by between two joins
+        let every = ((0.005 / off.max(1e-6)).clamp(0.02, 0.12) * rate as f32) as usize;
+        let goal = out.len() + frames * 2;
+        while out.len() < goal {
+            let steady = off < 1e-4;
+            let join = !steady && self.since >= every;
+            let room = (goal - out.len()) / 2;
+            let need = if join { self.tail.max(self.want as usize + reach) + blend + 1 } else { self.tail + room };
             while self.held.len() / 2 < need && !self.ended {
                 match more() {
                     Some(sound) => self.held.extend_from_slice(&sound),
@@ -359,22 +414,25 @@ impl Stretch {
             if have <= self.tail {
                 break;
             }
-            if steady || have < need {
-                let take = (have - self.tail).min(frames - self.out.len() / 2);
-                self.out.extend_from_slice(&self.held[self.tail * 2..(self.tail + take) * 2]);
-                self.tail += take;
-                self.want = self.tail as f64;
-            } else {
-                let from = self.lined_up(hop, reach);
-                for i in 0..hop {
-                    let t = i as f32 / hop as f32;
-                    for side in 0..2 {
-                        let (a, b) = (self.held[(self.tail + i) * 2 + side], self.held[(from + i) * 2 + side]);
-                        self.out.push(a + (b - a) * t);
-                    }
+            if join && have >= need {
+                let from = self.lined_up(blend, reach);
+                // laid over what plays next, which is then taken from the new place
+                let old = self.held[self.tail * 2..(self.tail + blend) * 2].to_vec();
+                for (i, (b, a)) in self.held[from * 2..].iter_mut().zip(old).enumerate() {
+                    *b = a + (*b - a) * (i / 2) as f32 / blend as f32;
                 }
-                self.tail = from + hop;
-                self.want += f64::from(speed) * hop as f64;
+                self.tail = from;
+                self.since = 0;
+                continue;
+            }
+            let take = (have - self.tail).min(room).min(if steady || join { usize::MAX } else { every - self.since });
+            out.extend_from_slice(&self.held[self.tail * 2..(self.tail + take) * 2]);
+            self.tail += take;
+            if steady {
+                (self.want, self.since) = (self.tail as f64, 0);
+            } else {
+                self.want += f64::from(speed) * take as f64;
+                self.since += take;
             }
             let done = self.tail.min((self.want as usize).saturating_sub(reach));
             if done > rate as usize {
@@ -383,8 +441,6 @@ impl Stretch {
                 self.want -= done as f64;
             }
         }
-        let rest = self.out.split_off((frames * 2).min(self.out.len()));
-        std::mem::replace(&mut self.out, rest)
     }
 
     // the start near where the song should be that carries on most like the last piece would have, coarsely first and then to the frame
@@ -452,17 +508,17 @@ mod tests {
             let t = i as f32 / RATE as f32;
             0.3 * (2.0 * PI * 220.0 * t).sin() + if i % (RATE as usize / 2) < 96 { 0.6 } else { 0.0 }
         }).collect());
-        for speed in [1.06f32, 0.94] {
+        for (speed, pitch) in [(1.06f32, 1.0f32), (0.94, 1.0), (1.0, 1.0595), (0.97, 0.9439)] {
             let mut stretch = Stretch::default();
             let mut chunks = song.chunks(1777 * 2).map(<[f32]>::to_vec);
             let mut out = Vec::new();
             while out.len() < RATE as usize * 2 * 9 {
-                out.extend(stretch.pull(512, speed, RATE, || chunks.next()));
+                out.extend(stretch.pull(512, speed, pitch, RATE, || chunks.next()));
             }
             // still 220 hz, counted by the times it crosses zero away from the clicks
             let left: Vec<f32> = out.iter().step_by(2).copied().collect();
             let crossings = left.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 / (left.len() as f32 / RATE as f32);
-            assert!((crossings - 220.0).abs() < 4.0, "{speed}: {crossings}");
+            assert!((crossings - 220.0 * pitch).abs() < 4.0, "{speed} {pitch}: {crossings}");
             // the clicks come sooner or later by exactly the speed
             let clicks: Vec<usize> = (1..left.len()).filter(|i| (left[*i] - left[i - 1]).abs() > 0.1).collect();
             let firsts: Vec<usize> = clicks.iter().enumerate().filter(|(n, c)| *n == 0 || **c - clicks[n - 1] > 8000).map(|(_, c)| *c).collect();
@@ -475,7 +531,7 @@ mod tests {
         // at its own speed nothing is touched at all
         let mut plain = Stretch::default();
         let mut chunks = song.chunks(999 * 2).map(<[f32]>::to_vec);
-        assert_eq!(plain.pull(20_000, 1.0, RATE, || chunks.next()), song[..40_000]);
+        assert_eq!(plain.pull(20_000, 1.0, 1.0, RATE, || chunks.next()), song[..40_000]);
     }
 
     #[test]

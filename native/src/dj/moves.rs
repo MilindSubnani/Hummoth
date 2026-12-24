@@ -22,6 +22,7 @@ pub struct Knobs {
     pub resonance: f32,
     pub low: f32,
     pub mid: f32,
+    pub high: f32,
     // 1 is the bass gone, for the side that doesn't own the low end
     pub bass_cut: f32,
     pub echo: f32,
@@ -39,7 +40,7 @@ pub struct Knobs {
 
 impl Default for Knobs {
     fn default() -> Self {
-        Self { gain: 1.0, low_cut: 0.0, high_cut: OPEN, resonance: 0.707, low: 1.0, mid: 1.0, bass_cut: 0.0, echo: 0.0, echo_beats: 0.75, echo_again: 0.45, echo_tone: 0.6, reverb: 0.0, reverb_size: 0.84, pan: 0.0, width: 1.0, noise: 0.0, noise_hz: 1000.0, deck: Deck::Live }
+        Self { gain: 1.0, low_cut: 0.0, high_cut: OPEN, resonance: 0.707, low: 1.0, mid: 1.0, high: 1.0, bass_cut: 0.0, echo: 0.0, echo_beats: 0.75, echo_again: 0.45, echo_tone: 0.6, reverb: 0.0, reverb_size: 0.84, pan: 0.0, width: 1.0, noise: 0.0, noise_hz: 1000.0, deck: Deck::Live }
     }
 }
 
@@ -53,6 +54,8 @@ pub enum Use {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Move {
+    // long and even, the one nobody should notice
+    Seamless,
     SilkBlend,
     BassSwap,
     FilterSweep,
@@ -76,11 +79,12 @@ pub enum Move {
 
 use Move::*;
 
-pub const PICKED: [Move; 17] = [SilkBlend, BassSwap, FilterSweep, HarmonicGlide, FarAway, Dampen, EchoOut, VocalHandoff, DropCut, HighPassLift, Backspin, LoopRoll, RiserBuild, ThunderDrop, TapeStop, PowerDown, Downlifter];
+pub const PICKED: [Move; 18] = [Seamless, SilkBlend, BassSwap, FilterSweep, HarmonicGlide, FarAway, Dampen, EchoOut, VocalHandoff, DropCut, HighPassLift, Backspin, LoopRoll, RiserBuild, ThunderDrop, TapeStop, PowerDown, Downlifter];
 
 impl Move {
     pub fn name(self) -> &'static str {
         match self {
+            Seamless => "Seamless blend",
             SilkBlend => "Smooth blend",
             BassSwap => "Bass swap",
             FilterSweep => "Filter sweep",
@@ -104,7 +108,7 @@ impl Move {
 
     // only for songs whose beats lock together
     pub fn needs_beat(self) -> bool {
-        matches!(self, BassSwap | HarmonicGlide | DropCut)
+        matches!(self, Seamless | BassSwap | HarmonicGlide | DropCut)
     }
 
     // brings the next song in once this one is gone, a drop
@@ -115,6 +119,7 @@ impl Move {
     // lengths that suit it, in beats
     pub fn lengths(self) -> &'static [usize] {
         match self {
+            Seamless => &[16, 32, 64],
             BassSwap => &[8, 16, 32],
             HarmonicGlide | RiserBuild => &[16, 32],
             EchoOut | VocalHandoff | Backspin | TapeStop => &[4, 8],
@@ -145,7 +150,13 @@ impl Move {
 
     // the beat the bass changes hands and the next song's landing is heard
     pub fn swap(self, length: usize) -> usize {
-        if self.drops() { length } else { length - (length / 2).min(8) }
+        if self.drops() {
+            length
+        } else if self == Seamless {
+            length / 2
+        } else {
+            length - (length / 2).min(8)
+        }
     }
 
     pub fn knobs(self, incoming: bool, beat: f32, length: f32, swap: f32, quick: bool) -> Knobs {
@@ -155,6 +166,15 @@ impl Move {
         // sends stop the moment the song has gone, only what's already ringing carries on
         let fed = || cut_at(beat, length + 0.01).max(0.0);
         match (self, incoming) {
+            (Seamless, _) => {
+                // each part of the sound changes hands on its own, hats first and then the body, and what one song gives up the other takes, so the whole never gets louder, quieter or thinner
+                let (high, body) = (smooth(ramp(p, 0.0, 0.6)), smooth(ramp(p, 0.2, 0.8)));
+                let hand = if incoming { fade_in } else { fade_out };
+                (k.high, k.mid, k.low) = (hand(high), hand(body), hand(smooth(ramp(p, 0.3, 0.7))));
+                if !incoming {
+                    k.gain = 1.0 - ramp(beat, length - 0.5, length);
+                }
+            }
             (SilkBlend, false) => {
                 k.gain = if beat <= swap { 1.0 } else { fade_out(ramp(beat, swap, length)) };
                 k.high_cut = sweep(ramp(beat, swap, length).powf(0.8), OPEN, 1600.0);
@@ -322,7 +342,8 @@ impl Move {
         }
         // only one kick at a time, the low end changes hands over the half beat that ends on the swap
         if !self.drops() {
-            let handed = ramp(beat, swap - 0.5, swap);
+            // and over a whole bar when nobody should notice
+            let handed = if self == Seamless { ramp(beat, swap - 2.0, swap + 2.0) } else { ramp(beat, swap - 0.5, swap) };
             k.bass_cut = if incoming { 1.0 - handed } else { handed };
         }
         if incoming && beat < 0.0 {

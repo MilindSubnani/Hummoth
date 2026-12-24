@@ -40,8 +40,9 @@ pub struct Heard {
     pub dance: f32,
     pub bass_weight: f32,
     pub brightness: f32,
-    // how loud its louder parts are, in db
+    // how loud its louder parts are, and the loudest second that energy counts down from, in db
     pub loud_db: f32,
+    pub peak_db: f32,
 }
 
 // a stretch of steady beats, beat n falls at first + n * period
@@ -76,6 +77,11 @@ impl Heard {
 
     pub fn energy_around(&self, ms: f64, window: f64) -> f32 {
         average(&self.energy, ms, window)
+    }
+
+    // how loud it really is around a moment, in db
+    pub fn level_around(&self, ms: f64, window: f64) -> f32 {
+        self.peak_db - 24.0 * (1.0 - self.energy_around(ms, window))
     }
 
     pub fn bass_around(&self, ms: f64, window: f64) -> f32 {
@@ -309,6 +315,7 @@ impl Listener {
             brightness: of_loud(&bright),
             vocal: self.voices(seconds),
             loud_db,
+            peak_db: peak,
             beats,
             energy,
             bass,
