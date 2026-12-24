@@ -145,6 +145,7 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "Cover rounding", keywords: "corner radius artwork", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Auto-advance Home hero", keywords: "hero carousel", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animated ambient backdrop", keywords: "background colors", cat: Category::Appearance, sub: None },
+    SearchEntry { title: "Colours from the playing song", keywords: "color theme cover black dark tint", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Blur", keywords: "glass frosted", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Blur quality", keywords: "blur ultra low high gpu smooth blocky", cat: Category::Appearance, sub: None },
     SearchEntry { title: "Animations", keywords: "motion springs", cat: Category::Appearance, sub: None },

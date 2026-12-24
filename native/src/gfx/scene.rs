@@ -1,6 +1,7 @@
 // one frame's drawing, recorded in order so the renderer can plan every pass before it touches the gpu
 
 use super::geom::{Color, Rect};
+use crate::look::Look;
 use super::renderer::ImageId;
 use super::runtime::ShaderEffect;
 use super::text::{GlyphSlot, TextStyle, TextSystem};
@@ -14,6 +15,8 @@ pub(crate) const KIND_GLYPH: f32 = 5.0;
 pub(crate) const KIND_COLOR_GLYPH: f32 = 6.0;
 pub(crate) const KIND_GLYPH_SWEEP: f32 = 7.0;
 pub(crate) const KIND_IMAGE_RAMP: f32 = 8.0;
+pub(crate) const KIND_ARC: f32 = 9.0;
+pub(crate) const KIND_STRING: f32 = 10.0;
 
 // far enough out that no clip never cuts anything, near enough that f32 keeps its precision
 const NO_CLIP: [f32; 4] = [-1.0e6, -1.0e6, 1.0e6, 1.0e6];
@@ -247,6 +250,21 @@ pub struct Backdrop {
     pub(crate) clip: [f32; 4],
 }
 
+// a string held at both ends that ripples up to at, and is pulled aside there by a finger
+#[derive(Clone, Copy, Debug)]
+pub struct PluckedString {
+    pub x0: f32,
+    pub at: f32,
+    pub y: f32,
+    // how high its ripples are, where they've got to, and how tightly they sit (radians a point)
+    pub wave: f32,
+    pub phase: f32,
+    pub ripple: f32,
+    // how far the finger has pulled it, and how wide that bend is
+    pub pull: f32,
+    pub spread: f32,
+}
+
 // one glyph of a line for code that draws text a glyph at a time, with its byte in the text, its wrapped line, where it sits and how far it advances
 pub struct GlyphAt {
     pub start: usize,
@@ -361,6 +379,8 @@ impl Xf {
 
 pub struct Scene {
     pub background: Color,
+    // the playing song's colours, which every grey drawn while they're on is turned into
+    pub look: Option<Look>,
     pub(crate) scale: f32,
     pub(crate) quads: Vec<Quad>,
     pub(crate) cmds: Vec<Cmd>,
@@ -385,6 +405,7 @@ impl Scene {
     pub fn new() -> Self {
         Self {
             background: Color::BLACK,
+            look: None,
             scale: 1.0,
             quads: Vec::new(),
             cmds: Vec::new(),
@@ -527,7 +548,7 @@ impl Scene {
         let laid = text.layout(s, style, scale);
         let ox = (x * scale).round() as i32;
         let oy = (y * scale).round() as i32;
-        let color = style.color.premul();
+        let color = self.ink(style.color);
         let (clip, clip_radius) = self.clip();
         let (mask_size, color_size) = (text.mask_size() as f32, text.color_size() as f32);
         for g in &laid.glyphs {
@@ -573,13 +594,13 @@ impl Scene {
             let rect = [px + (gx - px) * k + wanted.dx * scale, py + (gy - py) * k + wanted.dy * scale, w * k, h * k];
             let (u, v) = ((slot.x as f32 - 0.5) / mask_size, (slot.y as f32 - 0.5) / mask_size);
             let (kind, color2, grad) = match wanted.sweep {
-                Some((from, to, end)) => (KIND_GLYPH_SWEEP, end.premul(), [ox + from * scale, 0.0, ox + to * scale, 0.0]),
+                Some((from, to, end)) => (KIND_GLYPH_SWEEP, self.ink(end), [ox + from * scale, 0.0, ox + to * scale, 0.0]),
                 None => (KIND_GLYPH, [0.0; 4], [0.0; 4]),
             };
             let quad = Quad {
                 rect,
                 radii: [0.0; 4],
-                color: wanted.color.premul(),
+                color: self.ink(wanted.color),
                 color2,
                 grad,
                 uv: [u, v, u + w / mask_size, v + h / mask_size],
@@ -630,7 +651,7 @@ impl Scene {
         let quad = Quad {
             rect: [x - 0.5, y - 0.5, w, h],
             radii: [0.0; 4],
-            color: color.premul(),
+            color: self.ink(color),
             color2: [0.0; 4],
             grad: [0.0; 4],
             uv: [u, v, u + w / atlas, v + h / atlas],
@@ -708,18 +729,69 @@ impl Scene {
         Rect::new(r[0], r[1], r[2], r[3]).scaled(1.0 / self.scale)
     }
 
+    // a colour as the gpu takes it, in the song's colours when they're on
+    fn ink(&self, color: Color) -> [f32; 4] {
+        self.look.map_or(color, |look| look.paint(color)).premul()
+    }
+
+    // part of a ring with round ends, half as wide an angle either side of mid (radians, 0 to the right, clockwise)
+    pub fn arc(&mut self, center: (f32, f32), radius: f32, mid: f32, half: f32, width: f32, color: Color) {
+        let (s, half_w) = (self.scale, width * 0.5);
+        // only the box this piece of the ring touches is drawn, a whole ring's box would be mostly empty
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let first = ((mid - half) / quarter).ceil() as i32;
+        let last = ((mid + half) / quarter).floor() as i32;
+        for a in [mid - half, mid + half].into_iter().chain((first..=last).map(|i| i as f32 * quarter)) {
+            let (x, y) = (center.0 + radius * a.cos(), center.1 + radius * a.sin());
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let rect = Rect::from_edges(x0, y0, x1, y1).outset(half_w + 1.0);
+        let (clip, clip_radius) = self.clip();
+        let quad = Quad {
+            rect: rect.scaled(s).xywh(),
+            radii: [0.0; 4],
+            color: self.ink(color),
+            color2: [0.0; 4],
+            grad: [radius * s, mid, half, half_w * s],
+            uv: [center.0 * s, center.1 * s, 0.0, 0.0],
+            clip,
+            params: [KIND_ARC, 0.0, clip_radius, 0.0],
+        };
+        self.push_quad(quad, QuadTex::None);
+    }
+
+    // a stretch of a plucked string, from and to being how much of it is drawn
+    pub fn string(&mut self, string: &PluckedString, from: f32, to: f32, width: f32, color: Color) {
+        let s = self.scale;
+        let reach = string.wave.abs() + string.pull.abs() + width + 2.0;
+        let rect = Rect::new(from - width, string.y - reach, (to - from).max(0.0) + width * 2.0, reach * 2.0);
+        let (clip, clip_radius) = self.clip();
+        let quad = Quad {
+            rect: rect.scaled(s).xywh(),
+            radii: [0.0; 4],
+            color: self.ink(color),
+            color2: [string.x0 * s, string.at * s, string.spread * s, string.y * s],
+            grad: [from * s, to * s, string.pull * s, width * 0.5 * s],
+            uv: [string.wave * s, string.phase, string.ripple / s, 0.0],
+            clip,
+            params: [KIND_STRING, 0.0, clip_radius, 0.0],
+        };
+        self.push_quad(quad, QuadTex::None);
+    }
+
     fn shape_quad(&self, rect: Rect, radii: [f32; 4], fill: Fill, border: f32, feather: f32) -> Quad {
         let s = self.scale;
         let (clip, clip_radius) = self.clip();
         let (kind, color, color2, grad) = match fill {
-            Fill::Solid(c) => (KIND_SOLID, c.premul(), [0.0; 4], [0.0; 4]),
+            Fill::Solid(c) => (KIND_SOLID, self.ink(c), [0.0; 4], [0.0; 4]),
             Fill::Linear { from, to, start, end } => {
-                (KIND_LINEAR, start.premul(), end.premul(), [from.0 * s, from.1 * s, to.0 * s, to.1 * s])
+                (KIND_LINEAR, self.ink(start), self.ink(end), [from.0 * s, from.1 * s, to.0 * s, to.1 * s])
             }
             Fill::Radial { center, radius, inner, outer, eased } => (
                 if eased { KIND_RADIAL_EASED } else { KIND_RADIAL },
-                inner.premul(),
-                outer.premul(),
+                self.ink(inner),
+                self.ink(outer),
                 [center.0 * s, center.1 * s, radius.0 * s, radius.1 * s],
             ),
         };
@@ -752,6 +824,15 @@ impl Scene {
                 let (c, d) = (xf.point(quad.color2[0], quad.color2[1]), xf.point(quad.color2[2], quad.color2[3]));
                 quad.grad = [a.0, a.1, b.0, b.1];
                 quad.color2 = [c.0, c.1, d.0, d.1];
+            } else if kind == KIND_ARC {
+                let c = xf.point(quad.uv[0], quad.uv[1]);
+                quad.uv = [c.0, c.1, 0.0, 0.0];
+                quad.grad = [quad.grad[0] * xf.s, quad.grad[1], quad.grad[2], quad.grad[3] * xf.s];
+            } else if kind == KIND_STRING {
+                let (x0, y) = xf.point(quad.color2[0], quad.color2[3]);
+                quad.color2 = [x0, xf.point(quad.color2[1], 0.0).0, quad.color2[2] * xf.s, y];
+                quad.grad = [xf.point(quad.grad[0], 0.0).0, xf.point(quad.grad[1], 0.0).0, quad.grad[2] * xf.s, quad.grad[3] * xf.s];
+                quad.uv = [quad.uv[0] * xf.s, quad.uv[1], quad.uv[2] / xf.s, 0.0];
             } else if kind == KIND_RADIAL || kind == KIND_RADIAL_EASED {
                 let c = xf.point(quad.grad[0], quad.grad[1]);
                 quad.grad = [c.0, c.1, quad.grad[2] * xf.s, quad.grad[3] * xf.s];
@@ -763,8 +844,8 @@ impl Scene {
         }
         if alpha < 1.0 {
             quad.color = quad.color.map(|c| c * alpha);
-            // a ramped image keeps its second ramp's points in color2, which aren't a colour to fade
-            if quad.params[0] != KIND_IMAGE_RAMP {
+            // a ramped image keeps its second ramp's points in color2 and a string its shape, which aren't colours to fade
+            if quad.params[0] != KIND_IMAGE_RAMP && quad.params[0] != KIND_STRING {
                 quad.color2 = quad.color2.map(|c| c * alpha);
             }
         }

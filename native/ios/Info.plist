@@ -53,6 +53,9 @@
 		<string>arm64</string>
 		<string>metal</string>
 	</array>
+	<!-- lets iphones with a 120hz screen draw at 120 -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiresFullScreen</key>

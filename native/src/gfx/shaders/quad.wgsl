@@ -44,6 +44,10 @@ const KIND_COLOR_GLYPH: f32 = 6.0;
 const KIND_GLYPH_SWEEP: f32 = 7.0;
 // an image faded in along up to two ramps (grad and color2 each hold a from and a to point), the hero's haze and wipe without a layer
 const KIND_IMAGE_RAMP: f32 = 8.0;
+// part of a ring with round ends, grad being radius, middle angle, half its angle and half its width, and uv its centre
+const KIND_ARC: f32 = 9.0;
+// a plucked string, grad being where it's drawn from and to, its pull and half its width, uv its wave and color2 its left end, held point, bend and height
+const KIND_STRING: f32 = 10.0;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, q: Quad) -> VOut {
@@ -97,6 +101,14 @@ fn ramp(p: vec2<f32>, g: vec4<f32>) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// how high the string is at x: ripples up to the held point, and the bend a finger puts in it there
+fn string_y(x: f32, uv: vec4<f32>, shape: vec4<f32>, pull: f32) -> f32 {
+    let along = clamp((x - shape.x) / max(shape.y - shape.x, 1.0), 0.0, 1.0);
+    let ripple = select(0.0, sin((x - shape.x) * uv.z - uv.y) * uv.x * sin(along * 3.14159265), x < shape.y);
+    let b = (x - shape.y) / max(shape.z, 1.0);
+    return shape.w + ripple + pull * exp(-b * b);
+}
+
 // interleaved gradient noise, smoother than a sin hash and it skips a sin() per pixel
 fn dither(p: vec2<f32>) -> f32 {
     let n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -144,6 +156,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     } else if (kind == KIND_IMAGE_RAMP) {
         let uv = mix(in.uv.xy, in.uv.zw, clamp(local, vec2(0.0), vec2(1.0)));
         color = textureSampleLevel(tex, samp, uv, 0.0) * in.color.a * ramp(in.p, in.grad) * ramp(in.p, in.color2);
+    } else if (kind == KIND_ARC) {
+        let ca = cos(in.grad.y);
+        let sa = sin(in.grad.y);
+        let v = in.p - in.uv.xy;
+        let q = vec2(v.x * ca + v.y * sa, abs(v.y * ca - v.x * sa));
+        let tip = vec2(cos(in.grad.z), sin(in.grad.z));
+        let inside = tip.y * q.x - tip.x * q.y > 0.0;
+        let d = select(length(q - tip * in.grad.x), abs(length(q) - in.grad.x), inside) - in.grad.w;
+        color = in.color * clamp(0.5 - d, 0.0, 1.0);
+    } else if (kind == KIND_STRING) {
+        let x = clamp(in.p.x, in.grad.x, in.grad.y);
+        let slope = string_y(x + 0.5, in.uv, in.color2, in.grad.z) - string_y(x - 0.5, in.uv, in.color2, in.grad.z);
+        let dy = (in.p.y - string_y(x, in.uv, in.color2, in.grad.z)) / sqrt(1.0 + slope * slope);
+        let d = length(vec2(in.p.x - x, dy)) - in.grad.w;
+        color = in.color * clamp(0.5 - d, 0.0, 1.0);
     } else if (kind == KIND_GLYPH_SWEEP) {
         let uv = mix(in.uv.xy, in.uv.zw, clamp(local, vec2(0.0), vec2(1.0)));
         let d = in.grad.zw - in.grad.xy;

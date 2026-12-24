@@ -24,11 +24,15 @@ const TRACKING: f32 = -0.04;
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/inter_semibold.ttf");
 pub(crate) static INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/inter_bold.ttf");
 const INTER_FAMILY: &str = "Inter 24pt";
+// the wide one for headlines and song names, open like inter
+static UNBOUNDED_BOLD: &[u8] = include_bytes!("../../assets/fonts/unbounded_bold.ttf");
+const UNBOUNDED_FAMILY: &str = "Unbounded";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
     SemiBold,
     Bold,
+    Display,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -509,9 +513,9 @@ impl TextSystem {
         let weight = match style.weight {
             Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
             Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
-            Weight::Bold => cosmic_text::Weight::BOLD,
+            Weight::Bold | Weight::Display => cosmic_text::Weight::BOLD,
         };
-        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(INTER_FAMILY))).weight(weight).letter_spacing(style.tracking);
+        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(if style.weight == Weight::Display { UNBOUNDED_FAMILY } else { INTER_FAMILY }))).weight(weight).letter_spacing(style.tracking);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -540,9 +544,9 @@ impl TextSystem {
         let weight = match style.weight {
             Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
             Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
-            Weight::Bold => cosmic_text::Weight::BOLD,
+            Weight::Bold | Weight::Display => cosmic_text::Weight::BOLD,
         };
-        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(INTER_FAMILY))).weight(weight).letter_spacing(style.tracking);
+        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(if style.weight == Weight::Display { UNBOUNDED_FAMILY } else { INTER_FAMILY }))).weight(weight).letter_spacing(style.tracking);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -679,6 +683,7 @@ fn layout_key(text: &str, style: &TextStyle, scale: f32) -> u64 {
 fn load_embedded_inter(db: &mut fontdb::Database) {
     db.load_font_source(fontdb::Source::Binary(Arc::new(INTER_SEMIBOLD)));
     db.load_font_source(fontdb::Source::Binary(Arc::new(INTER_BOLD)));
+    db.load_font_source(fontdb::Source::Binary(Arc::new(UNBOUNDED_BOLD)));
     db.set_sans_serif_family(INTER_FAMILY);
 }
 
@@ -687,6 +692,7 @@ fn load_full_fonts() -> FontSystem {
     let mut fonts = FontSystem::new_with_fonts([
         fontdb::Source::Binary(Arc::new(INTER_SEMIBOLD)),
         fontdb::Source::Binary(Arc::new(INTER_BOLD)),
+        fontdb::Source::Binary(Arc::new(UNBOUNDED_BOLD)),
     ]);
     #[cfg(target_os = "android")]
     fonts.db_mut().load_fonts_dir("/system/fonts");

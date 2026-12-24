@@ -680,7 +680,8 @@ fn paint_look(scene: &mut Scene, look: &Look, rect: Rect) {
     if let Some((dy, blur, color)) = look.shadow {
         scene.soft(rect.translate(0.0, dy), look.radius, blur * 0.5, color);
     }
-    if let Some((blur, saturation)) = look.glass {
+    // in the song's colours panels are solid, so nothing behind them needs blurring
+    if let Some((blur, saturation)) = look.glass.filter(|_| scene.look.is_none()) {
         scene.backdrop(Backdrop::blur(rect, blur).radius(look.radius).saturation(saturation));
     }
     if let Some(fill) = look.fill {

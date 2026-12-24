@@ -72,5 +72,12 @@ pub fn font(size: f32, color: Color) -> TextStyle {
 }
 
 pub fn bold(size: f32, color: Color) -> TextStyle {
+    if size >= DISPLAY_FROM {
+        // the headline font is wide, so it's set smaller to fill the same line
+        return TextStyle::new(size * 0.8, Weight::Display, color).tracking(-0.03);
+    }
     TextStyle::new(size, Weight::Bold, color).tracking(default_tracking(size))
 }
+
+// headlines and song names from this size up are set in the headline font
+const DISPLAY_FROM: f32 = 20.0;

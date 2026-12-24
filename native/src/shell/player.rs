@@ -4,8 +4,9 @@ use super::cover_fade;
 use super::player_square::{self, Card};
 use super::settings_prefs::{animations_enabled, blur_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
 use super::player_styles::{self, Style};
-use super::{lyrics, queue, volume, Shell};
+use super::{lyrics, moth, queue, volume, Shell};
 use crate::gfx::{Backdrop, Color, Edge, Fill, ImageId, Layer, Mask, Rect, Scene, TextSystem};
+use crate::look::Look;
 use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, row, sub, text, Curve, El, Id, Ui};
@@ -188,6 +189,20 @@ pub(super) struct Stage<'a> {
 // grows from the pill's own rectangle to the whole window, the panel rounds out mid flight and lands square with the content scaling along
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, open: f32, from: Rect, time: f32) {
     let full = Rect::new(0.0, 0.0, w, h);
+    let is_moth = moth::on(shell);
+    if is_moth {
+        moth::step(shell, ui, if shell.phone { w } else { w * COVER_FRAC }, !shell.lyrics_open || !shell.phone);
+        if shell.phone {
+            // its cover flies up out of the mini player, so the phone's own file moves the whole of it
+            super::phone_player::content(shell, ui, scene, text_system, w, h, time, open);
+            return;
+        }
+    }
+    // the other looks bring their own colours
+    let look = scene.look;
+    if !is_moth {
+        scene.look = None;
+    }
     let moving = open < 0.999;
     if moving {
         scene.fill(full, 0.0, Color::BLACK.with_alpha(0.6 * open));
@@ -201,7 +216,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         scene.push_opacity((open * 3.0).min(1.0));
     }
     if shell.phone {
-        super::phone_player::content(shell, ui, scene, text_system, w, h, time);
+        super::phone_player::content(shell, ui, scene, text_system, w, h, time, 1.0);
     } else {
         content(shell, ui, scene, text_system, w, h, time);
     }
@@ -210,6 +225,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         scene.pop_transform();
         scene.pop_clip();
     }
+    scene.look = look;
 }
 
 fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32) {
@@ -227,7 +243,7 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     shell.fp_last_pointer = pointer;
     let hovering_player = pointer.is_some_and(|(x, y)| match style {
         Style::Square => card.near_info(x, y),
-        Style::Edge => x < cw && y > h * 0.62,
+        Style::Edge | Style::Moth => x < cw && y > h * 0.62,
         _ => ui.over_anything() || y > h * 0.7,
     });
     let hovering_corners = pointer.is_some_and(|(x, y)| {
@@ -266,16 +282,19 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let yt_fade = ui.flag(sub(id("fp-yt-bg-fade"), song), yt_active, if anim { 0.55 } else { 0.0 });
     let (edge_left, edge_right, edge_bottom) = shell.yt_ambient.colors(time);
 
+    let own_ground = style.is_dark() || style == Style::Moth;
     if style.is_dark() {
         scene.fill(full, 0.0, Color::BLACK);
+    } else if style == Style::Moth {
+        moth::ground(shell, scene, w, h, moth::perch(cw, h).0, time);
     }
     // album and animated cover wash runs when youtube video isn't fully covering the backdrop
-    if yt_fade < 0.999 && !style.is_dark() {
+    if yt_fade < 0.999 && !own_ground {
         wash(shell, ui, scene, w, h, time, &url, anim);
         scene.fill(full, 0.0, Color::BLACK.with_alpha(WARP_SHADE));
     }
     // youtube video uses calm edge colors sampled from the live video instead of a moving cover warp
-    if yt_fade > 0.001 && !style.is_dark() {
+    if yt_fade > 0.001 && !own_ground {
         scene.fill(
             full,
             0.0,
@@ -302,6 +321,11 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     let stage = Stage { w, h, url: &url, song, anim, yt_active, yt_fade, edge_left, edge_bottom, controls_vis };
     match style {
         Style::Square => player_square::draw(shell, ui, scene, text_system, &stage, &card),
+        Style::Moth => {
+            moth::column(shell, ui, scene, text_system, cw, h);
+            let info = info_block(shell, ui, cw, h, controls_vis);
+            ui.render(scene, text_system, info, Rect::new(0.0, 0.0, cw, h));
+        }
         Style::Edge => dissolve_column(shell, ui, scene, text_system, &stage),
         _ => player_styles::draw(shell, &mut player_styles::Canvas { ui, scene, text: text_system, area: full, awake: controls_vis, time }, style),
     }
@@ -616,6 +640,10 @@ pub(super) fn seek_line<'a>(shell: &Shell, ui: &mut Ui, progress: f32) -> El<'a>
     let url = shell.current.as_ref().map(|song| shell.backend.downloads.song_cover(song)).unwrap_or_default();
     let accent = super::module_theme::accent(shell, &url);
     let anim = animations_enabled(&shell.settings);
+    if moth::on(shell) {
+        // the box is taller than the row it lies in, so the string has room to be pulled
+        return div().h(16.0).w_full().child(moth::string(shell, ui, progress, 44.0).absolute(Some(-14.0), Some(0.0), None, Some(0.0)));
+    }
     if let Some(effect) = shell.theme.seek(anim && shell.playing(), if anim { ui.time() } else { 0.0 }, progress, ui.dragging(seek), accent) {
         return div().id(seek).h(16.0).w_full().child(effect);
     }
@@ -654,9 +682,10 @@ pub(super) fn transport_row<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     let next_glyph = skip_glyph(ui, next_id, false, went_on, (24.0, 17.0), Color::WHITE);
     let next = round_button(ui, next_id, next_glyph, 44.0);
     let pose = shell.theme.transport_motion(shell.player.theme_audio(), animations_enabled(&shell.settings));
-    let play_glyph = play_glyph(ui, play_id, shell.playing(), (20.0, 24.0), Color::WHITE)
+    let look = ui_look(shell);
+    let play_glyph = play_glyph(ui, play_id, shell.playing(), (20.0, 24.0), look.map_or(Color::WHITE, |l| l.on))
         .scale(pose.scale).offset(pose.x, pose.y).opacity(pose.opacity);
-    let play = round_button(ui, play_id, play_glyph, 54.0);
+    let play = play_button(ui, play_id, play_glyph, 54.0, look);
     let themed_like = shell.current.is_some() && shell.theme.declares_action("like");
     row().justify_center().align_center().gap(if themed_like { 12.0 } else { 18.0 })
         .child(shuf_btn).child(prev).child(play).child(next).child(rep_btn)
@@ -690,6 +719,20 @@ pub(super) fn round_button<'a>(ui: &mut Ui, me: Id, glyph: El<'a>, size: f32) ->
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.05, 0.90);
     row().id(me).size(size, size).radius(size * 0.5).center().no_shrink().bg(Color::WHITE.with_alpha(0.13 * lit)).scale(press).child(glyph)
+}
+
+// the colours the moth's play button wears, none for the other looks
+pub(super) fn ui_look(shell: &Shell) -> Option<Look> {
+    moth::on(shell).then(|| shell.look.unwrap_or(crate::look::PLAIN))
+}
+
+// the moth's play button is a disc in its own colour, the others only light up under the pointer
+pub(super) fn play_button<'a>(ui: &mut Ui, me: Id, glyph: El<'a>, size: f32, look: Option<Look>) -> El<'a> {
+    let button = round_button(ui, me, glyph, size);
+    match look {
+        Some(look) => button.bg(look.figure.lerp(look.ink, 0.12 * hover(ui, me))),
+        None => button,
+    }
 }
 
 // the volume on top, then the lyrics source and more buttons, and the queue button below, in the bottom right corner

@@ -5,7 +5,7 @@ use super::settings_integrations::{self, IntegrationsUi};
 use super::settings_prefs::{
     animated_covers_enabled, animations_enabled, autoplay_enabled, background_restriction_enabled, blur_enabled, blur_quality, build_eq_settings,
     canvas_background_enabled, canvas_high_quality, element_blur_enabled, eq_gains, high_bloom_enabled, pref_bool, pref_value, pref_f32, pref_str,
-    romanize_enabled, search_matches, set_eq_gains, set_pref, square_player, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
+    romanize_enabled, search_matches, set_eq_gains, set_pref, yt_video_enabled, Category, EQ_FREQS, EQ_LABELS, EQ_PRESETS,
 };
 use super::player_styles::{self, Style};
 use super::transition_picture;
@@ -1705,7 +1705,8 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let blur = blur_enabled(&shell.settings);
     let el_blur = element_blur_enabled(&shell.settings);
     let anim = animations_enabled(&shell.settings);
-    let sq = square_player(&shell.settings);
+    let sq = player_styles::picked(&shell.settings) == Style::Square;
+    let song_colours = pref_bool(&shell.settings, &["appearance", "songColours"], true);
     let amb = shell.settings.animated_backgrounds;
 
     let (c_sq, f_sq) = bento_toggle_card(
@@ -1749,6 +1750,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         MOTIF_AMBER,
     );
 
+    let (r_sc, f_sc) = toggle_row(ui, id("ap-sc"), Some("album"), "Colours from the playing song", song_colours);
     let (r_rad, rad_changed) = slider_row(ui, id("ap-rad"), "Cover rounding", format!("{} px", cover_r.round() as i32), cover_r, 0.0, 24.0, 2.0);
     let r_bq = blur_quality_row(shell, ui, dirty);
     let (r_eb, f_eb) = toggle_row(ui, id("ap-eb"), Some("lyrics"), "Soft blur on lyrics & sections", el_blur);
@@ -1762,6 +1764,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     }
     if let Some(v) = rad_changed {
         set_pref(&mut shell.settings, &["appearance", "coverRadius"], json!(v));
+        *dirty = true;
+    }
+    if f_sc {
+        set_pref(&mut shell.settings, &["appearance", "songColours"], json!(!song_colours));
         *dirty = true;
     }
     if f_hero {
@@ -1796,7 +1802,7 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
                 .child(bento_row(shell.phone, c_anim, c_amb)),
         )
         .child(section_title("Fine-tuning"))
-        .child(card_group().child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(card_group().child(r_sc).child(row_divider()).child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
         .child(section_title("Home page"))
         .child(home_card(shell, ui, dirty))
         .child(section_title("Font"))

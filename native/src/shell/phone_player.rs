@@ -3,6 +3,7 @@
 use super::player::{self, clock, mode_pill_button, round_button, WARP_SHADE};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
 use super::player_styles::{self, Canvas};
+use super::moth::{self, Perch};
 use super::{cover_fade, lyrics, lyrics_menu, pane, queue, LyricsState, Shell};
 use crate::gfx::{Color, Fill, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, SURFACE, TEXT, TEXT_SECONDARY};
@@ -42,17 +43,27 @@ pub(super) fn pulled(ui: &mut Ui) -> f32 {
     *ui.memory::<f32>(id("fpp-pull"))
 }
 
-pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32) {
+// open is how far up the moth's player has come, since its cover flies out of the mini player, and 1 for the other looks
+#[allow(clippy::too_many_arguments)]
+pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, time: f32, open: f32) {
     let anim = animations_enabled(&shell.settings);
-    let pull = pull(shell, ui);
+    let is_moth = moth::on(shell);
+    let pulled = pull(shell, ui, is_moth, open);
+    let pull = pulled.max((1.0 - open) * h);
     if pull > 0.0 {
+        if is_moth {
+            // the sheet's the same colour as the page, so a shadow says where it starts
+            scene.soft(Rect::new(0.0, pull, w, h), 32.0, 26.0, Color::BLACK.with_alpha(0.55));
+        }
         // the page shows through above the player as it comes down, rounding off like a card
-        scene.fill(Rect::new(0.0, 0.0, w, h), 0.0, Color::BLACK.with_alpha(0.5 * (1.0 - pull / h).max(0.0)));
+        scene.fill(Rect::new(0.0, 0.0, w, h), 0.0, Color::BLACK.with_alpha(if is_moth { 0.0 } else { 0.5 * (1.0 - pull / h).max(0.0) }));
         scene.push_clip(Rect::new(0.0, pull, w, h), (pull * 0.4).min(32.0));
         scene.push_transform(1.0, (0.0, 0.0), (0.0, pull));
     }
     let style = player_styles::picked(&shell.settings);
-    if style.is_dark() {
+    if is_moth {
+        moth::ground(shell, scene, w, h, (w * 0.5, h * 0.36), time);
+    } else if style.is_dark() {
         scene.fill(Rect::new(0.0, 0.0, w, h), 0.0, Color::BLACK);
     } else {
         wash(shell, ui, scene, w, h, time);
@@ -75,6 +86,8 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
         scene.push_opacity(1.0 - away);
         player_styles::draw(shell, &mut Canvas { ui, scene, text: text_system, area, awake: 1.0, time }, style);
         scene.pop_opacity();
+    } else if away < 0.999 && is_moth {
+        name(shell, ui, scene, text_system, w, controls_y, 1.0 - away);
     } else if away < 0.999 {
         cover_view(shell, ui, scene, text_system, w, head_y, controls_y, 1.0 - away);
     }
@@ -98,15 +111,40 @@ pub(super) fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_sy
     let buttons = bottom_row(shell, ui, 1.0 - away);
     ui.render(scene, text_system, buttons, Rect::new(SIDE - 4.0, row_y, w - SIDE * 2.0 + 8.0, ROW_H));
 
+    // the cover's one disc everywhere: in the mini player, in the middle of the wings, and small beside the name over the words
+    let disc = is_moth.then(|| {
+        let title_y = controls_y - 8.0 - TITLE_H;
+        let room = (title_y - head_y).max(80.0);
+        let across = (w * 0.5).min(room * 0.56);
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let big = (w * 0.5, head_y + room * 0.52);
+        let small = (SIDE + HEADER_H * 0.5, head_y + HEADER_H * 0.5);
+        let at = (mix(big.0, small.0, away), mix(big.1, small.1, away));
+        let settled = open.clamp(0.0, 1.0) * (1.0 - away);
+        // on its way it's measured against the screen, since the sheet it belongs to is still coming up
+        let from = ui.rect(id("mini-art")).map_or((SIDE + 29.0, h - 120.0), |r| (r.x + r.w * 0.5, r.y + r.h * 0.5));
+        let center = (mix(from.0, at.0, open), mix(from.1, at.1 + pulled, open) - pull);
+        Perch { center, across: mix(MINI_DISC, mix(across, HEADER_H, away), open), wings: settled * settled, reach: title_y - big.1 - 16.0, loose: settled }
+    });
+    if let Some(perch) = disc.filter(|_| pull <= 0.0) {
+        moth::draw(shell, ui, scene, perch);
+    }
     if pull > 0.0 {
         scene.pop_transform();
         scene.pop_clip();
+        if let Some(mut perch) = disc {
+            perch.center.1 += pull;
+            moth::draw(shell, ui, scene, perch);
+        }
     }
 }
 
+// how wide the cover is in the mini player
+pub(super) const MINI_DISC: f32 = 44.0;
+
 // a finger pulling the cover view down drags the player along, and letting go far enough down puts it away
-fn pull(shell: &mut Shell, ui: &mut Ui) -> f32 {
-    let on_cover = shell.full_open && !shell.lyrics_open && !shell.queue_open && !shell.sheet.is_open();
+fn pull(shell: &mut Shell, ui: &mut Ui, is_moth: bool, open: f32) -> f32 {
+    let on_cover = shell.full_open && !shell.lyrics_open && !shell.queue_open && !shell.sheet.is_open() && !(is_moth && moth::sideways(shell));
     let (dy, touching, dt) = (ui.input.raw_scroll_y(), ui.input.touching, ui.dt());
     let pulled = {
         let pulled: &mut f32 = ui.memory(id("fpp-pull"));
@@ -115,6 +153,13 @@ fn pull(shell: &mut Shell, ui: &mut Ui) -> f32 {
         } else if *pulled > 0.0 {
             if *pulled > CLOSE_PULL && shell.full_open {
                 shell.full_open = false;
+            }
+            // the moth's player goes on down from where it was let go
+            if is_moth && !shell.full_open {
+                if open < 0.01 {
+                    *pulled = 0.0;
+                }
+                return *pulled;
             }
             *pulled *= (-dt * 14.0).exp();
             if *pulled < 0.5 {
@@ -183,6 +228,12 @@ fn cover_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &m
     }
     scene.pop_opacity();
 
+    name(shell, ui, scene, text_system, w, controls_y, shown);
+}
+
+// the song's name and artist with the heart beside them, under the cover
+fn name(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, controls_y: f32, shown: f32) {
+    let title_y = controls_y - 8.0 - TITLE_H;
     let (title, artist) = match &shell.current {
         Some(s) => (s.title.clone(), s.artist_names()),
         None => ("Nothing playing".to_string(), "Pick a song".to_string()),
@@ -220,6 +271,8 @@ fn header(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut T
     let Some(song) = shell.current.clone() else { return };
     let cover = shell.covers(scene.scale()).get(&song.thumbnail, HEADER_H, HEADER_H);
     let art = match cover {
+        // the moth's own cover flies here
+        _ if moth::on(shell) => div().size(HEADER_H, HEADER_H).no_shrink(),
         Some(c) => image(c).size(HEADER_H, HEADER_H).radius(crate::theme::cover_corner(10.0)),
         None => div().size(HEADER_H, HEADER_H).no_shrink().radius(crate::theme::cover_corner(10.0)).bg(SURFACE),
     };
@@ -289,6 +342,7 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             .clip()
             .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(Color::WHITE)),
     );
+    let line = if moth::on(shell) { moth::string(shell, ui, progress, 50.0).margin(-11.0, 0.0, -17.0, 0.0) } else { line };
     let times = row()
         .justify_between()
         .child(text(clock(position), font(12.5, Color::WHITE.with_alpha(0.65))))
@@ -298,7 +352,8 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let (went_back, went_on) = (ui.clicked(prev_id), ui.clicked(next_id));
     let prev_glyph = skip_glyph(ui, prev_id, true, went_back, (28.0, 20.0), Color::WHITE);
     let next_glyph = skip_glyph(ui, next_id, false, went_on, (28.0, 20.0), Color::WHITE);
-    let play_glyph = play_glyph(ui, play_id, shell.playing(), (24.0, 28.0), Color::WHITE);
+    let look = player::ui_look(shell);
+    let play_glyph = play_glyph(ui, play_id, shell.playing(), (24.0, 28.0), look.map_or(Color::WHITE, |l| l.on));
     let transport = row()
         .w_full()
         .justify_between()
@@ -306,7 +361,7 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .margin(10.0, 0.0, 0.0, 0.0)
         .child(mode_pill_button(ui, id("fp-shuffle"), "shuffle", shell.shuffle))
         .child(round_button(ui, prev_id, prev_glyph, 56.0))
-        .child(round_button(ui, play_id, play_glyph, 70.0))
+        .child(player::play_button(ui, play_id, play_glyph, 70.0, look))
         .child(round_button(ui, next_id, next_glyph, 56.0))
         .child(mode_pill_button(ui, id("fp-repeat"),
     if shell.repeat == 1 { "repeatOne" } else { "repeat" },

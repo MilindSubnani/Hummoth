@@ -1,6 +1,7 @@
 // the iphone's frame, the page full screen with the mini player card and the tab pill floating over its foot like the android app
 
-use super::{Metrics, Shell, Tab};
+use super::phone_player::MINI_DISC;
+use super::{moth, Metrics, Shell, Tab};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::transport::{play_glyph, skip_glyph};
@@ -132,20 +133,26 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let song = shell.current.clone();
     let (title, artist) = song.as_ref().map(|s| (s.title.clone(), s.artist_names())).unwrap_or_default();
     let cover = song.as_ref().and_then(|s| shell.covers(scale).get(&s.thumbnail, 40.0, 40.0));
+    // the moth's player wears its cover round, and takes this one up with it as it opens
+    let round = moth::on(shell);
+    let (side, corner) = if round { (MINI_DISC, MINI_DISC * 0.5) } else { (40.0, crate::theme::cover_corner(10.0)) };
     let art = match cover {
-        Some(c) => image(c).size(40.0, 40.0).radius(crate::theme::cover_corner(10.0)),
-        None => row().size(40.0, 40.0).radius(crate::theme::cover_corner(10.0)).center().no_shrink().bg(SURFACE).child(icon("music", 16.0, TEXT_SECONDARY)),
+        _ if round && ui.anim(id("full-player"), if shell.full_open { 1.0 } else { 0.0 }, 0.5, Curve::Ios) > 0.001 => div().size(side, side),
+        Some(c) => image(c).size(side, side).radius(corner),
+        None => row().size(side, side).radius(corner).center().no_shrink().bg(SURFACE).child(icon("music", 16.0, TEXT_SECONDARY)),
     };
     // while the song is still arriving the cover dims and breathes instead of showing a spinner
     let breath = ui.flag(id("mini-buffering"), shell.buffering(), 0.3);
     let pulse = 0.5 + 0.5 * (ui.time() * 4.0).sin();
     let art = div()
-        .size(40.0, 40.0)
+        .id(id("mini-art"))
+        .size(side, side)
         .no_shrink()
-        .radius(10.0)
+        .radius(corner)
         .clip()
         .child(art)
         .child(div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).bg(Color::BLACK.with_alpha(breath * (0.3 + 0.25 * pulse))));
+    let look = shell.look.unwrap_or(crate::look::PLAIN);
     let duration = shell.duration();
     let progress = if duration > 0.0 { (shell.position() / duration) as f32 } else { 0.0 };
 
@@ -163,7 +170,7 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
         .radius(1.0)
         .bg(Color::WHITE.with_alpha(0.12))
         .clip()
-        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(Color::WHITE.with_alpha(0.9)));
+        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(look.figure));
 
     let me = id("mini-body");
     let press = bounce(ui, me, 1.0, 0.98);
@@ -209,8 +216,16 @@ fn tabs<'a>(shell: &Shell, ui: &mut Ui, width: f32) -> El<'a> {
         }
     };
     let slot = (width - PAD * 2.0) / TABS.len() as f32;
-    let at = ui.anim(id("phone-tab-at"), open as f32, 0.34, Curve::Ios);
-    let lit = div().absolute(Some(PAD), None, Some(PAD), Some(PAD + at * slot)).w(slot).radius((NAV_H - PAD * 2.0) * 0.5).bg(Color::WHITE.with_alpha(0.14));
+    let at = ui.anim(id("phone-tab-at"), open as f32, 0.42, Curve::Ios);
+    // the marker stretches thin on its way to another tab and plumps up again as it lands
+    let hurry = (open as f32 - at).abs().min(1.0);
+    let (wide, thin) = (hurry * slot * 0.35, hurry * 9.0);
+    let look = shell.look.unwrap_or(crate::look::PLAIN);
+    let lit = div()
+        .absolute(Some(PAD + thin), None, Some(PAD + thin), Some(PAD + at * slot + slot * 0.5 - 27.0 - wide * 0.5))
+        .w(54.0 + wide)
+        .radius((NAV_H - PAD * 2.0) * 0.5 - thin)
+        .bg(look.figure);
     let mut pill = row()
         .w_full()
         .h(NAV_H)
@@ -226,7 +241,7 @@ fn tabs<'a>(shell: &Shell, ui: &mut Ui, width: f32) -> El<'a> {
         let press = bounce(ui, me, 1.0, 0.86);
         let on = i == open;
         let glyph = if on { filled } else { rest };
-        pill = pill.child(row().id(me).w(slot).h_full().center().scale(press).child(icon(glyph, 22.0, Color::WHITE.with_alpha(if on { 1.0 } else { 0.62 }))));
+        pill = pill.child(row().id(me).w(slot).h_full().center().scale(press).child(icon(glyph, 22.0, if on { look.on } else { Color::WHITE.with_alpha(0.66) })));
     }
     pill
 }

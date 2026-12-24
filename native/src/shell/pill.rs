@@ -130,7 +130,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .radius(thick * 0.5)
         .bg(Color::WHITE.with_alpha(0.14))
         .clip()
-        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(Color::WHITE.with_alpha(0.92)));
+        .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(ACCENT));
     let seek_bar = div().id(seek).grow(1.0).min_w(60.0).h(14.0).child(rail);
 
     let time_pos = if has_song { clock(position) } else { "0:00".to_string() };

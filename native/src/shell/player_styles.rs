@@ -22,6 +22,7 @@ const WHEEL_STEP: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Style {
+    Moth,
     Square,
     Edge,
     Turntable,
@@ -34,7 +35,8 @@ pub(crate) enum Style {
     Tiles,
 }
 
-pub(crate) const STYLES: [(Style, &str, &str); 10] = [
+pub(crate) const STYLES: [(Style, &str, &str); 11] = [
+    (Style::Moth, "moth", "Moth"),
     (Style::Square, "square", "Square"),
     (Style::Edge, "edge", "Edge to edge"),
     (Style::Turntable, "turntable", "Turntable"),
@@ -48,9 +50,9 @@ pub(crate) const STYLES: [(Style, &str, &str); 10] = [
 ];
 
 impl Style {
-    // the two looks where the cover sits beside the lyrics and the queue
+    // the looks where the cover sits beside the lyrics and the queue
     pub fn is_split(self) -> bool {
-        matches!(self, Style::Square | Style::Edge)
+        matches!(self, Style::Moth | Style::Square | Style::Edge)
     }
 
     // the song's cover isn't washed over the screen behind these
@@ -62,7 +64,9 @@ impl Style {
 pub(crate) fn picked(settings: &AppSettings) -> Style {
     let key = pref_str(settings, &["nowPlaying", "playerStyle"], "");
     match STYLES.iter().find(|s| s.1 == key) {
-        Some((style, ..)) if !style.is_split() => *style,
+        Some((style, ..)) if !style.is_split() || *style == Style::Moth => *style,
+        // nobody's picked yet, and turning the square player off by itself is picking too
+        None if square_player(settings) => Style::Moth,
         // the older switch still decides between these two
         _ if square_player(settings) => Style::Square,
         _ => Style::Edge,
@@ -74,7 +78,7 @@ pub(crate) fn pick(shell: &mut Shell, style: Style) {
     let was = picked(&shell.settings);
     set_pref(&mut shell.settings, &["nowPlaying", "playerStyle"], json!(key));
     if style.is_split() {
-        set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(style == Style::Square));
+        set_pref(&mut shell.settings, &["nowPlaying", "squarePlayer"], json!(style != Style::Edge));
     }
     if style == Style::Video {
         set_pref(&mut shell.settings, &["nowPlaying", "ytVideoBackground"], json!(true));
@@ -152,7 +156,7 @@ pub(super) fn draw(shell: &mut Shell, c: &mut Canvas<'_, '_>, style: Style) {
         Style::Video => video(shell, c),
         Style::Bedside => bedside(shell, c),
         Style::Tiles => tiles(shell, c),
-        Style::Square | Style::Edge => {}
+        Style::Moth | Style::Square | Style::Edge => {}
     }
 }
 
@@ -897,6 +901,18 @@ pub(super) fn preview(p: &mut Painter<'_>, r: Rect, style: Style, cover: Option<
     let square = |x: f32, y: f32, half: f32| Rect::new(x - half, y - half, half * 2.0, half * 2.0);
     let bar = |p: &mut Painter<'_>, x: f32, y: f32, w: f32, h: f32, alpha: f32| p.scene.fill(Rect::new(x, y, w, h), h * 0.5, INK.with_alpha(alpha));
     match style {
+        Style::Moth => {
+            let look = super::moth::colours(p.scene);
+            let r0 = r.h * 0.2;
+            for i in 0..5 {
+                let ring = r0 + 5.0 + i as f32 * 5.0;
+                let half = (r.h * 0.42 / ring).min(0.95).asin().min(0.9);
+                let color = if i % 3 == 1 { look.second } else { look.figure }.with_alpha(1.0 - i as f32 * 0.13);
+                p.scene.arc((mid.0 + 2.0, mid.1), ring, 0.0, half, 2.6, color);
+                p.scene.arc((mid.0 - 2.0, mid.1), ring, PI, half, 2.6, color);
+            }
+            art(p, square(mid.0, mid.1, r0), r0);
+        }
         Style::Turntable => {
             let c = (r.x + r.w * 0.34, mid.1);
             disc(p.scene, c, r.h * 0.4, Color::hex(0x050506));

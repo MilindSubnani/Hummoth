@@ -24,6 +24,7 @@ mod playback;
 mod profiles;
 mod player;
 mod player_square;
+mod moth;
 mod player_styles;
 mod queue;
 mod remote;
@@ -256,6 +257,10 @@ pub struct Shell {
     // the song here waits while the microphone listens for another
     paused_to_hear: bool,
     pub(crate) styles: player_styles::StylesUi,
+    pub(crate) moth: moth::MothUi,
+    pub(crate) wearing: moth::Wearing,
+    // the song's colours this frame
+    pub(crate) look: Option<crate::look::Look>,
     // when something on screen has to change by itself, like a clock's minute, on the ui's own clock
     pub(crate) wake_by: Option<f32>,
     // the small windows that stay on top
@@ -455,6 +460,9 @@ impl Shell {
             share_since: None,
             paused_to_hear: false,
             styles: player_styles::StylesUi::default(),
+            moth: moth::MothUi::default(),
+            wearing: moth::Wearing::default(),
+            look: None,
             wake_by: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             mini: mini::Mini::default(),
@@ -1298,7 +1306,7 @@ impl Shell {
                 push(Duration::from_millis(33));
             }
             // the backdrop warp drifts gently over a 48px cover, so 30hz playing and 20hz paused look just as liquid at half the gpu cost
-            if self.settings.animated_backgrounds && self.yt_video_image.is_none() {
+            if self.settings.animated_backgrounds && self.yt_video_image.is_none() && !moth::on(self) {
                 push(Duration::from_millis(if self.playing() { 33 } else { 50 }));
             }
             if let Some(at) = self.wake_by {
@@ -1605,10 +1613,12 @@ impl Shell {
         }
         self.theme.tick(time, self.current.as_ref().map(|song| song.id.as_str()), full > 0.001, self.playing(), self.current_liked());
         self.wake_by = None;
-        self.player.measure_theme_audio((self.theme.has_animation() || player_styles::picked(&self.settings) == player_styles::Style::Tiles) && full > 0.001
+        self.player.measure_theme_audio((self.theme.has_animation() || matches!(player_styles::picked(&self.settings), player_styles::Style::Tiles | player_styles::Style::Moth)) && full > 0.001
             && settings_prefs::animations_enabled(&self.settings));
 
-        scene.background = BG;
+        self.look = moth::wear(self, ui, !m.phone);
+        scene.look = self.look;
+        scene.background = scene.look.map_or(BG, |look| if m.phone { look.ground } else { look.deep });
         if !self.onboarding.covers_app() {
             // once the player covers everything, nothing under it is drawn at all
             if m.phone {
@@ -1649,7 +1659,10 @@ impl Shell {
                 settings::draw(self, ui, scene, text, m.width, m.height);
             }
         }
+        // the listening story has pictures and colours of its own
+        scene.look = None;
         stats::story(self, ui, scene, text, m.width, m.height);
+        scene.look = self.look;
         onboarding::draw(self, ui, scene, text, m.width, m.height, time);
         // over the welcome screens too, since those open it
         import_sheet::draw(self, ui, scene, text, m.width, m.height, scene.scale());
@@ -1825,10 +1838,16 @@ impl Shell {
         true
     }
 
+    // the phone's full player with its cover in view, which a finger carries about instead of scrolling
+    pub(crate) fn cover_showing(&self) -> bool {
+        self.phone && self.full_open && !self.lyrics_open && !self.queue_open
+    }
+
     fn handle_clicks(&mut self, ui: &mut Ui) {
         let dragged = rail::dragged_destination(self, ui);
         let nav = |ui: &Ui, name| dragged == Some(id(name)) || ui.clicked(id(name));
-        if ui.went_back() {
+        // a finger going sideways over the moth throws its cover, it doesn't close the player
+        if ui.went_back() && !(self.cover_showing() && moth::on(self)) {
             self.step_back();
         }
         if nav(ui, "nav-home") || ui.clicked(id("corner-logo")) {

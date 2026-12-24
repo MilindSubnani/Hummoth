@@ -1,6 +1,7 @@
 // covers by url and size, asked for once, turned into gpu textures as they land, let go when nothing has drawn them for a while
 
 use crate::backend::{Backend, Pixels};
+use crate::look::Look;
 use crate::gfx::{Color, Gpu, ImageId, Renderer};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -109,6 +110,7 @@ pub struct Images {
     grids: HashMap<u64, Vec<f32>>,
     // each cover's theme colour for pages built around it, worked out from the first square copy that lands
     themes: HashMap<u64, Color>,
+    looks: HashMap<u64, Look>,
     // how white each cover's bottom is, 0 to 1, so text over it can be given more shade
     glares: HashMap<u64, f32>,
     ready_bytes: usize,
@@ -185,6 +187,11 @@ impl Images {
         self.themes.get(&cache_key(0, 0, Copy::Sharp, url).url_hash).copied()
     }
 
+    // the colours the app wears for this cover, once a square copy of it has been seen
+    pub fn look(&self, url: &str) -> Option<Look> {
+        self.looks.get(&cache_key(0, 0, Copy::Sharp, url).url_hash).copied()
+    }
+
     // 0 until a sharp copy of the cover has landed, then how white its bottom is
     pub fn glare(&self, url: &str) -> f32 {
         self.glares.get(&cache_key(0, 0, Copy::Sharp, url).url_hash).copied().unwrap_or(0.0)
@@ -223,6 +230,9 @@ impl Images {
                 }
                 if let Some([r, g, b]) = p.theme {
                     self.themes.entry(cache.url_hash).or_insert_with(|| Color::rgba(r, g, b, 1.0));
+                }
+                if let Some(look) = p.look {
+                    self.looks.entry(cache.url_hash).or_insert(look);
                 }
                 let bytes = (p.width as usize).saturating_mul(p.height as usize).saturating_mul(4);
                 self.ready_bytes = self.ready_bytes.saturating_add(bytes);
@@ -326,6 +336,12 @@ impl Images {
             self.themes.retain(|h, _| live.contains(h));
             if self.themes.len() >= MAX_META_ENTRIES {
                 self.themes.clear();
+            }
+        }
+        if self.looks.len() >= MAX_META_ENTRIES {
+            self.looks.retain(|h, _| live.contains(h));
+            if self.looks.len() >= MAX_META_ENTRIES {
+                self.looks.clear();
             }
         }
         if self.glares.len() >= MAX_META_ENTRIES {

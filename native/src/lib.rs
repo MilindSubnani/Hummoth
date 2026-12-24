@@ -15,6 +15,7 @@ mod i18n;
 #[cfg(target_os = "linux")]
 mod gnome_panel;
 mod images;
+mod look;
 mod importing;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
@@ -351,6 +352,8 @@ impl ApplicationHandler for App {
                 let _ = p.send_event(());
             }
         });
+        #[cfg(target_os = "ios")]
+        ios::start_screen_clock(wake.clone());
         match Running::open(event_loop, wake, &self.gpu_prefs) {
             Ok(r) => self.running = Some(r),
             Err(e) => {
@@ -618,27 +621,21 @@ impl ApplicationHandler for App {
                     r.dirty = true;
                 }
             }
-            WindowEvent::RedrawRequested => {
-                r.redraw_pending_since = None;
-                r.frame_stalled = false;
-                let size = window.inner_size();
-                if size.width > 0 && size.height > 0 && window.is_minimized() != Some(true) {
-                    r.minimized = false;
-                    if !r.os_occluded {
-                        r.surface_occluded = false;
-                    }
-                }
-                r.sync_background_state();
-                if !r.is_hidden() {
-                    r.frame();
-                }
-            }
+            WindowEvent::RedrawRequested => r.redraw(&window),
             _ => {}
         }
     }
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         if let Some(r) = &mut self.running {
+            #[cfg(target_os = "ios")]
+            if ios::take_tick() {
+                match r.window.clone().filter(|_| r.redraw_pending_since.is_some()) {
+                    Some(window) => r.redraw(&window),
+                    None => ios::run_screen_clock(false),
+                }
+                return;
+            }
             r.dirty = true;
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             r.wake_extras();
@@ -1019,7 +1016,8 @@ impl Running {
                 } else if finger.scrolling {
                     let (vx, vy) = finger.velocity;
                     let resting = now.saturating_duration_since(finger.moved_at) > FLING_HOLD;
-                    self.fling = (!resting && vx.hypot(vy) > FLING_STOP * 4.0).then_some((vx, vy));
+                    // the full player's cover was thrown or pulled, not a list, and a glide of nothing would swallow the next tap
+                    self.fling = (!self.shell.cover_showing() && !resting && vx.hypot(vy) > FLING_STOP * 4.0).then_some((vx, vy));
                 } else if !finger.held {
                     // down and up in the same frame is a click, the same as a quick mouse click
                     self.ui.input.moved(at.0, at.1);
@@ -1140,7 +1138,30 @@ impl Running {
     fn queue_redraw(&mut self) {
         let Some(window) = &self.window else { return };
         self.redraw_pending_since.get_or_insert_with(Instant::now);
+        #[cfg(target_os = "ios")]
+        {
+            let _ = window;
+            ios::run_screen_clock(true);
+        }
+        #[cfg(not(target_os = "ios"))]
         window.request_redraw();
+    }
+
+    // draws the frame that was asked for, now that the screen is ready for it
+    fn redraw(&mut self, window: &Window) {
+        self.redraw_pending_since = None;
+        self.frame_stalled = false;
+        let size = window.inner_size();
+        if size.width > 0 && size.height > 0 && window.is_minimized() != Some(true) {
+            self.minimized = false;
+            if !self.os_occluded {
+                self.surface_occluded = false;
+            }
+        }
+        self.sync_background_state();
+        if !self.is_hidden() {
+            self.frame();
+        }
     }
 
     fn frame(&mut self) {
@@ -1179,6 +1200,9 @@ impl Running {
                 if !self.focused {
                     self.surface_occluded = true;
                     self.sync_background_state();
+                } else {
+                    // try again, or whatever was moving would stay frozen until the next touch
+                    self.dirty = true;
                 }
                 return;
             }

@@ -51,6 +51,7 @@ pub struct Pixels {
     pub grid: Vec<f32>,
     pub glare: Option<f32>,
     pub theme: Option<[f32; 3]>,
+    pub look: Option<crate::look::Look>,
 }
 
 // where the playing audio stream comes from and its container metadata for the stream info sheet
@@ -3170,6 +3171,7 @@ fn cover_pixels(bytes: &[u8], width: u32, height: u32, blur: f32, trim: bool, fi
     let grid = if fit { Vec::new() } else { crate::images::compute_grid(w, h, &rgba) };
     let glare = (sharp && !fit).then(|| crate::images::compute_glare(w, h, &rgba));
     let theme = (sharp && !fit && w == h).then(|| crate::images::compute_theme_rgb(w, h, &rgba));
+    let look = (sharp && !fit && w == h).then(|| crate::look::Look::from_cover(w, h, &rgba));
     // premultiply in place on this worker thread so the main thread only calls write_texture
     for p in rgba.chunks_exact_mut(4) {
         let a = p[3] as u32;
@@ -3179,7 +3181,7 @@ fn cover_pixels(bytes: &[u8], width: u32, height: u32, blur: f32, trim: bool, fi
             p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
         }
     }
-    Some(Pixels { width: w, height: h, rgba, grid, glare, theme })
+    Some(Pixels { width: w, height: h, rgba, grid, glare, theme, look })
 }
 
 // video stills come 4 by 3 with black bars over and under the picture, cut off so a crop never shows them

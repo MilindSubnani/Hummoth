@@ -5,7 +5,7 @@ use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool, NSObject};
-use objc2::{class, define_class, msg_send, AnyThread, DefinedClass};
+use objc2::{class, define_class, msg_send, sel, AnyThread, DefinedClass, Encode, Encoding};
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryPlayAndRecord, AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions,
     AVAudioSessionInterruptionType, AVAudioSessionInterruptionTypeKey, AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReason, AVAudioSessionRouteChangeReasonKey,
@@ -117,6 +117,68 @@ pub fn watch_audio(events: Arc<Mutex<Vec<MediaControlEvent>>>, wake: Wake) {
             std::mem::forget(center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &rerouted));
         }
     }
+}
+
+// how often the screen may call, laid out the way core animation takes it
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct FrameRates {
+    least: f32,
+    most: f32,
+    wanted: f32,
+}
+
+unsafe impl Encode for FrameRates {
+    const ENCODING: Encoding = Encoding::Struct("CAFrameRateRange", &[Encoding::Float, Encoding::Float, Encoding::Float]);
+}
+
+define_class!(
+    // SAFETY: NSObject asks nothing of its subclasses, and this one has no Drop of its own
+    #[unsafe(super(NSObject))]
+    #[name = "HummothScreenClock"]
+    #[ivars = Wake]
+    struct ScreenClock;
+
+    impl ScreenClock {
+        #[unsafe(method(tick:))]
+        fn tick(&self, _link: &AnyObject) {
+            TICKED.store(true, Ordering::Relaxed);
+            (self.ivars())();
+        }
+    }
+);
+
+static TICKED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static SCREEN: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+// has the screen itself say when each frame is due, since asking uikit to redraw paints a hidden full screen picture every time and keeps no beat
+pub fn start_screen_clock(wake: Wake) {
+    let clock = ScreenClock::alloc().set_ivars(wake);
+    let clock: Retained<ScreenClock> = unsafe { msg_send![super(clock), init] };
+    unsafe {
+        let link: Retained<AnyObject> = msg_send![class!(CADisplayLink), displayLinkWithTarget: &*clock, selector: sel!(tick:)];
+        let _: () = msg_send![&*link, setPreferredFrameRateRange: FrameRates { least: 60.0, most: 120.0, wanted: 120.0 }];
+        let main: Retained<AnyObject> = msg_send![class!(NSRunLoop), mainRunLoop];
+        let _: () = msg_send![&*link, addToRunLoop: &*main, forMode: &*NSString::from_str("kCFRunLoopCommonModes")];
+        SCREEN.with(|kept| *kept.borrow_mut() = Some(link));
+    }
+}
+
+// lets the clock rest while nothing on screen moves
+pub fn run_screen_clock(on: bool) {
+    SCREEN.with(|link| {
+        if let Some(link) = &*link.borrow() {
+            let _: () = unsafe { msg_send![&**link, setPaused: !on] };
+        }
+    });
+}
+
+// whether this wake came from the screen being ready for a frame
+pub fn take_tick() -> bool {
+    TICKED.swap(false, Ordering::Relaxed)
 }
 
 type Answer = oneshot::Sender<Vec<PathBuf>>;

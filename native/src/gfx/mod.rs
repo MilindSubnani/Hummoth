@@ -26,7 +26,7 @@ pub(crate) use renderer::present_needs_linear;
 #[allow(unused_imports)]
 pub use runtime::{RuntimeShader, ShaderEffect};
 #[allow(unused_imports)]
-pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, Scene};
+pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, PluckedString, Scene};
 #[allow(unused_imports)]
 pub(crate) use text::font_name;
 pub use text::{Align, TextStyle, TextSystem, Weight};
