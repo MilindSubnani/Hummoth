@@ -115,6 +115,7 @@ fn go_to(shell: &mut Shell, ui: &mut Ui, tab: Tab) {
     shell.close_artist();
     if again && tab == Tab::Search {
         shell.search.category = None;
+        shell.focus_search = true;
     }
     if again && tab == Tab::Local {
         shell.local.selected_album = None;

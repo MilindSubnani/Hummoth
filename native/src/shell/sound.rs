@@ -161,7 +161,7 @@ pub(super) fn render_room<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) 
                 shell.sound.part = i;
             }
         }
-        if shell.sound.held && ui.dragging(map) {
+        if ui.dragging(map) && shell.sound.held {
             let (x, z) = in_room(r, at);
             if shell.sound.part == you {
                 (room.listener[0], room.listener[2]) = (x, z);

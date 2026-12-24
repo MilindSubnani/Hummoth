@@ -136,8 +136,8 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
         .child(art)
         .child(words);
     let Some((shift, lifted)) = upcoming else { return r };
-    // the buttons stay while the pointer is on them, since that takes the hover off the row itself
-    let over = ui.pointer_in(me) || lifted;
+    // the buttons stay while the pointer is on them, since that takes the hover off the row itself, and a finger never hovers so a phone always shows them
+    let over = shell.phone || ui.pointer_in(me) || lifted;
     let shown = ui.anim(sub(me, 3), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
     if shown > 0.01 {
         r = r.child(small_button(ui, id_at("fpq-remove", i), "close", shown));

@@ -332,6 +332,8 @@ struct Finger {
     velocity: (f32, f32),
     scrolling: bool,
     held: bool,
+    // it took hold of a slider or a grip, which follows it until it lifts
+    dragging: bool,
 }
 
 impl ApplicationHandler for App {
@@ -761,7 +763,7 @@ impl App {
         if let Some(at) = r.post_frame_poll {
             push(at);
         }
-        if let Some(f) = r.finger.filter(|f| !f.scrolling && !f.held) {
+        if let Some(f) = r.finger.filter(|f| !f.scrolling && !f.held && !f.dragging) {
             push(f.down_at + LONG_PRESS);
         }
         if let Some(at) = r.redraw_pending_since.filter(|_| cfg!(target_os = "linux")) {
@@ -976,14 +978,26 @@ impl Running {
             TouchPhase::Started if self.finger.is_none() => {
                 // a finger landing on a gliding list just stops it, the way ios does, instead of tapping what's under it
                 let caught = self.fling.take().is_some();
-                self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false });
+                self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false, dragging: false });
                 self.ui.input.moved(at.0, at.1);
                 self.ui.input.touching = true;
             }
             TouchPhase::Moved => {
                 let Some(finger) = self.finger.as_mut().filter(|f| f.id == touch.id) else { return };
-                if !finger.scrolling && !finger.held && (at.0 - finger.from.0).hypot(at.1 - finger.from.1) > TAP_SLOP {
-                    finger.scrolling = true;
+                let travel = (at.0 - finger.from.0, at.1 - finger.from.1);
+                if !finger.scrolling && !finger.held && !finger.dragging && travel.0.hypot(travel.1) > TAP_SLOP {
+                    if self.ui.finger_drags(finger.from, travel) {
+                        finger.dragging = true;
+                        self.ui.input.moved(finger.from.0, finger.from.1);
+                        self.ui.pointer_button(true);
+                    } else {
+                        finger.scrolling = true;
+                        // the keyboard covers half the page, so scrolling puts it away like it does across ios
+                        self.ui.blur();
+                    }
+                }
+                if finger.dragging {
+                    self.ui.input.moved(at.0, at.1);
                 }
                 if finger.scrolling {
                     let (dx, dy) = (finger.last.0 - at.0, finger.last.1 - at.1);
@@ -999,7 +1013,10 @@ impl Running {
                 let Some(finger) = self.finger.take() else { return };
                 self.ui.input.touching = false;
                 self.lift_pointer = true;
-                if finger.scrolling {
+                if finger.dragging {
+                    self.ui.input.moved(at.0, at.1);
+                    self.ui.pointer_button(false);
+                } else if finger.scrolling {
                     let (vx, vy) = finger.velocity;
                     let resting = now.saturating_duration_since(finger.moved_at) > FLING_HOLD;
                     self.fling = (!resting && vx.hypot(vy) > FLING_STOP * 4.0).then_some((vx, vy));
@@ -1011,7 +1028,9 @@ impl Running {
                 }
             }
             TouchPhase::Cancelled => {
-                self.finger = None;
+                if self.finger.take().is_some_and(|f| f.dragging) {
+                    self.ui.pointer_button(false);
+                }
                 self.ui.input.touching = false;
                 self.lift_pointer = true;
             }
@@ -1023,7 +1042,7 @@ impl Running {
 
     // a finger held still long enough opens the menu for what's under it, like a right click
     fn check_long_press(&mut self, now: Instant) {
-        let Some(finger) = self.finger.as_mut().filter(|f| !f.scrolling && !f.held) else { return };
+        let Some(finger) = self.finger.as_mut().filter(|f| !f.scrolling && !f.held && !f.dragging) else { return };
         if now.saturating_duration_since(finger.down_at) < LONG_PRESS {
             return;
         }

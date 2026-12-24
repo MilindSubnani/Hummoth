@@ -138,6 +138,8 @@ pub struct Ui {
     scrolls: HashMap<Id, Scroll>,
     // a scrollbar being dragged, its scroll view and where on the thumb it was grabbed
     dragging_bar: Option<(Id, f32)>,
+    // everything that ever asked whether it's being dragged, so a finger that travels on one drags it instead of scrolling the page
+    grabs: std::cell::RefCell<std::collections::HashSet<Id>>,
     // when each scroll view last moved under the wheel, so things that scroll on their own can stay out of the way
     wheeled: HashMap<Id, f32>,
     engine: layout::Engine,
@@ -181,6 +183,7 @@ impl Ui {
             anims: anim::Anims::default(),
             scrolls: HashMap::new(),
             dragging_bar: None,
+            grabs: Default::default(),
             wheeled: HashMap::new(),
             engine: layout::Engine::default(),
             memory: HashMap::new(),
@@ -347,6 +350,7 @@ impl Ui {
 
     // true while this box was pressed and the pointer is still held down, even after dragging outside it
     pub fn dragging(&self, id: Id) -> bool {
+        self.grabs.borrow_mut().insert(id);
         self.active == Some(id) && self.input.down
     }
 
@@ -366,6 +370,18 @@ impl Ui {
             }));
         }
         self.input.button(down);
+    }
+
+    // whether a finger that went down at from and has travelled this way drags what it landed on, a slider or a grip, rather than scrolling
+    pub fn finger_drags(&self, from: (f32, f32), travel: (f32, f32)) -> bool {
+        let at = |hit: &&Hit| hit.rect.contains(from.0, from.1);
+        let Some(hit) = self.hits.iter().rev().filter(|h| h.scroll.is_none() && !h.passive).find(at) else { return false };
+        if !self.grabs.borrow().contains(&hit.id) {
+            return false;
+        }
+        // a slider lying in a page still lets the page scroll past it, only a sideways finger takes hold of it
+        let lies_in_page = hit.full.w > hit.full.h * 3.0 && self.hits.iter().filter(|h| h.scroll == Some(Axis::Y)).any(|h| at(&h));
+        !lies_in_page || travel.0.abs() > travel.1.abs()
     }
 
     pub fn gesture_origin(&self, id: Id) -> Option<(f32, f32)> {
@@ -408,7 +424,8 @@ impl Ui {
 
     // focus, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
     pub fn edit_text(&mut self, id: Id, value: &mut String, max_len: usize, digits_only: bool) -> (bool, bool) {
-        if self.active == Some(id) && self.input.pressed {
+        // a finger's tap is already over by now, so it counts by its click
+        if (self.active == Some(id) || self.clicked == Some(id)) && self.input.pressed {
             self.focused = Some(id);
             self.selected_text = None;
         }
@@ -691,6 +708,34 @@ fn backspaced_text(value: &str, selected: Option<Range<usize>>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tap_that_comes_and_goes_between_frames_focuses_a_text_field() {
+        let mut ui = Ui::new();
+        let field = super::id("test-field");
+        let rect = Rect::new(10.0, 10.0, 100.0, 40.0);
+        ui.hits.push(super::Hit { id: field, rect, full: rect, scroll: None, passive: false });
+        ui.input.moved(20.0, 20.0);
+        ui.input.button(true);
+        ui.input.button(false);
+        ui.begin(1.0, 0.016);
+        ui.edit_text(field, &mut String::new(), 10, false);
+        assert!(ui.is_focused(field));
+    }
+
+    #[test]
+    fn a_finger_drags_a_slider_sideways_and_scrolls_the_page_past_it() {
+        let mut ui = Ui::new();
+        let (page, slider, button) = (super::id("test-page"), super::id("test-slider"), super::id("test-button"));
+        let (all, bar, small) = (Rect::new(0.0, 0.0, 300.0, 600.0), Rect::new(10.0, 10.0, 200.0, 24.0), Rect::new(10.0, 100.0, 40.0, 40.0));
+        ui.hits.push(super::Hit { id: page, rect: all, full: all, scroll: Some(super::Axis::Y), passive: true });
+        ui.hits.push(super::Hit { id: slider, rect: bar, full: bar, scroll: None, passive: false });
+        ui.hits.push(super::Hit { id: button, rect: small, full: small, scroll: None, passive: false });
+        ui.dragging(slider);
+        assert!(ui.finger_drags((50.0, 20.0), (12.0, 3.0)));
+        assert!(!ui.finger_drags((50.0, 20.0), (3.0, 12.0)));
+        assert!(!ui.finger_drags((20.0, 110.0), (12.0, 3.0)));
+    }
+
     #[test]
     fn a_scrub_released_outside_the_bar_commits_the_clamped_position() {
         let mut ui = Ui::new();

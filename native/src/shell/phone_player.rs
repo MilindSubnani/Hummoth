@@ -274,12 +274,15 @@ fn lyrics_view(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 
 // the seek bar with the times under it, then shuffle, back, play, skip and repeat
 fn controls<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    let (position, duration) = (shell.position(), shell.duration());
+    let duration = shell.duration();
+    // the bar and its time follow the thumb while it's held, and the song goes there once it lifts
+    let scrubbed = ui.scrub_fraction(id("fp-seek"));
+    let position = scrubbed.map_or(shell.position(), |at| f64::from(at) * duration);
     let progress = if duration > 0.0 { (position / duration) as f32 } else { 0.0 };
-    // the bar is five points, and the box around it is taller so a thumb finds it easily
-    let line = div().id(id("fp-seek")).h(22.0).w_full().child(
+    // the bar is five points, and the box around it reaches down over the times so a thumb finds it easily
+    let line = div().id(id("fp-seek")).h(36.0).margin(0.0, 0.0, -14.0, 0.0).w_full().child(
         div()
-            .absolute(None, Some(0.0), Some(8.5), Some(0.0))
+            .absolute(None, Some(0.0), Some(22.5), Some(0.0))
             .h(5.0)
             .radius(2.5)
             .bg(Color::WHITE.with_alpha(0.25))

@@ -32,6 +32,9 @@ impl Ui {
         let memory = sub(list, 0xd7a9);
         let mut held = *self.memory::<Option<Held>>(memory);
         let pointer_y = self.input.pointer.map(|p| p.1);
+        if count > 0 && self.grabs.get_mut().insert(grip(count - 1)) {
+            self.grabs.get_mut().extend((0..count).map(&grip));
+        }
         if held.is_none() && self.input.pressed {
             if let (Some(i), Some(y)) = ((0..count).find(|&i| self.hot == Some(grip(i))), pointer_y) {
                 held = Some(Held { from: i, start_y: y, start_scroll: self.scroll_offset(list), moved: false });
