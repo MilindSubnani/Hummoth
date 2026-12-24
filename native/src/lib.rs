@@ -1897,6 +1897,14 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     if flag("--settings") {
         shell.open_settings(value("--settings-cat").map(String::as_str), value("--settings-sub").map(String::as_str));
+        if value("--settings-cat").map(String::as_str) == Some("list") {
+            shell.show_settings_list();
+        }
+    }
+    match value("--sheet").map(String::as_str) {
+        Some("together") => shell.open_sheet_sample(true),
+        Some("playlist") => shell.open_sheet_sample(false),
+        _ => {}
     }
     if let Some(stage) = value("--dj") {
         shell.open_dj_sample(stage == "on");
@@ -1935,6 +1943,12 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     // --scroll moves the page on the open tab, home or library
     let page = if value("--tab").map(String::as_str) == Some("library") { "library" } else { "home" };
     ui.scroll_to(ui::id(page), number("--scroll", 0.0));
+    // --scroll-settings moves the settings page or list that's showing
+    if let Some(y) = value("--scroll-settings").and_then(|v| v.parse::<f32>().ok()) {
+        // settings has to have opened once before it knows how far it scrolls
+        draw(&mut ui, &mut shell, time - 1.4);
+        ui.scroll_to(shell.settings_scroll_id(), y);
+    }
     // --scroll-collection moves the song list of an album or playlist page opened with --open-playlist
     ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
     draw(&mut ui, &mut shell, time - 1.0);

@@ -127,7 +127,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .radius(28.0)
         .bg(FIELD_BG)
         .child(hero_graphic)
-        .child(text("Connect your phone here (Experimental)", bold(16.5, TEXT).align(crate::gfx::Align::Center)));
+        .child(text(if shell.phone { "Connect your other devices here (Experimental)" } else { "Connect your phone here (Experimental)" }, bold(16.5, TEXT).align(crate::gfx::Align::Center)));
 
     let mut list_section = col().w_full();
     if !devices.is_empty() {
@@ -248,7 +248,7 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .py(10.0)
         .gap(10.0)
         .align_center()
-        .child(text("This computer", bold(13.5, TEXT)).w(110.0).no_shrink())
+        .child(text(if shell.phone { "This phone" } else { "This computer" }, bold(13.5, TEXT)).w(110.0).no_shrink())
         .child(div().grow(1.0).min_w(0.0).child(name_field))
         .child_if(name_changed, || action_pill(ui, id("dev-name-save"), "Save", false, true));
 

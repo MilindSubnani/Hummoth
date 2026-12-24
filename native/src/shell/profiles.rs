@@ -729,7 +729,7 @@ pub(super) fn draw_gate(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_
                         .child(row().gap(6.0).align_center().child(text(p.name.clone(), bold(17.0, Color::WHITE.with_alpha(0.75 + 0.25 * lit)).lines(1))).child_if(p.locked(), || icon("lock", 13.0, TEXT_SECONDARY))),
                 );
             }
-            col().gap(42.0).align_center().child(text("Who's listening?", bold(46.0, TEXT).tracking(-0.05))).child(cards)
+            col().gap(42.0).align_center().child(text("Who's listening?", bold(if shell.phone { 36.0 } else { 46.0 }, TEXT).tracking(-0.05))).child(cards)
         }
     };
     let layer = col().id(id("gate-cover")).w_full().h_full().center().opacity(open).scale(1.0 + 0.04 * (1.0 - open)).child(content);
@@ -739,7 +739,10 @@ pub(super) fn draw_gate(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_
 // the passcode pad with the profile, six dots, a number pad and what the last try said
 fn passcode_pad<'a>(shell: &mut Shell, ui: &mut Ui, profiles: &[Profile], asked: &str) -> El<'a> {
     // the keyboard types into the pad while it shows, digits, backspace and escape
-    ui.focus(id("pin-input"));
+    // a phone has the pad itself, and its own keyboard would only cover that
+    if !shell.phone {
+        ui.focus(id("pin-input"));
+    }
     let typed = std::mem::take(&mut ui.input.typed);
     for c in typed.chars().filter(char::is_ascii_digit) {
         shell.pin_digit(c);

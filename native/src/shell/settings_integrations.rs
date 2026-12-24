@@ -124,10 +124,11 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         .w_full()
         .gap(12.0)
         .child(page_title("Integrations"))
-        .child(hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
+        // both talk to other apps on the same computer, which an iphone never lets an app do
+        .child_if(!cfg!(target_os = "ios"), || hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
         .child(hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty()))
         .child(hub_card(ui, "int-open-lb", "music", "ListenBrainz", signed(&lb_user), !lb_user.is_empty()))
-        .child_if(!cfg!(target_os = "android"), || hub_card(ui, "int-open-mcp", "link", "Local MCP server", mcp_line, mcp_live))
+        .child_if(!crate::system::MOBILE, || hub_card(ui, "int-open-mcp", "link", "Local MCP server", mcp_line, mcp_live))
         .child(section_title("Scrobbling"))
         .child(card_group().child(r_scrob).child(row_divider()).child(r_at))
         .child_opt(note)

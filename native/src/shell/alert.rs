@@ -98,7 +98,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
     let card = col()
         .id(id("alert-card"))
-        .w(WIDTH)
+        .w(WIDTH.min(w - 32.0))
         .p(22.0)
         .gap(6.0)
         .radius(30.0)

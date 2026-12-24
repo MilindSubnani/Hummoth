@@ -214,7 +214,8 @@ pub fn text_field<'a>(ui: &mut Ui, me: Id, value: &mut String, opts: TextFieldOp
 pub fn filter_capsule<'a>(ui: &mut Ui, prefix: &'static str, labels: &[&'static str], active: usize) -> El<'a> {
     let mut strip = row()
         .self_start()
-        .wrap()
+        // slides sideways where it doesn't fit, since a pill on two lines looks broken
+        .scroll_x(crate::ui::id(prefix))
         .p(4.0)
         .gap(4.0)
         .radius(999.0)

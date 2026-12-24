@@ -125,7 +125,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     let list_h = (order.len() as f32 * ROW_H).min((h * 0.44).max(150.0));
     let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 16.0 + ROW_H * 2.0;
-    let (rect, rise) = place(ui, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
+    let (rect, rise) = place(ui, shell.insets, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
 
     let header = row()
         .h(52.0)

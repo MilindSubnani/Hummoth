@@ -1,10 +1,10 @@
 // what someone changed on a song by hand, and the songs and artists they don't want suggested, laid over everything youtube sends (the phone's SongEdits.kt and BlockedArtists.kt)
 
 use super::settings_prefs::{blur_enabled, pref_bool, pref_value, set_pref};
-use super::sheet::{panel, scrim, TILE};
+use super::sheet::{centred, panel, scrim, TILE};
 use super::Shell;
 use crate::backend::Reply;
-use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::gfx::{Color, Scene, TextSystem};
 use crate::theme::{bold, cover_corner, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, image, row, text, Id, Ui};
 use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
@@ -397,9 +397,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(album)
         .child(div().h(16.0))
         .child(save);
-    let width = WIDTH.min(w - 24.0);
-    let height = HEIGHT + 10.0;
-    let rect = Rect::new((w - width) * 0.5, ((h - height) * 0.5).max(16.0), width, height);
+    let rect = centred(shell, ui, w, h, WIDTH, HEIGHT + 10.0);
+    let (width, height) = (rect.w, rect.h);
     ui.render(scene, text_system, panel(id("sf-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(body), rect);
 }
 

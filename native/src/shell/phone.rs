@@ -77,6 +77,21 @@ pub(super) fn clicks(shell: &mut Shell, ui: &mut Ui) {
         }
         shell.settings_ui.phone_page = false;
     }
+    if ui.clicked(id_at("sp-place", 0)) {
+        shell.show_dj();
+    }
+    if ui.clicked(id_at("sp-place", 1)) {
+        shell.show_together();
+    }
+    // the other two are pages, so settings steps aside for them
+    if ui.clicked(id_at("sp-place", 2)) {
+        go_to(shell, ui, Tab::Stats);
+        shell.show_stats();
+    }
+    if ui.clicked(id_at("sp-place", 3)) {
+        go_to(shell, ui, Tab::Downloads);
+        shell.show_downloads();
+    }
     if ui.clicked(id("mini-body")) && shell.current.is_some() {
         shell.full_open = true;
     }

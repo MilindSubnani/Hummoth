@@ -377,8 +377,8 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
                 .grow(1.0)
                 .min_w(160.0)
                 .h(76.0)
-                .px(14.0)
-                .gap(12.0)
+                .px(12.0)
+                .gap(10.0)
                 .align_center()
                 .radius(14.0)
                 .bg(SURFACE.lerp(SURFACE_HOVER, lit))
@@ -390,7 +390,7 @@ fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut Libra
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(2.0)
-                        .child(text(title, bold(14.5, TEXT).lines(1)))
+                        .child(text(title, bold(13.5, TEXT).lines(1)))
                         .child(text(crate::i18n::tr(count.into()), font(12.0, TEXT_SECONDARY).lines(1))),
                 ),
         );

@@ -710,14 +710,23 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     }
 }
 
+// the middle of the screen for a sheet of its own, clear of an iphone's notch and home bar, and up top while a keyboard covers the lower half
+pub(super) fn centred(shell: &Shell, ui: &Ui, w: f32, h: f32, width: f32, height: f32) -> Rect {
+    let safe = shell.insets;
+    let width = width.min(w - 24.0);
+    let height = height.min(h - safe.top - safe.bottom - 32.0);
+    let y = if shell.phone && ui.has_focus() { safe.top + 16.0 } else { safe.top + (h - safe.top - safe.bottom - height) * 0.5 };
+    Rect::new((w - width) * 0.5, y, width, height)
+}
+
 // under its button (or the pointer) when there's room, above it otherwise, left aligned for left side anchors and right aligned for right side anchors
-pub(super) fn place(ui: &Ui, anchor: Id, at: Option<(f32, f32)>, w: f32, h: f32, width: f32, ph: f32) -> (Rect, f32) {
+pub(super) fn place(ui: &Ui, safe: super::Insets, anchor: Id, at: Option<(f32, f32)>, w: f32, h: f32, width: f32, ph: f32) -> (Rect, f32) {
     let anchor = match at {
         Some((x, y)) => Rect::new(x + width, y, 0.0, 0.0),
         None => ui.rect(anchor).unwrap_or(Rect::new(w - 64.0, h - 128.0, 36.0, 36.0)),
     };
-    let below = anchor.bottom() + 8.0 + ph <= h - 16.0;
-    let y = if below { anchor.bottom() + 8.0 } else { (anchor.y - 10.0 - ph).max(16.0) };
+    let below = anchor.bottom() + 8.0 + ph <= h - safe.bottom - 16.0;
+    let y = if below { anchor.bottom() + 8.0 } else { (anchor.y - 10.0 - ph).max(safe.top + 16.0) };
     let x = if at.is_none() && anchor.x + anchor.w * 0.5 < w * 0.5 { anchor.x } else { anchor.right() - width };
     let rect = Rect::new(x.clamp(16.0, (w - width - 16.0).max(16.0)), y, width, ph);
     (rect, if below { -1.0 } else { 1.0 })
@@ -784,8 +793,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let draggable = shell.theme.active() && anchor == id("fp-more");
     let handle = id("theme-sheet-handle");
     let handle_height = if draggable { 18.0 } else { 0.0 };
-    let clamped = (ph + handle_height).min((h - 32.0).max(240.0));
-    let (mut rect, rise) = place(ui, anchor, at, w, h, width, clamped);
+    let clamped = (ph + handle_height).min((h - shell.insets.top - shell.insets.bottom - 32.0).max(240.0));
+    let (mut rect, rise) = place(ui, shell.insets, anchor, at, w, h, width, clamped);
     if draggable {
         let delta = ui.gesture_origin(handle).zip(ui.input.pointer)
             .map_or(0.0, |((_, from), (_, to))| (to - from).max(0.0));
@@ -1023,4 +1032,14 @@ fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<
         );
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_tall_menu_stays_clear_of_the_notch_and_home_bar() {
+        let safe = super::super::Insets { top: 59.0, bottom: 34.0, ..Default::default() };
+        let (rect, _) = super::place(&crate::ui::Ui::new(), safe, 1, None, 393.0, 852.0, 290.0, 727.0);
+        assert!(rect.y >= 59.0 && rect.bottom() <= 852.0 - 34.0, "{rect:?}");
+    }
 }

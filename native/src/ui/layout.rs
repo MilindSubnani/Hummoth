@@ -624,7 +624,12 @@ fn paint_scrollbar(p: &mut Painter<'_>, hits: &mut Vec<Hit>, id: Id, state: &mut
     if glow > 0.01 {
         p.scene.fill(Rect::new(right - w, top, w, len), w * 0.5, crate::gfx::Color::WHITE.with_alpha(0.06 * glow));
     }
-    p.scene.fill(Rect::new(right - w, thumb_y, w, thumb), w * 0.5, crate::gfx::Color::WHITE.with_alpha(0.3 + 0.3 * glow));
+    // a phone only shows the thumb while a finger moves the page, and never lets it catch a tap meant for the page
+    let thumb_alpha = if crate::system::MOBILE { 0.6 * glow } else { 0.3 + 0.3 * glow };
+    p.scene.fill(Rect::new(right - w, thumb_y, w, thumb), w * 0.5, crate::gfx::Color::WHITE.with_alpha(thumb_alpha));
+    if crate::system::MOBILE {
+        return;
+    }
 
     let strip = Rect::new(rect.x + rect.w - BAR_HIT, top, BAR_HIT, len).intersect(&visible);
     if !strip.is_empty() {

@@ -1,10 +1,10 @@
 // the phone's create and edit playlist sheet (CreatePlaylistDialog.kt, PlaylistForm.kt), a carousel of covers, then the title and what it's about
 
 use super::settings_prefs::blur_enabled;
-use super::sheet::{panel, scrim, TILE};
+use super::sheet::{centred, panel, scrim, TILE};
 use super::Shell;
 use crate::backend::{CoverPick, PlaylistEdit};
-use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::gfx::{Color, Scene, TextSystem};
 use crate::pages::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
 use crate::pages::library::parse_cover_choice;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
@@ -154,7 +154,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let picture = form.picture.as_ref().map(|p| p.to_string_lossy().into_owned()).or_else(|| form.existing_picture.clone());
 
     scrim(ui, scene, text_system, id("pf-scrim"), open, w, h);
-    let strip_w = WIDTH - PAD * 2.0;
+    let rect = centred(shell, ui, w, h, WIDTH, HEIGHT);
+    let strip_w = rect.w - PAD * 2.0;
     let slide = ui.anim(id("pf-slide"), strip_w * 0.5 - CARD * 0.5 - card as f32 * (CARD + CARD_GAP), 0.32, Curve::Ios);
     let mut covers = shell.covers(scale);
     let mut strip = row().gap(CARD_GAP).offset(slide, 0.0);
@@ -209,6 +210,5 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .child(about_field)
         .child(div().h(18.0))
         .child(button);
-    let rect = Rect::new(((w - WIDTH) * 0.5).max(16.0), ((h - HEIGHT) * 0.5).max(16.0), WIDTH, HEIGHT);
-    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, WIDTH, HEIGHT, PAD, blur_enabled(&shell.settings)).child(body), rect);
+    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, rect.w, rect.h, PAD, blur_enabled(&shell.settings)).child(body), rect);
 }

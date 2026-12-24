@@ -66,6 +66,9 @@ impl PhoneModal {
     }
 }
 
+// the gap a phone keeps beside everything here
+const PHONE_PAD: f32 = 24.0;
+
 pub(crate) struct OnboardingUi {
     pub open: bool,
     pub step: Step,
@@ -354,7 +357,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     // pure black obsidian backdrop
     scene.fill(full, 0.0, Color::BLACK);
 
-    let top_inset = if shell.mac { 54.0 } else { 30.0 };
+    let top_inset = if shell.phone { shell.insets.top + 14.0 } else if shell.mac { 54.0 } else { 30.0 };
     match shell.onboarding.step {
         Step::Splash => draw_splash(shell, ui, scene, text_system, full, step_age, time, anim),
         Step::FirstTime => draw_first_time(shell, ui, scene, text_system, full, step_age, time, anim),
@@ -432,8 +435,12 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
 
     // the moth on the right half
     let (moth_a, moth_y) = stagger(age, 0.04, 0.85, 44.0, anim);
-    let size = (full.h * 0.62).min(full.w * 0.42).clamp(200.0, 620.0);
-    let center = (full.x + full.w * 0.72, full.y + full.h * 0.5 + moth_y);
+    let (size, center) = if shell.phone {
+        // a phone is too narrow for the moth to sit beside the words, so it goes above them
+        ((full.w * 0.62).min(full.h * 0.34), (full.x + full.w * 0.5, full.y + full.h * 0.36 + moth_y))
+    } else {
+        ((full.h * 0.62).min(full.w * 0.42).clamp(200.0, 620.0), (full.x + full.w * 0.72, full.y + full.h * 0.5 + moth_y))
+    };
     super::onboarding_moth::draw(scene, Rect::new(center.0 - size * 0.5, center.1 - size * 0.5, size, size), time, anim, moth_a);
 
     let (logo_a, logo_y) = stagger(age, 0.04, 0.65, 18.0, anim);
@@ -444,18 +451,18 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
     let dots_n = ((time * 2.4) as usize) % 4;
     let sub_label = format!("{}{}", crate::i18n::tr_str("loading hummoth"), ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
 
-    let left_x = (full.w * 0.11).clamp(64.0, 150.0);
+    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.11).clamp(64.0, 150.0) };
     let left_block = col()
         .gap(10.0)
-        .child(
+        .child_if(!shell.phone, || {
             div()
                 .opacity(logo_a)
                 .offset(0.0, logo_y)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(icon("hummoth", 72.0, Color::WHITE)),
-        )
+                .child(icon("hummoth", 72.0, Color::WHITE))
+        })
         .child(
-            text("Hello, Stranger!", bold(42.0, TEXT).tracking(-0.03))
+            text("Hello, Stranger!", bold(if shell.phone { 38.0 } else { 42.0 }, TEXT).tracking(-0.03))
                 .opacity(title_a)
                 .offset(0.0, title_y),
         )
@@ -480,7 +487,7 @@ fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &
         .w_full()
         .h_full()
         .align_center()
-        .pad(0.0, 48.0, 0.0, left_x)
+        .pad(if shell.phone { full.h * 0.44 } else { 0.0 }, if shell.phone { left_x } else { 48.0 }, 0.0, left_x)
         .child(left_block);
     ui.render(scene, text_system, root, full);
 }
@@ -505,9 +512,10 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let (c1_a, c1_y) = stagger(age, 0.28, 0.62, 26.0, anim);
     let (c2_a, c2_y) = stagger(age, 0.36, 0.62, 26.0, anim);
 
-    let left_x = (full.w * 0.08).clamp(56.0, 112.0);
-    let yes_card = choice_card(ui, id("ob-yes"), "phone", "Yes", "let's sync it").opacity(c1_a).offset(0.0, c1_y);
-    let no_card = choice_card(ui, id("ob-no"), "sparkles", "No", "start from scratch").opacity(c2_a).offset(0.0, c2_y);
+    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.08).clamp(56.0, 112.0) };
+    let card = if shell.phone { (full.w - left_x * 2.0, 96.0) } else { (292.0, 120.0) };
+    let yes_card = choice_card(ui, card, id("ob-yes"), "phone", "Yes", "let's sync it").opacity(c1_a).offset(0.0, c1_y);
+    let no_card = choice_card(ui, card, id("ob-no"), "sparkles", "No", "start from scratch").opacity(c2_a).offset(0.0, c2_y);
 
     let body = col()
         .w_full()
@@ -522,18 +530,17 @@ fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .opacity(h2_a)
                 .offset(0.0, h2_y),
         )
-        .child(row().gap(26.0).wrap().child(yes_card).child(no_card));
+        .child(row().gap(if shell.phone { 14.0 } else { 26.0 }).wrap().child(yes_card).child(no_card));
 
     ui.render(scene, text_system, body, full);
 }
 
-fn choice_card<'a>(ui: &mut Ui, me: crate::ui::Id, ic: &'static str, title: &'static str, subtitle: &'static str) -> El<'a> {
+fn choice_card<'a>(ui: &mut Ui, size: (f32, f32), me: crate::ui::Id, ic: &'static str, title: &'static str, subtitle: &'static str) -> El<'a> {
     let h = hover(ui, me);
     let s = bounce(ui, me, 1.02, 0.97);
     row()
         .id(me)
-        .w(292.0)
-        .h(120.0)
+        .size(size.0, size.1)
         .px(22.0)
         .gap(18.0)
         .radius(28.0)
@@ -579,7 +586,13 @@ fn draw_phone_modal(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
 
     let card_w = (full.w - 120.0).clamp(680.0, 960.0);
     let card_h = (full.h - 110.0).clamp(480.0, 620.0);
-    let card_rect = Rect::new((full.w - card_w) * 0.5, (full.h - card_h) * 0.5, card_w, card_h);
+    let card_rect = if shell.phone {
+        // the whole screen between the notch and the home bar, less a small gap all round
+        let (top, bottom) = (shell.insets.top + 8.0, shell.insets.bottom.max(12.0));
+        Rect::new(12.0, top, full.w - 24.0, full.h - top - bottom)
+    } else {
+        Rect::new((full.w - card_w) * 0.5, (full.h - card_h) * 0.5, card_w, card_h)
+    };
 
     let close_id = id("ob-modal-close");
     let ch = hover(ui, close_id);
@@ -592,7 +605,7 @@ fn draw_phone_modal(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
         .bg(Color::rgba(CLOSE_BG.r + 0.08 * ch, CLOSE_BG.g + 0.08 * ch, CLOSE_BG.b + 0.08 * ch, 0.96))
         .scale(cs)
         .child(icon("close", 16.0, Color::WHITE))
-        .absolute(Some(28.0), Some(28.0), None, None);
+        .absolute(Some(if shell.phone { 18.0 } else { 28.0 }), Some(if shell.phone { 18.0 } else { 28.0 }), None, None);
 
     let content = match shell.onboarding.phone_modal {
         PhoneModal::Closed => div(),
@@ -822,8 +835,43 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
         .align_center()
         .bg(Color::rgba(PILL_BG.r + 0.03 * th, PILL_BG.g + 0.03 * th, PILL_BG.b + 0.03 * th, 1.0))
         .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(text("Sync local & downloaded too", bold(14.0, Color::WHITE.with_alpha(0.84))))
+        .child(text("Sync local & downloaded too", bold(14.0, Color::WHITE.with_alpha(0.84))).grow(if shell.phone { 1.0 } else { 0.0 }))
         .child(toggle_switch(ui, tog_id, shell.settings.share_local_files));
+
+    let code_size = if shell.phone { 34.0 } else { 44.0 };
+    let code = |pad: (f32, f32, f32, f32)| {
+        col()
+            .align_start()
+            .gap(10.0)
+            .pad(pad.0, pad.1, pad.2, pad.3)
+            .child(text("Code", bold(if shell.phone { 22.0 } else { 34.0 }, Color::WHITE.with_alpha(0.76)).tracking(-0.02)))
+            .child(text(code_str, font(code_size, TEXT).tracking(0.08)))
+            .child_opt(addr_hint.map(|h| text(h, font(12.0, Color::WHITE.with_alpha(0.55)))))
+    };
+    let options = col()
+        .gap(8.0)
+        .child(text("Options", bold(14.0, TEXT_SECONDARY)))
+        .child(options_pill);
+
+    // one column on a phone, with the code right under the words that ask for it
+    if shell.phone {
+        return col()
+            .scroll_y(id("ob-connect-scroll"))
+            .w_full()
+            .h_full()
+            .pad(28.0, 24.0, 28.0, 24.0)
+            .gap(12.0)
+            .child(phone_silhouette())
+            .child(text("Lets connect to\nyour phone", bold(28.0, TEXT).tracking(-0.025).line_height(1.12)))
+            .child(text("open Settings → Device integration → Add device", font(13.5, TEXT_SECONDARY)))
+            .child(code((16.0, 0.0, 16.0, 0.0)))
+            .child_opt(existing_row)
+            .child_opt(nearby_row)
+            .child(manual_toggle)
+            .child_opt(manual_form)
+            .child_opt(note_el)
+            .child(options);
+    }
 
     let left = col()
         .grow(1.0)
@@ -842,22 +890,9 @@ fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool
                 .child_opt(manual_form)
                 .child_opt(note_el),
         )
-        .child(
-            col()
-                .gap(8.0)
-                .child(text("Options", bold(14.0, TEXT_SECONDARY)))
-                .child(options_pill),
-        );
+        .child(options);
 
-    let right = col()
-        .h_full()
-        .justify_end()
-        .align_start()
-        .gap(10.0)
-        .pad(0.0, 12.0, 6.0, 20.0)
-        .child(text("Code", bold(34.0, Color::WHITE.with_alpha(0.76)).tracking(-0.02)))
-        .child(text(code_str, font(44.0, TEXT).tracking(0.08)))
-        .child_opt(addr_hint.map(|h| text(h, font(12.0, Color::WHITE.with_alpha(0.55)))));
+    let right = code((0.0, 12.0, 6.0, 20.0)).h_full().justify_end();
 
     row().w_full().h_full().pad(44.0, 48.0, 40.0, 48.0).gap(24.0).child(left).child(right)
 }
@@ -889,7 +924,7 @@ fn build_phone_syncing<'a>(shell: &Shell, time: f32, anim: bool) -> El<'a> {
     col()
         .w_full()
         .h_full()
-        .pad(112.0, 64.0, 68.0, 64.0)
+        .pad(if shell.phone { 72.0 } else { 112.0 }, if shell.phone { 28.0 } else { 64.0 }, 68.0, if shell.phone { 28.0 } else { 64.0 })
         .justify_between()
         .child(
             col()
@@ -967,9 +1002,9 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
     }
 
     let (h_a, h_y) = stagger(age, 0.04, 0.55, 18.0, anim);
-    let left_x = (full.w * 0.065).clamp(48.0, 92.0);
+    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.065).clamp(48.0, 92.0) };
 
-    let crumb = breadcrumb(ui, &[("hummoth onboarding", Some(id("ob-crumb-root"))), ("Importer", None)]);
+    let crumb = breadcrumb(ui, &[(crumb_root(shell), Some(id("ob-crumb-root"))), ("Importer", None)]);
 
     let top_cards = [
         (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
@@ -977,18 +1012,21 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Hummoth", 0.24),
         (id("ob-imp-local"), "download", "Local music", if crate::system::MOBILE { "Import songs" } else { "Add a folder" }, 0.30),
     ];
+    // two to a row fills a phone's width, with the icon above the words so names fit
+    let gap = if shell.phone { 12.0 } else { 20.0 };
+    let card_w = shell.phone.then_some((full.w - left_x * 2.0 - gap) * 0.5);
     let row1 = row()
-        .gap(20.0)
-        .child(importer_card(ui, top_cards[0], age, anim))
-        .child(importer_card(ui, top_cards[1], age, anim));
+        .gap(gap)
+        .child(importer_card(ui, card_w, top_cards[0], age, anim))
+        .child(importer_card(ui, card_w, top_cards[1], age, anim));
     let row2 = row()
-        .gap(20.0)
-        .child(importer_card(ui, top_cards[2], age, anim))
-        .child(importer_card(ui, top_cards[3], age, anim));
+        .gap(gap)
+        .child(importer_card(ui, card_w, top_cards[2], age, anim))
+        .child(importer_card(ui, card_w, top_cards[3], age, anim));
     let row3 = row()
-        .gap(20.0)
-        .child(importer_card(ui, (id("ob-imp-backup"), "library", "Hummoth Backup", "Import .json file", 0.38), age, anim))
-        .child(importer_card(ui, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), age, anim));
+        .gap(gap)
+        .child(importer_card(ui, card_w, (id("ob-imp-backup"), "library", "Hummoth Backup", "Import .json file", 0.38), age, anim))
+        .child(importer_card(ui, card_w, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), age, anim));
 
     let skip_id = id("ob-imp-skip");
     let sh = hover(ui, skip_id);
@@ -1004,7 +1042,7 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .scale(ss)
         .child(text("SKIP", bold(16.0, TEXT).tracking(0.03)))
         .child(icon("chevron", 16.0, TEXT))
-        .absolute(None, Some(52.0), Some(48.0), None);
+        .absolute(None, Some(if shell.phone { left_x } else { 52.0 }), Some(if shell.phone { shell.insets.bottom + 16.0 } else { 48.0 }), None);
 
     let (or_a, or_y) = stagger(age, 0.34, 0.45, 10.0, anim);
     let root = col()
@@ -1013,24 +1051,44 @@ fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system:
         .pad(top_inset, left_x, 44.0, left_x)
         .child(crumb)
         .child(
-            text("Let's import from your favorite music app", bold(38.0, TEXT).tracking(-0.03))
-                .margin(42.0, 0.0, 28.0, 0.0)
+            text("Let's import from your favorite music app", bold(if shell.phone { 32.0 } else { 38.0 }, TEXT).tracking(-0.03))
+                .margin(if shell.phone { 28.0 } else { 42.0 }, 0.0, if shell.phone { 22.0 } else { 28.0 }, 0.0)
                 .opacity(h_a)
                 .offset(0.0, h_y),
         )
-        .child(col().gap(18.0).child(row1).child(row2))
-        .child(text("or", bold(18.0, TEXT)).margin(22.0, 0.0, 18.0, 4.0).opacity(or_a).offset(0.0, or_y))
+        .child(col().gap(if shell.phone { gap } else { 18.0 }).child(row1).child(row2))
+        .child(text("or", bold(18.0, TEXT)).margin(if shell.phone { 14.0 } else { 22.0 }, 0.0, if shell.phone { 12.0 } else { 18.0 }, 4.0).opacity(or_a).offset(0.0, or_y))
         .child(row3)
         .child(skip_btn);
 
     ui.render(scene, text_system, root, full);
 }
 
-fn importer_card<'a>(ui: &mut Ui, spec: (crate::ui::Id, &'static str, &'static str, &'static str, f32), age: f32, anim: bool) -> El<'a> {
+fn importer_card<'a>(ui: &mut Ui, phone_w: Option<f32>, spec: (crate::ui::Id, &'static str, &'static str, &'static str, f32), age: f32, anim: bool) -> El<'a> {
     let (me, ic, title, sub_txt, delay) = spec;
     let (a, y) = stagger(age, delay, 0.55, 20.0, anim);
     let h = hover(ui, me);
     let s = bounce(ui, me, 1.02, 0.97);
+    if let Some(w) = phone_w {
+        return col()
+            .id(me)
+            .w(w)
+            .p(14.0)
+            .gap(12.0)
+            .radius(22.0)
+            .bg(lerp_color(CARD_BG, CARD_HOVER, h))
+            .opacity(a)
+            .offset(0.0, y)
+            .scale(s)
+            .child(row().size(36.0, 36.0).radius(18.0).center().no_shrink().bg(BADGE_BG).child(icon(ic, 17.0, Color::WHITE)))
+            .child(
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(text(title, bold(15.5, TEXT).lines(1)))
+                    .child(text(sub_txt, font(12.0, Color::WHITE.with_alpha(0.68)).lines(1))),
+            );
+    }
     row()
         .id(me)
         .w(292.0)
@@ -1100,44 +1158,46 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     let (h1_a, h1_y) = stagger(age, 0.04, 0.55, 18.0, anim);
     let (h2_a, h2_y) = stagger(age, 0.12, 0.55, 14.0, anim);
     let (card_a, card_y) = stagger(age, 0.22, 0.62, 26.0, anim);
-    let left_x = (full.w * 0.065).clamp(48.0, 92.0);
+    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.065).clamp(48.0, 92.0) };
 
     let crumb = breadcrumb(
         ui,
         &[
-            ("hummoth onboarding", Some(id("ob-crumb-root"))),
+            (crumb_root(shell), Some(id("ob-crumb-root"))),
             ("Importer", Some(id("ob-crumb-imp"))),
             ("Profile Creator", None),
         ],
     );
 
+    // smaller on a phone, so the name stays in sight above the keyboard
+    let av = if shell.phone { 92.0 } else { 144.0 };
     let av_id = id("ob-prof-avatar");
     let ah = hover(ui, av_id);
     let av_s = bounce(ui, av_id, 1.04, 0.95);
     let avatar_btn = if let Some(tex) = shell.onboarding.avatar_tex {
         div()
             .id(av_id)
-            .size(144.0, 144.0)
-            .radius(72.0)
+            .size(av, av)
+            .radius(av * 0.5)
             .clip()
             .scale(av_s)
             .stroke(2.0, Color::WHITE.with_alpha(0.18 + 0.35 * ah))
-            .child(image(tex).w_full().h_full().radius(72.0))
+            .child(image(tex).w_full().h_full().radius(av * 0.5))
     } else {
         row()
             .id(av_id)
-            .size(144.0, 144.0)
-            .radius(72.0)
+            .size(av, av)
+            .radius(av * 0.5)
             .center()
             .bg(Color::rgba(0.42 + 0.07 * ah, 0.42 + 0.07 * ah, 0.44 + 0.07 * ah, 1.0))
             .scale(av_s)
-            .child(icon("plus", 44.0, Color::WHITE))
+            .child(icon("plus", av * 0.3, Color::WHITE))
     };
 
     let card = col()
-        .w(490.0)
-        .pad(44.0, 42.0, 44.0, 42.0)
-        .gap(32.0)
+        .w(if shell.phone { full.w - left_x * 2.0 } else { 490.0 })
+        .p(if shell.phone { 22.0 } else { 43.0 })
+        .gap(if shell.phone { 20.0 } else { 32.0 })
         .radius(34.0)
         .bg(MODAL_BG)
         .stroke(1.0, Color::WHITE.with_alpha(0.06))
@@ -1163,15 +1223,15 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
         .bg(Color::rgba(PILL_BG.r + 0.08 * nh, PILL_BG.g + 0.08 * nh, PILL_BG.b + 0.08 * nh, 1.0))
         .scale(ns)
         .child(icon("chevron", 20.0, Color::WHITE))
-        .absolute(None, Some(52.0), Some(48.0), None);
+        .absolute(None, Some(if shell.phone { left_x } else { 52.0 }), Some(if shell.phone { shell.insets.bottom + 16.0 } else { 48.0 }), None);
 
     let root = col()
         .w_full()
         .h_full()
         .pad(top_inset, left_x, 44.0, left_x)
         .child(crumb)
-        .child(text("Let's create your profile", bold(40.0, TEXT).tracking(-0.03)).margin(42.0, 0.0, 4.0, 0.0).opacity(h1_a).offset(0.0, h1_y))
-        .child(text("make it cool", bold(22.0, TEXT)).margin(0.0, 0.0, 36.0, 0.0).opacity(h2_a).offset(0.0, h2_y))
+        .child(text("Let's create your profile", bold(if shell.phone { 32.0 } else { 40.0 }, TEXT).tracking(-0.03)).margin(if shell.phone { 28.0 } else { 42.0 }, 0.0, 4.0, 0.0).opacity(h1_a).offset(0.0, h1_y))
+        .child(text("make it cool", bold(22.0, TEXT)).margin(0.0, 0.0, if shell.phone { 20.0 } else { 36.0 }, 0.0).opacity(h2_a).offset(0.0, h2_y))
         .child(card)
         .child(next_btn);
 
@@ -1181,8 +1241,11 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 // screen 4, the welcome swipe to continue
 
 fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, top_inset: f32, age: f32, time: f32, anim: bool) {
-    let panel_w = (full.w * 0.40).clamp(320.0, 540.0);
+    // a phone has no room beside the card, so the panel lies along the foot of the screen there and a swipe anywhere counts
+    let phone = shell.phone;
+    let panel_w = if phone { full.w } else { (full.w * 0.40).clamp(320.0, 540.0) };
     let panel_base_x = full.w - panel_w;
+    let panel_top = if phone { full.h * 0.64 } else { 0.0 };
 
     // interactive swipe / drag / trackpad / click on the right panel
     if !shell.onboarding.completing && !shell.onboarding.pinned {
@@ -1226,23 +1289,23 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
 
     let swipe = shell.onboarding.swipe_progress;
     let panel_x = panel_base_x + panel_slide - swipe * (panel_w * 0.55);
-    let panel_rect = Rect::new(panel_x, 0.0, full.w - panel_x + 40.0, full.h);
+    let panel_rect = Rect::new(panel_x, panel_top, full.w - panel_x + 40.0, full.h - panel_top + if phone { 80.0 } else { 0.0 });
 
     // draw the rounded-left dot-matrix swipe panel on the right
     scene.push_opacity(panel_a);
     scene.push_clip(panel_rect, 72.0);
-    scene.fill_corners(panel_rect, [72.0, 0.0, 0.0, 72.0], Color::hex(0x0f0f11));
+    scene.fill_corners(panel_rect, if phone { [72.0, 72.0, 0.0, 0.0] } else { [72.0, 0.0, 0.0, 72.0] }, Color::hex(0x0f0f11));
     draw_dot_grid(scene, panel_rect, 22.0, 2.2, 0.15, time, anim);
     if let Some((chev_tex, word_tex)) = shell.onboarding.swipe_art {
         let wave = if anim { (time * 2.2).sin() * 7.0 } else { 0.0 };
-        let chev_w = (panel_w * 1.05).min(480.0);
+        let chev_w = if phone { ((full.h - panel_top - shell.insets.bottom - 84.0) * 1.2).min(full.w * 0.8) } else { (panel_w * 1.05).min(480.0) };
         let chev_h = chev_w * (220.0 / 480.0);
-        let chev_y = full.h * 0.24;
+        let chev_y = if phone { panel_top + 32.0 } else { full.h * 0.24 };
         scene.image(chev_tex, Rect::new(panel_x + 48.0 + wave, chev_y, chev_w, chev_h), 0.0, 0.85 + 0.15 * swipe);
 
-        let word_w = (panel_w * 1.05).min(480.0);
+        let word_w = chev_w;
         let word_h = word_w * (180.0 / 480.0);
-        let word_y = chev_y + chev_h + 44.0;
+        let word_y = chev_y + chev_h + if phone { 20.0 } else { 44.0 };
         scene.image(word_tex, Rect::new(panel_x + 56.0, word_y, word_w, word_h), 0.0, 0.78 + 0.22 * swipe);
     }
     scene.pop_clip();
@@ -1253,7 +1316,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
     } else {
         shell.onboarding.username.trim().to_string()
     };
-    let left_x = (full.w * 0.075).clamp(52.0, 108.0);
+    let left_x = if phone { PHONE_PAD } else { (full.w * 0.075).clamp(52.0, 108.0) };
     let pulse_hint = if anim { 0.65 + 0.35 * (time * 2.4).sin().abs() } else { 0.88 };
 
     let card_number = profile_card_number(&shell.settings);
@@ -1271,7 +1334,7 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             silver: true,
             show_edit_hint: false,
             edit_name: None,
-            width: 432.0,
+            width: if phone { full.w - left_x * 2.0 } else { 432.0 },
             time,
             anim,
         },
@@ -1287,9 +1350,9 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
         .child(text("welcome to hummoth", font(13.0, Color::WHITE.with_alpha(0.55))));
 
     let left_col = col()
-        .w(panel_base_x)
+        .w(if phone { full.w } else { panel_base_x })
         .h_full()
-        .pad(top_inset, 32.0, 48.0, left_x)
+        .pad(top_inset, if phone { left_x } else { 32.0 }, if phone { 0.0 } else { 48.0 }, left_x)
         .child(top_bar)
         .child(
             col()
@@ -1305,7 +1368,12 @@ fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
                 ),
         );
 
-    ui.render(scene, text_system, left_col, full);
+    ui.render(scene, text_system, left_col, Rect::new(full.x, full.y, full.w, if phone { panel_top } else { full.h }));
+}
+
+// the long name leaves no room for the rest of the trail on a phone
+fn crumb_root(shell: &Shell) -> &'static str {
+    if shell.phone { "Hummoth" } else { "hummoth onboarding" }
 }
 
 fn breadcrumb<'a>(ui: &mut Ui, items: &[(&'static str, Option<crate::ui::Id>)]) -> El<'a> {

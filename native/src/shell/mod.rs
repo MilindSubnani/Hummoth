@@ -511,6 +511,29 @@ impl Shell {
         }
     }
 
+    // listen together, or a new playlist, for pictures of them
+    pub fn open_sheet_sample(&mut self, together: bool) {
+        if together {
+            self.show_together();
+        } else {
+            playlist_form::open_new(self, Vec::new());
+        }
+    }
+
+    // a phone's list of settings, for pictures of it
+    pub fn show_settings_list(&mut self) {
+        self.settings_ui.phone_page = false;
+    }
+
+    // whichever settings scroll view shows, for pictures of its lower half
+    pub fn settings_scroll_id(&self) -> crate::ui::Id {
+        if self.phone && !self.settings_ui.phone_page {
+            id("sp-list-scroll")
+        } else {
+            id_at("sp-pane", self.settings_ui.category as usize)
+        }
+    }
+
     pub fn launch_onboarding(&mut self) {
         self.onboarding.launch(&self.settings);
     }

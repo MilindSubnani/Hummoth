@@ -323,15 +323,24 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
             }
         }
     } else {
+        // a phone has no side rail, so what only that opens on a computer starts the list here
+        if shell.phone {
+            for (i, (name, glyph)) in PHONE_PLACES.into_iter().enumerate() {
+                list = list.child(phone_row(ui, id_at("sp-place", i), glyph, name));
+            }
+        }
         for (g_idx, (group_label, cats)) in SIDEBAR_GROUPS.iter().enumerate() {
             list = list.child(
                 text_raw(*group_label, bold(10.5, TEXT_TERTIARY).tracking(0.08))
-                    .margin(if g_idx == 0 { 6.0 } else { 14.0 }, 0.0, 4.0, 10.0),
+                    .margin(if g_idx == 0 && !shell.phone { 6.0 } else { 14.0 }, 0.0, 4.0, 10.0),
             );
             for &cat in *cats {
                 let me = id_at("sp-cat", cat as usize);
-                // a phone's list only leads somewhere, so nothing in it stays lit
-                let active = !shell.phone && shell.settings_ui.category == cat;
+                if shell.phone {
+                    list = list.child(phone_row(ui, me, cat.icon(), cat.label()));
+                    continue;
+                }
+                let active = shell.settings_ui.category == cat;
                 let h = hover(ui, me);
                 let bg = if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
                 let badge = row()
@@ -352,8 +361,7 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
                     .bg(bg)
                     .stroke(1.0, if active { BORDER_SUBTLE } else { Color::TRANSPARENT })
                     .child(badge)
-                    .child(text(cat.label(), bold(13.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.86 })).lines(1)).grow(1.0).min_w(0.0))
-                    .child_if(shell.phone, || icon("chevron", 12.0, Color::WHITE.with_alpha(0.4)));
+                    .child(text(cat.label(), bold(13.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.86 })).lines(1)).grow(1.0).min_w(0.0));
                 list = list.child(item);
             }
         }
@@ -365,8 +373,29 @@ fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32,
         .no_shrink()
         .pad(pad.0, pad.1, pad.2, pad.3)
         .child(text("Settings", bold(34.0, TEXT).tracking(-0.03)).margin(0.0, 0.0, 16.0, 6.0))
-        .child(search_el)
+        .child(div().w_full().no_shrink().child(search_el))
         .child(list)
+}
+
+// the parts of the app a phone reaches from this list, in the order the clicks below know them
+const PHONE_PLACES: [(&str, &str); 4] = [("Hummoth DJ", "graphicEq"), ("Listen together", "artist"), ("Stats", "chart"), ("Downloads", "download")];
+
+// a row of the phone's list, tall enough for a thumb
+fn phone_row<'a>(ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, label: &'static str) -> El<'a> {
+    let h = hover(ui, me);
+    row()
+        .id(me)
+        .w_full()
+        .h(50.0)
+        .no_shrink()
+        .px(10.0)
+        .gap(14.0)
+        .radius(14.0)
+        .align_center()
+        .bg(SURFACE_HOVER.with_alpha(h))
+        .child(row().size(34.0, 34.0).radius(10.0).center().no_shrink().bg(Color::WHITE.with_alpha(0.07)).child(icon(glyph, 17.0, Color::WHITE.with_alpha(0.86))))
+        .child(text(label, bold(16.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+        .child(icon("chevron", 13.0, Color::WHITE.with_alpha(0.4)))
 }
 
 fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {

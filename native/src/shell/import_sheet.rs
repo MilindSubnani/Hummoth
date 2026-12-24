@@ -2,9 +2,9 @@
 
 use super::settings::toggle_row;
 use super::settings_prefs::{blur_enabled, pref_bool, set_pref};
-use super::sheet::{panel, scrim, TILE};
+use super::sheet::{centred, panel, scrim, TILE};
 use super::Shell;
-use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::gfx::{Color, Scene, TextSystem};
 use crate::importing::{can_import, songs, CAN_SIGN_IN, ImportAsk, ImportNews};
 use crate::pages::Covers;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
@@ -219,7 +219,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         Stage::Pick { .. } => false,
     };
     let tall = ui.flag(id("im-tall"), !short, 0.28);
-    let (width, height) = (WIDTH.min(w - 24.0), (SHORT + (HEIGHT - SHORT) * tall).min(h - 48.0));
+    let rect = centred(shell, ui, w, h, WIDTH, SHORT + (HEIGHT - SHORT) * tall);
+    let (width, height) = (rect.w, rect.h);
     let stage = std::mem::take(&mut shell.import_sheet.stage);
     let (title, body, next) = match stage {
         Stage::Start => start(shell, ui),
@@ -242,7 +243,6 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         head = head.child(round(ui, "im-back", "arrowLeft"));
     }
     let head = head.child(text(title, bold(17.0, TEXT).lines(1)).grow(1.0).min_w(0.0)).child(round(ui, "im-close", "close"));
-    let rect = Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height);
     let whole = col().w_full().h_full().gap(16.0).child(head).child(body);
     ui.render(scene, text_system, panel(id("im-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(whole), rect);
 }

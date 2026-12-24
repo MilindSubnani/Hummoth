@@ -3,14 +3,14 @@
 use super::playback::REPEAT_OFF;
 use super::settings::{action_pill, toggle_row};
 use super::settings_prefs::{blur_enabled, high_quality_stream, pref_bool, pref_f32, set_pref};
-use super::sheet::{panel, scrim, TILE, TILE_LIT};
+use super::sheet::{centred, panel, scrim, TILE, TILE_LIT};
 use super::Shell;
 use crate::audio::stream::StreamBuffer;
 use crate::backend::{CollectionId, Playable, LOCAL_LIKED_ID};
 use crate::dj::hear::Heard;
 use crate::dj::moves::Move;
 use crate::dj::plan::{self, Mix, Urge, Wish};
-use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::gfx::{Color, Scene, TextSystem};
 use crate::theme::{bold, cover_corner, font, ACCENT, ACCENT_INK, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
 use crate::widgets::{hover, slider, text_field, TextFieldOpts};
@@ -499,7 +499,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         ui.blur();
     }
     let scale = scene.scale();
-    let (width, tall) = (WIDTH.min(w - 24.0), h - 32.0);
+    let width = WIDTH.min(w - 24.0);
     let (body, height) = if shell.dj.on { decks(shell, ui, scale, width - PAD * 2.0) } else { door(shell, ui) };
     scrim(ui, scene, text_system, id("dj-scrim"), open, w, h);
     let close = id("dj-close");
@@ -510,8 +510,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .justify_between()
         .child(text("Hummoth DJ", bold(17.0, TEXT)))
         .child(row().id(close).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("close", 13.0, TEXT)));
-    let height = height.min(tall);
-    let rect = Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height);
+    let rect = centred(shell, ui, w, h, width, height);
+    let height = rect.h;
     let body = col().w_full().h_full().gap(14.0).child(head).child(body.scroll_y(id("dj-body")).no_scrollbar().grow(1.0).min_h(0.0).w_full());
     ui.render(scene, text_system, panel(id("dj-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(body), rect);
 }
