@@ -1497,10 +1497,10 @@ fn is_wayland(window: &Window) -> bool {
 
 // the window's look on each system, the same for the first window and one rebuilt after the tray hid it
 fn window_attributes() -> WindowAttributes {
-    let attrs = Window::default_attributes()
-        .with_title("Hummoth")
-        .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
-        .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
+    let attrs = Window::default_attributes().with_title("Hummoth");
+    // an iphone really makes the window the size it's asked for, bigger than its screen, and only fills the screen when it isn't asked
+    #[cfg(not(target_os = "ios"))]
+    let attrs = attrs.with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT)).with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT));
     // the mac keeps its own traffic lights, sitting on top of our content
     #[cfg(target_os = "macos")]
     let attrs = {
