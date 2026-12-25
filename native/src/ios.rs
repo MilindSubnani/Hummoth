@@ -142,6 +142,7 @@ define_class!(
     impl ScreenClock {
         #[unsafe(method(tick:))]
         fn tick(&self, _link: &AnyObject) {
+            { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if n < 12 || n % 200 == 0 { eprintln!("trace tick {n}"); } }
             TICKED.store(true, Ordering::Relaxed);
             (self.ivars())();
         }

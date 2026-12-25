@@ -628,6 +628,7 @@ impl ApplicationHandler for App {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         if let Some(r) = &mut self.running {
+            { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if n < 12 || n % 200 == 0 { eprintln!("trace user {n} hidden {} os {} surf {} pending {}", r.is_hidden(), r.os_occluded, r.surface_occluded, r.redraw_pending_since.is_some()); } }
             #[cfg(target_os = "ios")]
             if ios::take_tick() {
                 match r.window.clone().filter(|_| r.redraw_pending_since.is_some()) {
@@ -1137,6 +1138,7 @@ impl Running {
     // asks for a frame and remembers when, so a compositor that never sends it can be noticed
     fn queue_redraw(&mut self) {
         let Some(window) = &self.window else { return };
+        { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if n < 12 || n % 200 == 0 { eprintln!("trace queue {n}"); } }
         self.redraw_pending_since.get_or_insert_with(Instant::now);
         #[cfg(target_os = "ios")]
         {
@@ -1149,6 +1151,7 @@ impl Running {
 
     // draws the frame that was asked for, now that the screen is ready for it
     fn redraw(&mut self, window: &Window) {
+        { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed); if n < 12 || n % 200 == 0 { eprintln!("trace redraw {n} hidden {} size {:?}", self.is_hidden(), window.inner_size()); } }
         self.redraw_pending_since = None;
         self.frame_stalled = false;
         let size = window.inner_size();
@@ -1192,6 +1195,7 @@ impl Running {
                 return;
             }
             Some(wgpu::CurrentSurfaceTexture::Occluded) => {
+                eprintln!("trace occluded");
                 self.surface_occluded = true;
                 self.sync_background_state();
                 return;
