@@ -198,6 +198,14 @@ struct Session {
     pending: Vec<f32>,
     // frames to throw away after a seek, which lands a little before where it was asked to
     skip: u64,
+    // the whole second a seek asked for and the frame it's really after, until the first sound there says where it landed
+    land: Option<(f64, u64)>,
+    // the frame the next packet should begin on, at the song's own rate
+    seen: Option<i64>,
+    lost: i64,
+    in_rate: u32,
+    // seconds in one step of the file's own clock
+    tick: f64,
     // what the resampler puts out before the song itself, thrown away so songs at different rates start on time
     lead: usize,
     out_rate: u32,
@@ -275,7 +283,7 @@ impl Track {
         self.turned = None;
         (self.speed, self.pitch, self.trim) = (1.0, 1.0, 0.0);
         self.frames = seconds * f64::from(rate);
-        self.session.seek(seconds)
+        self.session.reach(&self.buffer, seconds)
     }
 }
 
@@ -390,7 +398,7 @@ impl Decoder {
                 self.shared.ended.store(false, Ordering::Release);
                 self.current = match open(buffer.clone(), self.rate) {
                     Ok(mut session) => {
-                        if position > 0.0 && !session.seek(position) {
+                        if position > 0.0 && !session.reach(&buffer, position) {
                             if !buffer.dropped() {
                                 self.shared.fail("Couldn't start this song at the requested position.".into());
                             }
@@ -945,10 +953,11 @@ fn apart(buffer: Arc<StreamBuffer>, rate: u32, from_ms: f64, to_ms: f64, wanted:
     if !wanted() {
         return None;
     }
+    let again = buffer.clone();
     let mut session = open(buffer, rate).ok()?;
     // the model hears a little more on either side than is kept
     let from = (from_ms / 1000.0 - 1.5).max(0.0);
-    if !session.seek(from) {
+    if !session.reach(&again, from) {
         return None;
     }
     let frames = ((to_ms / 1000.0 + 1.5 - from) * f64::from(rate)) as usize;
@@ -1029,11 +1038,13 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
     })?;
     let track = format.default_track(TrackType::Audio).ok_or("This song has no sound in it.")?;
     let track_id = track.id;
+    let clock = track.time_base;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("This song has no sound in it.")?.clone();
     let decoder = codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|_| "This song comes in a format the app can't play yet.".to_string())?;
     let in_rate = params.sample_rate.unwrap_or(44_100);
+    let tick = clock.map_or(1.0 / f64::from(in_rate), |c| f64::from(c.numer.get()) / f64::from(c.denom.get()));
     let out_rate = if out_rate == 0 { in_rate } else { out_rate };
     let channels = params.channels.as_ref().map(|c| c.count()).filter(|&n| n > 0);
     let meta = super::DecodedMeta {
@@ -1050,18 +1061,39 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
         Some(Fft::<f32>::new(in_rate as usize, out_rate as usize, CHUNK, 2, FixedSync::Input).map_err(|_| "Couldn't match the speaker's sample rate.".to_string())?)
     };
     let lead = resampler.as_ref().map_or(0, |r| r.output_delay());
-    Ok(Session { format, decoder, track: track_id, meta, resampler, pending: Vec::new(), skip: 0, lead, out_rate, at: 0, drop: 0, scratch: Vec::new() })
+    Ok(Session { format, decoder, track: track_id, meta, resampler, pending: Vec::new(), skip: 0, land: None, seen: None, lost: 0, in_rate, tick, lead, out_rate, at: 0, drop: 0, scratch: Vec::new() })
 }
 
 impl Session {
+    // jumps there, or opens the song afresh and reads its way there when it can't be jumped into
+    fn reach(&mut self, buffer: &Arc<StreamBuffer>, seconds: f64) -> bool {
+        if self.seek(seconds) {
+            return true;
+        }
+        let Ok(afresh) = open(buffer.clone(), self.out_rate) else { return false };
+        *self = afresh;
+        self.drop = (seconds.max(0.0) * f64::from(self.out_rate)).round() as usize;
+        true
+    }
+
     fn seek(&mut self, seconds: f64) -> bool {
         // from a whole second a little before, so every frame is the very one it would be playing from the start, and the decoder has warmed up
-        let base = (seconds - 0.5).max(0.0).floor();
-        let Some(time) = Time::try_from_secs_f64(base) else { return false };
-        let Ok(seeked) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) else { return false };
-        self.skip = seeked.required_ts.get().saturating_sub(seeked.actual_ts.get()) as u64;
-        self.drop = ((seconds.max(0.0) - base) * f64::from(self.out_rate)).round() as usize;
-        self.at = (base * f64::from(self.out_rate)) as u64;
+        let mut base = (seconds - 0.5).max(0.0).floor();
+        for back in [1.0, 4.0, 0.0] {
+            let Some(time) = Time::try_from_secs_f64(base) else { return false };
+            let Ok(seeked) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) else { return false };
+            if seeked.actual_ts.get() as f64 * self.tick <= seconds {
+                break;
+            }
+            // some webm files can't be entered where they should be, and past what was asked for is no use
+            if back == 0.0 {
+                return false;
+            }
+            base = (base - back).max(0.0);
+        }
+        (self.seen, self.lost) = (None, 0);
+        (self.skip, self.drop, self.at) = (0, 0, 0);
+        self.land = Some((base, (seconds.max(0.0) * f64::from(self.out_rate)).round() as u64));
         self.decoder.reset();
         self.pending.clear();
         if let Some(r) = &mut self.resampler {
@@ -1069,6 +1101,20 @@ impl Session {
             self.lead = r.output_delay();
         }
         true
+    }
+
+    // works out what to throw away once it's known where a seek came down, which some files only say with their first sound
+    fn landed(&mut self, secs: f64, frames: usize, base: f64, wanted: u64) {
+        let rate = f64::from(self.in_rate);
+        let mut first = secs * rate;
+        if self.tick * rate > 1.5 {
+            // a clock that only counts milliseconds, but every packet is as long as the next
+            first = (first / frames as f64).round() * frames as f64;
+        }
+        let first = first.round().max(0.0);
+        self.skip = (base * rate - first).max(0.0) as u64;
+        self.at = ((first + self.skip as f64) * f64::from(self.out_rate) / rate).round() as u64;
+        self.drop = wanted.saturating_sub(self.at) as usize;
     }
 
     // the next stretch of the song as interleaved stereo at the speaker's rate, or none at the end
@@ -1087,6 +1133,21 @@ impl Session {
             self.scratch.clear();
             decoded.copy_to_vec_interleaved::<f32>(&mut self.scratch);
             let mut stereo = to_stereo(&self.scratch, channels);
+            if let Some((base, wanted)) = self.land.take_if(|_| !stereo.is_empty()) {
+                self.landed(packet.pts.get() as f64 * self.tick, stereo.len() / 2, base, wanted);
+            }
+            if self.tick * f64::from(self.in_rate) < 1.5 && !stereo.is_empty() {
+                // ogg files leave out a few frames here and there, and the song's own clock knows where
+                let here = ((packet.pts.get() + packet.trim_start.get() as i64) as f64 * self.tick * f64::from(self.in_rate)).round() as i64;
+                let lost = self.seen.map_or(0, |s| here - s);
+                if lost != 0 && lost.abs() < i64::from(self.in_rate) {
+                    // counted together, so many small ones don't each round away a little
+                    let as_out = |frames: i64| (frames as f64 * f64::from(self.out_rate) / f64::from(self.in_rate)).round() as i64;
+                    self.at = self.at.saturating_add_signed(as_out(self.lost + lost) - as_out(self.lost));
+                    self.lost += lost;
+                }
+                self.seen = Some(here + (stereo.len() / 2) as i64);
+            }
             if self.skip > 0 {
                 let drop = (self.skip as usize).min(stereo.len() / 2);
                 stereo.drain(..drop * 2);
@@ -1312,7 +1373,7 @@ mod tests {
         let song = wav(&made_up(44_100, 124.0, 20.0, 55.0, 0.0), 44_100);
         let all = |from: f64| {
             let mut s = open(song.clone(), 48_000).unwrap();
-            assert!(from == 0.0 || s.seek(from));
+            assert!(from == 0.0 || s.reach(&song, from));
             let mut out: Vec<f32> = Vec::new();
             while let Some(more) = s.next_stereo() {
                 assert_eq!(s.at, (from * 48_000.0).round() as u64 + (out.len() + more.len()) as u64 / 2);
@@ -1326,6 +1387,44 @@ mod tests {
             let off = all(from)[4800..96_000].iter().zip(&whole[at + 4800..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(off < 2e-3, "{from}: {off}");
         }
+    }
+
+    // every kind of file youtube, a phone or a computer keeps, in a folder named by MOCHY_FORMATS
+    #[test]
+    #[ignore = "needs one song in many formats"]
+    fn a_seek_lands_on_the_very_frame_in_every_format() {
+        let mut off_by = Vec::new();
+        for file in std::fs::read_dir(std::env::var("MOCHY_FORMATS").unwrap()).unwrap().flatten() {
+            let song = StreamBuffer::from_file(file.path()).unwrap();
+            let read = |from: f64, secs: usize| {
+                let mut s = open(song.clone(), 48_000).unwrap();
+                assert!(from == 0.0 || s.reach(&song, from));
+                let mut out: Vec<f32> = Vec::new();
+                while let Some(more) = s.next_stereo().filter(|_| out.len() < secs * 96_000) {
+                    // where it says it is, frames left out by the file and all
+                    let first = s.at as usize * 2 - more.len() - (from * 48_000.0).round() as usize * 2;
+                    out.resize(first, 0.0);
+                    out.extend(more);
+                }
+                out
+            };
+            let whole = read(0.0, 60);
+            for from in [3.3, 20.0, 41.777] {
+                let (at, part) = ((from * 48_000.0f64).round() as i64, read(from, 1));
+                let gap = |lag: i64| (4800..14_400).map(|i| (part[i * 2] - whole[((at + i as i64 + lag) * 2) as usize]).powi(2)).sum::<f32>();
+                if part.len() < 28_800 {
+                    println!("{:?} at {from}: only {} frames", file.file_name(), part.len() / 2);
+                    off_by.push(i64::MAX);
+                    continue;
+                }
+                let best = (-3000..=3000).min_by(|a, b| gap(*a).total_cmp(&gap(*b))).unwrap();
+                let loud = (4800..14_400).map(|i| part[i * 2].powi(2)).sum::<f32>();
+                println!("{:?} at {from}: off by {best} frames, {:.0} db left there", file.file_name(), 10.0 * (gap(0) / loud).log10());
+                println!("   {:?}", [-2, -1, 0, 1, 2].map(|l| 10.0 * (gap(l) / loud).log10()));
+                off_by.push(best);
+            }
+        }
+        assert!(off_by.iter().all(|o| o.abs() < 2));
     }
 
     #[test]

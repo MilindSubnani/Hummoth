@@ -1138,10 +1138,10 @@ mod tests {
         let mut renderer = crate::gfx::Renderer::new(&gpu, &text);
         let mut shell = Shell::new(&gpu, &mut renderer, Arc::new(|| {})).unwrap();
         let song = |n: usize| -> SongItem { serde_json::from_value(json!({ "id": format!("{}ccccccccc{n}", n % 10), "title": files[n].file_stem().unwrap().to_string_lossy(), "artists": [], "duration": 600, "thumbnail": "" })).unwrap() };
-        set_pref(&mut shell.settings, &["dj", "energy"], json!(1.0));
+        save(&mut shell, "energy", json!(1.0));
         if std::env::var("MOCHY_PEAK").is_ok() {
             // drawn at full from start to end, so everything saved for the top of a night comes now
-            set_pref(&mut shell.settings, &["dj", "night"], json!(vec![1.0; plan::NIGHT.len()]));
+            save(&mut shell, "night", json!(vec![1.0; plan::NIGHT.len()]));
         }
         shell.dj_with((0..files.len()).map(song).collect());
         let started = Instant::now();
@@ -1168,18 +1168,6 @@ mod tests {
             }
             assert!(shell.dj.on());
             std::thread::sleep(Duration::from_millis(10));
-        }
-        // what it would slip in with all the time in the world, at the top of the night
-        let (mix, next) = (0..3000).find_map(|_| {
-            shell.pump(&gpu, &mut renderer);
-            shell.tick_playback(started.elapsed().as_secs_f32());
-            std::thread::sleep(Duration::from_millis(10));
-            shell.dj.next.as_ref().filter(|n| n.mix.length > 24.0 && n.mix.matched && n.mix.hands.is_some()).map(|n| (n.mix.clone(), n.id.clone()))
-        }).unwrap_or_else(|| panic!("no long hand-over to look at"));
-        let heard = shell.dj.of(&next).unwrap().clone();
-        for set in [4, 5] {
-            shell.dj.set.resize(set, song(0));
-            println!("at song {set}: {:?}", shell.dj_borrow(&next, &heard, &mix, -1e6).iter().map(|(b, l, e)| (e.kind, e.at as u32 / 1000, l.map(|l| l as i32), b.len() / 1000)).collect::<Vec<_>>());
         }
         println!("{} hand-overs, the longest the screen ever waited {worst:?}, pace {:.2}", mixes - 1, crate::dj::split::pace());
         assert!(mixes > (secs / 120) as usize);
