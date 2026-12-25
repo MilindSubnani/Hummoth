@@ -92,6 +92,9 @@ jobs:
           name: Hummoth-iPhone
           path: dist/Hummoth-*-ios.ipa
           if-no-files-found: error
+      # opens it in a simulator and fails when all it shows is an empty page
+      - name: Look at the app
+        run: bash scripts/check-ios.sh
 
   release:
     needs: [test, windows, iphone]
