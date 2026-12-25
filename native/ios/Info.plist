@@ -75,7 +75,7 @@
 		<string>audio</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Hummoth listens for ten seconds when you ask it to name a song playing nearby.</string>
+	<string>Hummoth listens for ten seconds when you ask it to name a song playing nearby, and to how loud the room is while the DJ's Feel the room is on. Nothing it hears for that is kept or sent.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Hummoth looks for your phone and other Hummoth devices on your Wi-Fi so they can pair and play together.</string>
 	<key>NSBonjourServices</key>

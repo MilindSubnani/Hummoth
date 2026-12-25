@@ -44,6 +44,8 @@ cpal = "0.18"
 rtrb = "0.4"
 rubato = "5"
 realfft = "3.5"
+# the one heavy sum in telling a song's voice, drums and bass apart, with the processor's own fast path chosen as it runs
+matrixmultiply = "0.3"
 # css style flexbox and grid layout
 taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 # the svg icons, drawn into the glyph atlas, so no text or bitmap support is needed
@@ -118,6 +120,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# splitting songs is all in this one's inner loop, which is several times slower without its last optimisations
+[profile.dev.package.matrixmultiply]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

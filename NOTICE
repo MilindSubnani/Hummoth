@@ -33,6 +33,9 @@ Changes since 23 December 2026:
   the best parts and mixes them live. The listening, transitions and planning
   started from Crossmix in Mochy Music for Android; finding the tempo over whole
   bars, best parts, set planning and the live buttons are new
+- Songs are taken apart into voice, drums, bass and the rest with the 4stems model
+  of Spleeter by Deezer Research, MIT licence (native/assets/models/), repacked by
+  scripts/spleeter-to-parts.py and run by new code in native/src/dj/split.rs
 - Pictures to share, song edits, blocked songs and artists, a custom font, a home
   page that can be rearranged, and naming a song that's playing nearby
 - Playlists from YouTube Music, Deezer, SoundCloud and Tidal links, and from a

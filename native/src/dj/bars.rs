@@ -39,18 +39,37 @@ fn decibels(power: &[f32]) -> Vec<f32> {
     power.iter().map(|p| 10.0 * (p + 1e-12).log10()).collect()
 }
 
-// the beats that start a bar, and the bars that start a section
-pub fn find(beats: &[usize], f: &Frames) -> (Vec<usize>, Vec<usize>) {
+// how many beats are in a bar, the beats that start one, and the bars that start a section
+pub fn find(beats: &[usize], f: &Frames) -> (usize, Vec<usize>, Vec<usize>) {
     if beats.len() < 8 || f.rms.is_empty() {
-        return (Vec::new(), Vec::new());
+        return (4, Vec::new(), Vec::new());
     }
     let mut gaps: Vec<usize> = beats.windows(2).map(|w| w[1] - w[0]).collect();
     gaps.sort_unstable();
     let period = gaps[gaps.len() / 2].max(1) as f32;
     let sound = gather(beats, period, f);
-    let bars: Vec<usize> = positions(beats, period, &sound).iter().enumerate().filter(|(_, p)| **p == 0).map(|(i, _)| i).collect();
+    let meter = if in_threes(&sound) { 3 } else { 4 };
+    let bars: Vec<usize> = positions(beats, period, &sound, meter).iter().enumerate().filter(|(_, p)| **p == 0).map(|(i, _)| i).collect();
     let sections = sections(&bars, &sound);
-    (bars, sections)
+    (meter, bars, sections)
+}
+
+// whether the drums and bass come round every three beats and not every two or four
+fn in_threes(sound: &Beats) -> bool {
+    let even = |v: &[f32]| -> Vec<f32> {
+        // against what's around it, so a loud chorus doesn't look like a pattern
+        let n = v.len();
+        (0..n).map(|i| { let near = &v[i.saturating_sub(6)..(i + 7).min(n)]; (v[i] / mean(near).max(1e-6)).min(4.0) - 1.0 }).collect()
+    };
+    let (mut three, mut four, mut all) = (0.0, 0.0, 1e-6);
+    for v in [even(&sound.kick), even(&sound.snap), even(&sound.accent), even(&sound.low), even(&harmony_change(sound))] {
+        let at = |lag: usize| v.iter().zip(&v[lag.min(v.len())..]).map(|(a, b)| a * b).sum::<f32>();
+        three += (at(3) + at(6) + at(9)) / 3.0;
+        four += (at(2) + at(4) + at(8)) / 3.0;
+        all += at(0);
+    }
+    // real waltzes sit well above nothing and everything else well below
+    (three - four) / all > 0.04
 }
 
 fn gather(beats: &[usize], period: f32, f: &Frames) -> Beats {
@@ -79,7 +98,7 @@ fn gather(beats: &[usize], period: f32, f: &Frames) -> Beats {
 }
 
 // each beat's place in its bar, the best run through the evidence
-fn positions(beats: &[usize], period: f32, sound: &Beats) -> Vec<usize> {
+fn positions(beats: &[usize], period: f32, sound: &Beats, meter: usize) -> Vec<usize> {
     let n = beats.len();
     let harmony = harmony_change(sound);
     let change = sound_change([&decibels(&sound.power), &sound.low, &sound.bright, &sound.busy], 4);
@@ -90,7 +109,8 @@ fn positions(beats: &[usize], period: f32, sound: &Beats) -> Vec<usize> {
         .map(|i| {
             let backbeat = ((sound.kick[i] - sound.snap[i]) * drums).clamp(-2.0, 2.0) * 0.6;
             let texture = if change[i] >= SECTION_CHANGE && peak(&change, i, 2) { (change[i] - 1.5).min(6.0) } else { 0.0 };
-            [harmony[i] + 0.5 * texture + 0.3 * sound.accent[i] * accents + backbeat, -backbeat, 0.35 * harmony[i] + backbeat, -backbeat]
+            let one = harmony[i] + 0.5 * texture + 0.3 * sound.accent[i] * accents + backbeat;
+            if meter == 3 { [one, -backbeat, -backbeat, 0.0] } else { [one, -backbeat, 0.35 * harmony[i] + backbeat, -backbeat] }
         })
         .collect();
     let mut score = fit[0];
@@ -98,18 +118,18 @@ fn positions(beats: &[usize], period: f32, sound: &Beats) -> Vec<usize> {
     for i in 1..n {
         // a beat that was skipped still moves the count on
         let step = (((beats[i] - beats[i - 1]) as f32 / period).round() as usize).max(1);
-        let leader = (0..4).fold(0, |a, k| if score[k] > score[a] { k } else { a });
+        let leader = (0..meter).fold(0, |a, k| if score[k] > score[a] { k } else { a });
         let jump = score[leader] - JUMP_COST;
         let mut next = [0.0; 4];
-        for k in 0..4 {
-            let from = (k + 4 - step % 4) % 4;
+        for k in 0..meter {
+            let from = (k + meter - step % meter) % meter;
             let kept = score[from] >= jump;
             next[k] = if kept { score[from] } else { jump } + fit[i][k];
             back[i][k] = if kept { from } else { leader };
         }
         score = next;
     }
-    let mut state = (0..4).fold(0, |a, k| if score[k] > score[a] { k } else { a });
+    let mut state = (0..meter).fold(0, |a, k| if score[k] > score[a] { k } else { a });
     let mut out = vec![0; n];
     for i in (0..n).rev() {
         out[i] = state;

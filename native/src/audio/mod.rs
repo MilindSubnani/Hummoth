@@ -5,6 +5,7 @@ pub mod eq;
 pub mod fx;
 pub mod mic;
 pub mod mixer;
+pub mod room;
 mod output;
 pub mod stream;
 mod tap;
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use stream::StreamBuffer;
 
-pub(crate) use decode::listen;
+pub(crate) use decode::{listen, listen_voice};
 
 pub(crate) fn verify_download(path: std::path::PathBuf) -> Result<(), String> {
     let buffer = StreamBuffer::from_file(path).ok_or("Couldn't open the downloaded audio.")?;
@@ -101,6 +102,8 @@ pub(crate) struct Shared {
     pub switch_base: AtomicU64,
     // the dj has two songs going and the next hasn't settled yet
     pub mixing: AtomicBool,
+    // the power of what the speaker is playing right now as f32 bits, for telling the room's noise from it
+    pub loud: AtomicU32,
     pub crossfade_ms: AtomicU32,
     // the sound output went away (unplugged, switched off), so the player opens it again
     pub lost: AtomicBool,
@@ -137,6 +140,7 @@ impl Default for Shared {
             switched: AtomicBool::new(false),
             switch_base: AtomicU64::new(0),
             mixing: AtomicBool::new(false),
+            loud: AtomicU32::new(0),
             crossfade_ms: AtomicU32::new(0),
             lost: AtomicBool::new(false),
             beats: AtomicU64::new(0),
@@ -321,11 +325,30 @@ impl Player {
     }
 
     // the song that follows, brought in the way the dj planned it
-    pub fn queue_mix(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, mix: crate::dj::plan::Mix, tone: (f32, f32)) {
+    pub fn queue_mix(&mut self, source: Arc<StreamBuffer>, duration: f64, loudness_db: Option<f64>, mix: crate::dj::plan::Mix, tone: (f32, f32), extras: Vec<(Arc<StreamBuffer>, Option<f64>, crate::dj::extras::Extra)>) {
         let gain = evening(loudness_db);
         let ours = self.current.as_ref().map_or(1.0, |s| s.gain);
         let trim = (mix.level + 20.0 * (ours / gain).log10()).clamp(-6.0, 6.0);
-        self.queue(Song { source, duration, gain, mix: Some(decode::Mixed { mix, tone, trim }) });
+        let parts: [decode::PartsSlot; 2] = Default::default();
+        if let Some(ours) = self.source().filter(|_| mix.hands.is_some()) {
+            // well before the mix, on a thread of its own, and given up on when the plan changes
+            let (mix, slots, songs, rate) = (mix.clone(), parts.each_ref().map(Arc::downgrade), [ours, source.clone()], self.output.as_ref().map_or(48_000, |o| o.rate));
+            let sound = self.commands.clone();
+            // how loud each of the others is beside the playing song
+            let extras: Vec<_> = extras.into_iter().map(|(song, loudness, extra)| (song, 20.0 * evening(loudness).log10(), extra)).collect();
+            std::thread::spawn(move || {
+                decode::ready_parts(&mix, &slots, songs, rate);
+                // how fast this device is at it, for when someone's log says a set didn't sound right
+                crate::diag::log(&format!("the dj took two songs apart, {:.2} s for each second", crate::dj::split::pace()));
+                for (song, level, extra) in extras {
+                    crate::diag::log(&format!("the dj slips in a bit of another song: {:?} at {:.0} s", extra.kind, extra.at / 1000.0));
+                    if let Some((over, sound)) = decode::make_over(song, &extra, rate, level, slots[0].clone()).zip(sound.as_ref()) {
+                        let _ = sound.send(Command::Over(over));
+                    }
+                }
+            });
+        }
+        self.queue(Song { source, duration, gain, mix: Some(decode::Mixed { mix, tone, trim, parts }) });
     }
 
     fn queue(&mut self, song: Song) {
@@ -334,13 +357,17 @@ impl Player {
     }
 
     // winds the playing song up over sixteen beats and lets it go
-    pub fn build_up(&self, at: f64, beat: f64) {
-        self.send(Command::BuildUp { at, beat });
+    pub fn build_up(&self, at: f64, beat: f64, bar: f32) {
+        self.send(Command::BuildUp { at, beat, bar });
     }
 
     // the next song is coming in or still settling
     pub fn mixing(&self) -> bool {
         self.shared.mixing.load(Ordering::Acquire)
+    }
+
+    pub fn hear_the_room(&self, room: &mut room::Room) {
+        room.start(self.shared.clone());
     }
 
     // the bytes of the playing song, for the dj to listen to

@@ -191,6 +191,9 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             }
         }
         out[n..].fill(0.0);
+        let power = out[..n].iter().map(|s| s * s).sum::<f32>() / n.max(1) as f32;
+        let before = f32::from_bits(shared.loud.load(Ordering::Relaxed));
+        shared.loud.store((before + (power - before) * 0.1).to_bits(), Ordering::Relaxed);
         shared.tap.take(out, ch, device_rate);
         gain = target_gain;
         // the next song starts somewhere in these frames, and from there on the position counts it

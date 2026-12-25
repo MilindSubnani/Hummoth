@@ -1,7 +1,10 @@
 // what a dj decides, which song comes next, the part of it worth playing and the one hand-over that suits the two best (from the phone's CrossmixPlanner.kt, which only ever mixes ends into beginnings)
 
+use super::hands::Hands;
 use super::hear::{key_steps, Beat, Grid, Heard};
-use super::moves::{ramp, Deck, Knobs, Move, Use, PICKED};
+use super::known::Blends;
+use super::moves::{ramp, smooth, Deck, Knobs, Move, Use, PICKED};
+use super::split::VOICE;
 use std::sync::Arc;
 
 // the next song may be bent this far to meet the beat, a little over one note's worth of tempo
@@ -48,6 +51,10 @@ pub struct Mix {
     pub ride: Vec<f32>,
     // how much louder this song is than the next one where they meet, in db
     pub level: f32,
+    // the voice, drums, bass and the rest each going over at their own moment, once both songs have been taken apart
+    pub hands: Option<Hands>,
+    // beats in a bar of this song
+    pub bar: f64,
 }
 
 impl Mix {
@@ -64,7 +71,26 @@ impl Mix {
         self.out_start + f64::from(self.swap) * self.out_beat
     }
 
+    // the same hand-over for songs that couldn't be taken apart in time
+    pub fn whole(&self) -> Self {
+        // the voices were going to be kept apart by their parts, so now it's done by stepping one back
+        Self { part: if self.hands.is_some() { 0.6 } else { self.part }, hands: None, ride: Vec::new(), ..self.clone() }
+    }
+
     pub fn knobs(&self, incoming: bool, beat: f32) -> Knobs {
+        if self.hands.is_some() {
+            // the parts do the work before the knobs are reached, which only see to it that nothing is left at the end
+            let mut k = Knobs::default();
+            if !incoming {
+                k.gain = 1.0 - ramp(beat, self.length - 0.5, self.length);
+                if !self.matched {
+                    // only enough of a room to carry the last chord over the gap, any more is louder than the song
+                    k.reverb = 0.07 * smooth(ramp(beat, self.swap * 0.5, self.swap)) * k.gain;
+                    k.reverb_size = 0.9;
+                }
+            }
+            return k;
+        }
         let mut k = self.mv.knobs(incoming, beat, self.length, self.swap, self.quick);
         Move::part_voices(incoming, beat, self.length, self.swap, self.part, &mut k);
         if let Some((from, beats)) = self.hold.filter(|h| !incoming && beat >= h.0) {
@@ -113,6 +139,10 @@ pub struct Wish {
     pub urge: Option<Urge>,
     // the moves used lately, newest last, so a set doesn't repeat itself
     pub recent: Vec<Move>,
+    // the moment from which songs can be taken apart in time for a mix, none when they can't be
+    pub apart_from: Option<f64>,
+    // the kinds of hand-over this person likes
+    pub likes: Blends,
 }
 
 fn voice(h: &Heard, from: f64, to: f64) -> f32 {
@@ -149,7 +179,8 @@ impl Wish {
 
 // whether one song's beats can be laid on the other's, half and double time included
 fn tempo(out: &Heard, inc: &Heard, bend: f64) -> Option<Tempo> {
-    if !out.steady() || !inc.steady() {
+    // three against four can't be laid on each other, whatever their speed
+    if !out.steady() || !inc.steady() || out.meter() != inc.meter() {
         return None;
     }
     let (a, b) = (f64::from(out.bpm?), f64::from(inc.bpm?));
@@ -282,7 +313,8 @@ fn clash(mix: &Mix, out: &Heard, inc: &Heard) -> (f32, f32) {
         if beat < mix.length && a > 0.5 && b > 0.5 {
             shared += 1.0;
         }
-        heard += clarity(&mix.knobs(false, beat)) * clarity(&mix.knobs(true, beat)) * a * b;
+        let voices = mix.hands.map_or(1.0, |h| h.gains(false, beat)[VOICE] * h.gains(true, beat)[VOICE]);
+        heard += clarity(&mix.knobs(false, beat)) * clarity(&mix.knobs(true, beat)) * a * b * voices;
     }
     (heard, shared / mix.length)
 }
@@ -304,7 +336,7 @@ fn exits(out: &Heard, wish: &Wish) -> Vec<(f64, Grid, usize)> {
                 if at >= wish.swap.0 {
                     found.push((at, g, 1));
                 }
-                at += 4.0 * g.period;
+                at += out.meter() as f64 * g.period;
             }
         }
     }
@@ -333,6 +365,8 @@ fn landings(inc: &Heard, wish: &Wish) -> Vec<(f64, f32)> {
         .iter()
         .enumerate()
         .filter(|(_, ms)| **ms >= inc.starts_ms && **ms <= latest.max(inc.starts_ms + 1000.0))
+        // nor anywhere the music stops soon after, for a word or for nothing
+        .filter(|(_, ms)| inc.stops(**ms - 4000.0, **ms + 45_000.0).is_none())
         .map(|(i, ms)| {
             let phrase = match inc.phrase(i) {
                 8 => 0.8,
@@ -369,10 +403,34 @@ fn left_of(k: &Knobs) -> [f32; 3] {
     [k.gain * k.low * (1.0 - k.bass_cut) * through(90.0), k.gain * k.mid * (1.0 - 0.4 * k.centre) * through(700.0), k.gain * k.high * through(6000.0)]
 }
 
+// the same through a mix, where a part that has gone takes its share of each band with it
+pub(crate) fn heard_of(mix: &Mix, incoming: bool, beat: f32) -> [f32; 3] {
+    let k = left_of(&mix.knobs(incoming, beat));
+    let Some(hands) = &mix.hands else { return k };
+    let [voice, drums, bass, rest] = hands.gains(incoming, beat);
+    [k[0] * (bass * 0.65 + drums * 0.35), k[1] * (rest * 0.6 + voice * 0.4), k[2] * (drums * 0.6 + rest * 0.4)]
+}
+
 // two sets of notes at once: how much they share, less how much of one sits right beside the other, where it rubs
-fn chord(a: &Beat, b: &Beat, shift: i8) -> f32 {
+pub(super) fn chord(a: &Beat, b: &Beat, shift: i8) -> f32 {
     let at = |i: usize| b.notes[(i as i32 - i32::from(shift)).rem_euclid(12) as usize];
     (0..12).map(|i| a.notes[i] * (at(i) - 0.5 * (at((i + 1) % 12) + at((i + 11) % 12)))).sum()
+}
+
+// whether the two will be taken apart for this one
+fn splits(mv: Move, start: f64, wish: &Wish) -> bool {
+    matches!(mv, Move::Seamless | Move::Dissolve) && wish.apart_from.is_some_and(|from| start >= from)
+}
+
+// gives the parts their moments, the singers' between two lines, and what that costs in singing left out
+fn take_hands(mix: &mut Mix, out: &Heard, inc: &Heard) -> f32 {
+    let beats = mix.length as usize;
+    let sings = |h: &Heard, ms: f64| { let v = h.vocal.get((ms.max(0.0) / 1000.0) as usize).copied().unwrap_or(0.0); if v > 0.4 { v } else { 0.0 } };
+    let ours: Vec<f32> = (0..beats).map(|b| sings(out, mix.out_start + b as f64 * mix.out_beat)).collect();
+    let theirs: Vec<f32> = (0..beats).map(|b| sings(inc, mix.in_cue + (b as f64 - f64::from(mix.swap)) * mix.in_beat)).collect();
+    let (at, lost) = Hands::voice_at(&ours, &theirs);
+    mix.hands = Some(if mix.matched { Hands::locked } else { Hands::apart }(mix.length, mix.swap, at));
+    lost / beats as f32 * 1.2
 }
 
 // how two moments sound together
@@ -401,7 +459,7 @@ fn meet(mix: &Mix, out: &Heard, inc: &Heard, shifts: &[i8]) -> Option<Meeting> {
     for q in 0..beats {
         let at = q as f32;
         let (a, b) = (&out.sound[ours(mix.out_at(at))], &inc.sound[others(at)]);
-        let (x, y) = (left_of(&mix.knobs(false, at + 0.5)), left_of(&mix.knobs(true, at + 0.5)));
+        let (x, y) = (heard_of(mix, false, at + 0.5), heard_of(mix, true, at + 0.5));
         let both = x[1] * y[1];
         together += both;
         for (sum, shift) in notes.iter_mut().zip(shifts) {
@@ -493,6 +551,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
             let Some(fit) = suits(mv, out, inc, wish, tempo.is_some(), keys, lift, singing) else { continue };
             let worn = if seamless { 0.0 } else { 1.0 } * wish.recent.iter().rev().take(3).zip([0.7, 0.45, 0.25]).filter(|(r, _)| **r == mv).map(|(_, cost)| cost).sum::<f32>();
             for &length in mv.lengths() {
+                // as many bars of three as there would be of four
+                let length = length * out.meter() / 4;
                 let swap = mv.swap(length);
                 let start = swap_ms - swap as f64 * grid.period;
                 let whole = length as f64 * grid.period;
@@ -512,7 +572,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
                 }
                 // a dj out of clean music to leave on goes round the last clean bars instead
                 let mut holds = vec![None];
-                if mv == Move::Seamless {
+                let apart = splits(mv, start, wish);
+                if mv == Move::Seamless && !apart && out.meter() == 4 {
                     holds.extend([(0, 8), (0, 16), (swap, 8), (swap, 16)].into_iter().filter(|(from, beats)| from + beats < length).map(|(f, b)| Some((f as f32, b as f32))));
                 }
                 for hold in holds {
@@ -542,7 +603,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
                         if cue - run_up < 0.0 {
                             continue;
                         }
-                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0 };
+                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64 };
                         if seamless && mix.matched {
                             // both meet halfway, each of them half as far from its own tempo
                             mix.out_speed = (grid.period / in_beat).sqrt() as f32;
@@ -550,7 +611,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
                         // an instrumental run-up is what to bring in under one that sings
                         let singer = hold.map_or_else(|| voice(out, start, swap_ms), |(from, beats)| if from == 0.0 { voice(out, start, start + f64::from(beats) * grid.period) } else { voice(out, start, swap_ms) });
                         let under = if mv.drops() { 0.0 } else { voice(inc, cue - run_up, cue) * (0.25 + singer * 0.9) };
-                        let mut base = fit + leaving + long + worth - under - worn - held;
+                        // a singer either side can be left out or left on their own once the songs are taken apart
+                        let mut base = fit + leaving + long + worth - if apart { under * 0.3 } else { under } - worn - held;
                         if seamless {
                             // the two should sound as deep as each other where they meet
                             base -= (out.bass_around(swap_ms, 12_000.0) - inc.bass_around(cue + 4000.0, 12_000.0)).abs() * 0.4 + (mix.speed() - 1.0).abs() * 1.5;
@@ -569,10 +631,14 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
     let mut best: Option<(f32, Mix)> = None;
     for (mut score, mut mix) in likely {
         mix.level = level(out, inc, mix.swap_at(), mix.in_cue);
+        let mut cut = 0.0;
+        if splits(mix.mv, mix.out_start, wish) {
+            cut = take_hands(&mut mix, out, inc);
+        }
         let easing = if seamless { 1.0 / (mix.length / 16.0).max(1.0) } else { 1.0 };
         let (beats, shared) = clash(&mix, out, inc);
-        let mut lost = beats * CLASH * easing;
-        if lost > 0.08 && !mix.mv.drops() && !matches!(mix.mv, Move::FarAway | Move::Dampen) {
+        let mut lost = beats * CLASH * easing + cut;
+        if mix.hands.is_none() && lost > 0.08 && !mix.mv.drops() && !matches!(mix.mv, Move::FarAway | Move::Dampen) {
             let apart = Mix { part: (shared / 0.5).clamp(0.35, 1.0), ..mix.clone() };
             let parted = clash(&apart, out, inc).0 * CLASH * easing + 0.2;
             if parted < lost {
@@ -588,6 +654,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
                 (mix.shift, mix.ride) = (met.shift, met.ride);
             }
         }
+        score += wish.likes.like(&mix);
         if best.as_ref().is_none_or(|(b, _)| score > *b) {
             best = Some((score, mix));
         }
@@ -614,7 +681,7 @@ pub fn choose(out: &Heard, songs: &[(Arc<Heard>, f32)], energy: f32, wish: &Wish
 fn loose(out: &Heard, inc: &Heard, wish: &Wish, land: f64) -> Mix {
     // two sets of drums that can't be lined up aren't left to run into each other
     let drums = out.dance.min(inc.dance) > 0.3;
-    let (mv, beats) = (if !wish.seamless() { Move::FilterSweep } else if drums { Move::Dissolve } else { Move::SilkBlend }, 16usize);
+    let (mv, beats) = (if !wish.seamless() { Move::FilterSweep } else if drums || wish.apart_from.is_some() { Move::Dissolve } else { Move::SilkBlend }, 16usize);
     let left = (out.ends_ms - wish.earliest).max(1000.0);
     let beat = LONGEST_LOOSE.min(left) / beats as f64;
     let swap = mv.swap(beats) as f64;
@@ -641,15 +708,34 @@ fn loose(out: &Heard, inc: &Heard, wish: &Wish, land: f64) -> Mix {
     };
     let in_cue = land.max(inc.starts_ms + swap * beat);
     let level = level(out, inc, start + swap * beat, in_cue);
-    Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level }
+    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64 };
+    if splits(mv, start, wish) {
+        take_hands(&mut mix, out, inc);
+    }
+    mix
 }
 
 // how full of energy the set should be this far through it (0 to 1), warming up, building, peaking and coming down, moved up or down by the slider
-pub fn arc(progress: f32, wild: f32) -> f32 {
-    const SHAPE: [(f32, f32); 6] = [(0.0, 0.35), (0.25, 0.5), (0.5, 0.65), (0.75, 0.95), (0.88, 1.0), (1.0, 0.5)];
-    let p = progress.clamp(0.0, 1.0);
-    let at = SHAPE.windows(2).find(|w| p <= w[1].0).map_or(0.5, |w| w[0].1 + (w[1].1 - w[0].1) * ramp(p, w[0].0, w[1].0));
+// or following the line drawn for it
+pub fn arc(progress: f32, wild: f32, night: &[f32]) -> f32 {
+    let at = night_at(if night.len() > 1 { night } else { &NIGHT }, progress);
     (0.12 + 0.68 * wild + (at - 0.65) * 0.7).clamp(0.05, 1.0)
+}
+
+// a night nobody drew, warming up in waves to a peak and a big ending
+pub const NIGHT: [f32; 13] = [0.35, 0.42, 0.5, 0.6, 0.52, 0.65, 0.8, 0.9, 0.7, 0.85, 1.0, 0.95, 0.9];
+
+pub fn night_at(night: &[f32], progress: f32) -> f32 {
+    let x = progress.clamp(0.0, 1.0) * (night.len() - 1) as f32;
+    let i = (x as usize).min(night.len() - 2);
+    night[i] + (night[i + 1] - night[i]) * (x - i as f32)
+}
+
+// what it costs to spend a song now when a later part of the night is where it belongs
+pub fn saved_for_later(drive: f32, progress: f32, wild: f32, night: &[f32]) -> f32 {
+    let off = |p: f32| (drive - arc(p, wild, night)).abs();
+    let later = (1..=10).map(|i| progress + (1.0 - progress) * i as f32 / 10.0).map(off).fold(f32::MAX, f32::min);
+    (off(progress) - later).max(0.0) * 1.2
 }
 
 // how well a song follows this one at this point of the set
@@ -686,7 +772,7 @@ mod tests {
 
     fn wish(out: &Heard, parts: bool) -> Wish {
         let swap = if parts { (40_000.0, 90_000.0) } else { (out.ends_ms - 30_000.0, out.ends_ms) };
-        Wish { earliest: swap.0 - 15_000.0, swap, parts, wild: 0.6, tricks: true, urge: None, recent: Vec::new() }
+        Wish { earliest: swap.0 - 15_000.0, swap, parts, wild: 0.6, tricks: true, urge: None, recent: Vec::new(), apart_from: None, likes: Default::default() }
     }
 
     #[test]
@@ -781,9 +867,13 @@ mod tests {
 
     #[test]
     fn a_set_warms_up_peaks_and_comes_down() {
-        let at: Vec<f32> = [0.0, 0.4, 0.85, 1.0].iter().map(|p| arc(*p, 0.6)).collect();
+        let at: Vec<f32> = [0.0, 0.4, 0.85, 1.0].iter().map(|p| arc(*p, 0.6, &[])).collect();
         assert!(at[0] < at[1] && at[1] < at[2] && at[3] < at[2]);
-        assert!(arc(0.5, 1.0) > arc(0.5, 0.0) + 0.4);
+        assert!(arc(0.5, 1.0, &[]) > arc(0.5, 0.0, &[]) + 0.4);
+        // a drawn night is followed, and a wild song waits for where it was drawn wildest
+        let drawn = [1.0, 0.0, 0.0, 1.0];
+        assert!(arc(0.0, 0.6, &drawn) > arc(0.5, 0.6, &drawn) + 0.4);
+        assert!(saved_for_later(0.9, 0.4, 0.6, &drawn) > 0.3 && saved_for_later(0.9, 1.0, 0.6, &drawn) < 0.01);
         let now = heard(124.0, 60.0, 55.0, 0.0);
         let (close, far) = (heard(126.0, 60.0, 55.0, 0.0), heard(97.0, 60.0, 58.27, 0.0));
         assert!(follows(&now, &close, close.drive, true) > follows(&now, &far, far.drive, true) + 0.4 && follows(&now, &close, 0.5, false) > follows(&now, &far, 0.5, false) + 0.8);

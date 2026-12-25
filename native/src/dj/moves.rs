@@ -424,15 +424,15 @@ pub(super) fn ramp(x: f32, a: f32, b: f32) -> f32 {
     if b <= a { f32::from(x >= b) } else { ((x - a) / (b - a)).clamp(0.0, 1.0) }
 }
 
-fn smooth(x: f32) -> f32 {
+pub fn smooth(x: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-fn fade_out(x: f32) -> f32 {
+pub fn fade_out(x: f32) -> f32 {
     (x.clamp(0.0, 1.0) * PI / 2.0).cos()
 }
 
-fn fade_in(x: f32) -> f32 {
+pub fn fade_in(x: f32) -> f32 {
     (x.clamp(0.0, 1.0) * PI / 2.0).sin()
 }
 

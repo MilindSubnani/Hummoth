@@ -7,7 +7,7 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{class, define_class, msg_send, sel, AnyThread, DefinedClass, Encode, Encoding};
 use objc2_avf_audio::{
-    AVAudioSession, AVAudioSessionCategoryPlayAndRecord, AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions,
+    AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord, AVAudioSessionCategoryPlayback, AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionOptionKey, AVAudioSessionInterruptionOptions,
     AVAudioSessionInterruptionType, AVAudioSessionInterruptionTypeKey, AVAudioSessionRouteChangeNotification, AVAudioSessionRouteChangeReason, AVAudioSessionRouteChangeReasonKey,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL};
@@ -54,6 +54,18 @@ pub fn hearing(on: bool) {
     let wanted = if on { unsafe { AVAudioSessionCategoryPlayAndRecord } } else { unsafe { AVAudioSessionCategoryPlayback } };
     if let Some(category) = wanted {
         let _ = unsafe { AVAudioSession::sharedInstance().setCategory_error(category) };
+    }
+    activate();
+}
+
+// the same while music plays on, kept on the speaker or the bluetooth it was on instead of moving to the earpiece
+pub fn hearing_the_room(on: bool) {
+    if !on {
+        return hearing(false);
+    }
+    if let Some(category) = unsafe { AVAudioSessionCategoryPlayAndRecord } {
+        let keep = AVAudioSessionCategoryOptions::DefaultToSpeaker | AVAudioSessionCategoryOptions::AllowBluetoothA2DP | AVAudioSessionCategoryOptions::AllowAirPlay;
+        let _ = unsafe { AVAudioSession::sharedInstance().setCategory_withOptions_error(category, keep) };
     }
     activate();
 }

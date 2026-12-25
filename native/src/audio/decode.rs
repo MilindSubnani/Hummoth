@@ -5,14 +5,16 @@ use super::Shared;
 use crate::dj::deck::{limit, Side, Stretch, Tone};
 use crate::dj::hear::{self, Heard};
 use crate::dj::moves::Move;
+use crate::dj::extras::{Extra, Kind};
 use crate::dj::plan::Mix;
+use crate::dj::split;
 use rtrb::Producer;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
@@ -36,6 +38,108 @@ pub(crate) struct Mixed {
     pub tone: (f32, f32),
     // db that brings it level with the song it follows, eased away once it's alone
     pub trim: f32,
+    // this song and the next taken apart where they meet, filled in while the mix is still to come
+    pub parts: [PartsSlot; 2],
+}
+
+// a stretch of a song with its voice, drums and bass apart, at the speaker's rate and counted from the song's start
+pub(crate) struct Parts {
+    rate: u32,
+    from: u64,
+    // the three in stereo, at half size so nothing clips
+    sound: Vec<[i16; 6]>,
+    // how loud the four are, each with each since they share the same sound, the way ears weigh it, for every tenth of a second
+    loud: Vec<Shared4>,
+}
+
+type Shared4 = [[f32; 4]; 4];
+
+impl Parts {
+    fn new(rate: u32, from: u64, whole: &[f32], apart: &[Vec<f32>; 3]) -> Self {
+        let small = |v: f32| (v * 16_384.0) as i16;
+        let tenth = rate as usize / 10;
+        // ears hardly count the deepest bass, so neither does this
+        let slow = 1.0 - (-std::f32::consts::TAU * 120.0 / rate as f32).exp();
+        let mut under = [0.0f32; 4];
+        let loud = (0..whole.len() / 2 / tenth)
+            .map(|t| {
+                let mut sum = [[0.0f32; 4]; 4];
+                for i in t * tenth..(t + 1) * tenth {
+                    let mid = |v: &[f32]| (v[i * 2] + v[i * 2 + 1]) * 0.5;
+                    let three = [mid(&apart[0]), mid(&apart[1]), mid(&apart[2])];
+                    let all = [three[0], three[1], three[2], mid(whole) - three.iter().sum::<f32>()];
+                    under.iter_mut().zip(all).for_each(|(u, v)| *u += slow * (v - *u));
+                    let v: [f32; 4] = std::array::from_fn(|p| all[p] - under[p]);
+                    (0..4).for_each(|p| (0..4).for_each(|q| sum[p][q] += v[p] * v[q]));
+                }
+                sum.map(|row| row.map(|v| v / tenth as f32))
+            })
+            .collect();
+        Self { rate, from, sound: (0..whole.len() / 2).map(|i| std::array::from_fn(|k| small(apart[k / 2][i * 2 + k % 2]))).collect(), loud }
+    }
+
+    // with each part turned up or down this far
+    fn loud_over(&self, from_ms: f64, to_ms: f64, gains: [f32; 4]) -> f32 {
+        let at = |ms: f64| (((ms / 1000.0 - self.from as f64 / f64::from(self.rate)) * 10.0).max(0.0) as usize).min(self.loud.len());
+        let span = &self.loud[at(from_ms)..at(to_ms).max(at(from_ms))];
+        let each = |l: &Shared4| (0..4).map(|p| (0..4).map(|q| l[p][q] * gains[p] * gains[q]).sum::<f32>()).sum::<f32>();
+        span.iter().map(each).sum::<f32>() / span.len().max(1) as f32
+    }
+}
+
+// db to bring every beat of a mix to the level the two songs have around it, from how loud their parts really are
+fn even(mix: &Mix, [ours, theirs]: [&Parts; 2], gains: [f32; 2]) -> Vec<f32> {
+    let Some(hands) = mix.hands else { return Vec::new() };
+    let beats = mix.length as usize;
+    let cue = mix.in_cue - f64::from(mix.swap) * mix.in_beat;
+    // three beats around each, so a single hit isn't taken for a change in level
+    let first = |b: usize, g: [f32; 4]| ours.loud_over(mix.out_start + (b as f64 - 1.0) * mix.out_beat, mix.out_start + (b as f64 + 2.0) * mix.out_beat, g.map(|g| g * gains[0]));
+    let second = |b: usize, g: [f32; 4]| theirs.loud_over(cue + (b as f64 - 1.0) * mix.in_beat, cue + (b as f64 + 2.0) * mix.in_beat, g.map(|g| g * gains[1]));
+    let db = |v: f32| 10.0 * (v + 1e-9).log10();
+    let (before, after) = (db((0..4).map(|b| first(b, [1.0; 4])).sum::<f32>() / 4.0), db((beats - 4..beats).map(|b| second(b, [1.0; 4])).sum::<f32>() / 4.0));
+    (0..beats)
+        .map(|b| {
+            let at = b as f32 + 0.5;
+            let now = db(first(b, hands.gains(false, at)) + second(b, hands.gains(true, at)));
+            let ends = (b as f32 / 3.0).min((beats - b) as f32 / 3.0).min(1.0);
+            ((before + (after - before) * b as f32 / beats as f32 - now) * 0.95).clamp(-5.0, 5.0) * ends
+        })
+        .collect()
+}
+
+pub(crate) type PartsSlot = Arc<OnceLock<Parts>>;
+
+// a song with its parts turned up and down for a mix, before its tempo is bent
+struct Turned {
+    parts: PartsSlot,
+    mix: Mix,
+    incoming: bool,
+}
+
+impl Turned {
+    fn gains(&self, frame: u64, rate: u32) -> [f32; 4] {
+        let ms = frame as f64 * 1000.0 / f64::from(rate);
+        let beat = if self.incoming { f64::from(self.mix.swap) + (ms - self.mix.in_cue) / self.mix.in_beat } else { (ms - self.mix.out_start) / self.mix.out_beat };
+        self.mix.hands.map_or([1.0; 4], |h| h.gains(self.incoming, beat as f32))
+    }
+
+    fn run(&self, sound: &mut [f32], at: u64, rate: u32) {
+        const STEP: usize = 64;
+        let Some(parts) = self.parts.get() else { return };
+        for (n, block) in sound.chunks_mut(STEP * 2).enumerate() {
+            let first = at + (n * STEP) as u64;
+            let (a, b) = (self.gains(first, rate), self.gains(first + STEP as u64, rate));
+            for (i, frame) in block.chunks_exact_mut(2).enumerate() {
+                let g: [f32; 4] = std::array::from_fn(|p| a[p] + (b[p] - a[p]) * i as f32 / STEP as f32);
+                let apart = (first + i as u64).checked_sub(parts.from).and_then(|k| parts.sound.get(k as usize)).copied().unwrap_or_default();
+                for side in 0..2 {
+                    // the rest is whatever the three leave, so with everything up it's the very same song
+                    let own: f32 = (0..3).map(|p| (g[p] - g[split::REST]) * f32::from(apart[p * 2 + side])).sum();
+                    frame[side] = frame[side] * g[split::REST] + own / 16_384.0;
+                }
+            }
+        }
+    }
 }
 
 // the dj's songs are made this many frames at a time
@@ -48,10 +152,39 @@ pub(crate) enum Command {
     // the song to fade into (or follow with no gap) once this one nears its end
     Queue { buffer: Arc<StreamBuffer>, gain: f32, duration: f64, mix: Option<Mixed> },
     Unqueue,
-    // the playing song wound up over sixteen beats from this moment on, both in milliseconds
-    BuildUp { at: f64, beat: f64 },
+    // the playing song wound up over four bars of so many beats from this moment on, both times in milliseconds
+    BuildUp { at: f64, beat: f64, bar: f32 },
+    // something laid over the playing song for a moment, dropped when the mix it was made for is
+    Over(Over),
     Seek(f64, Option<Sender<bool>>),
     Stop,
+}
+
+// a few seconds of another song at the speaker's rate, read along with the playing one so it stays on its beat
+pub(crate) struct Over {
+    // the frame of the playing song it begins on
+    at: f64,
+    sound: Vec<f32>,
+    until: Weak<OnceLock<Parts>>,
+}
+
+impl Over {
+    // whether there's any left after this
+    fn run(&self, sound: &mut [f32], from: f64, speed: f64) -> bool {
+        let frames = self.sound.len() / 2;
+        for (i, frame) in sound.chunks_exact_mut(2).enumerate() {
+            let place = from + i as f64 * speed - self.at;
+            if place < 0.0 || place as usize + 1 >= frames {
+                continue;
+            }
+            let (k, f) = (place as usize, place.fract() as f32);
+            for side in 0..2 {
+                let (a, b) = (self.sound[k * 2 + side], self.sound[k * 2 + 2 + side]);
+                frame[side] = limit(frame[side] + a + (b - a) * f);
+            }
+        }
+        from < self.at + frames as f64
+    }
 }
 
 // the song being decoded, its demuxer, its decoder and the resampler between its rate and the speaker's
@@ -67,6 +200,10 @@ struct Session {
     skip: u64,
     // what the resampler puts out before the song itself, thrown away so songs at different rates start on time
     lead: usize,
+    out_rate: u32,
+    // the frame of the song that comes out next, at the speaker's rate, and how many to throw away to get to where a seek asked for
+    at: u64,
+    drop: usize,
     scratch: Vec<f32>,
 }
 
@@ -84,18 +221,23 @@ struct Track {
     pitch: f32,
     trim: f32,
     tone: Option<Tone>,
+    turned: Option<Turned>,
 }
 
 impl Track {
     fn new(session: Session, buffer: Arc<StreamBuffer>, gain: f32, duration: f64, frames: f64) -> Self {
-        Self { session, buffer, gain, duration, frames, stretch: Stretch::default(), speed: 1.0, pitch: 1.0, trim: 0.0, tone: None }
+        Self { session, buffer, gain, duration, frames, stretch: Stretch::default(), speed: 1.0, pitch: 1.0, trim: 0.0, tone: None, turned: None }
     }
 
     // exactly this many frames at the song's speed, less only at its end
     fn pull(&mut self, frames: usize, rate: u32) -> Vec<f32> {
-        let (session, tone, gain) = (&mut self.session, &mut self.tone, self.gain);
+        let (session, tone, gain, turned) = (&mut self.session, &mut self.tone, self.gain, &self.turned);
         let mut sound = self.stretch.pull(frames, self.speed, self.pitch, rate, || {
             let mut sound = session.next_stereo()?;
+            if let Some(turned) = turned {
+                let first = session.at - (sound.len() / 2) as u64;
+                turned.run(&mut sound, first, rate);
+            }
             scale(&mut sound, gain);
             if let Some(tone) = tone {
                 tone.run(&mut sound);
@@ -130,6 +272,7 @@ impl Track {
 
     fn seek(&mut self, seconds: f64, rate: u32) -> bool {
         self.stretch = Stretch::default();
+        self.turned = None;
         (self.speed, self.pitch, self.trim) = (1.0, 1.0, 0.0);
         self.frames = seconds * f64::from(rate);
         self.session.seek(seconds)
@@ -161,6 +304,7 @@ struct Blend {
 struct Winding {
     from: f64,
     beat: f64,
+    bar: f32,
     side: Side,
     done: u64,
 }
@@ -184,6 +328,7 @@ struct Decoder {
     fade: Option<Fade>,
     blend: Option<Box<Blend>>,
     winding: Option<Box<Winding>>,
+    overs: Vec<Over>,
     // frames of the song gone by beyond what was played, not yet told to the position
     owed: f64,
     // samples ready for the ring, and the frames written into it so far
@@ -194,7 +339,7 @@ struct Decoder {
 }
 
 pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, blend: None, winding: None, owed: 0.0, ready: Vec::new(), written: 0, quiet: 0 };
+    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0 };
     loop {
         // when idle it sleeps until told to do something, and when busy it only glances at the mailbox between chunks
         let command = if d.current.is_none() && d.ready.is_empty() {
@@ -279,10 +424,16 @@ impl Decoder {
                     self.queued = None;
                 }
             }
-            Command::BuildUp { at, beat } => {
+            Command::BuildUp { at, beat, bar } => {
                 if self.blend.is_none() && beat > 100.0 {
                     let frames = |ms: f64| ms * f64::from(self.rate) / 1000.0;
-                    self.winding = Some(Box::new(Winding { from: frames(at), beat: frames(beat), side: Side::new(self.rate), done: 0 }));
+                    self.winding = Some(Box::new(Winding { from: frames(at), beat: frames(beat), bar, side: Side::new(self.rate), done: 0 }));
+                }
+            }
+            Command::Over(over) => {
+                // one that took too long to make is no use any more
+                if over.until.strong_count() > 0 && self.blend.is_none() && self.current.as_ref().is_some_and(|t| t.frames < over.at - 0.1 * f64::from(self.rate)) {
+                    self.overs.push(over);
                 }
             }
             Command::Seek(seconds, result) => {
@@ -334,6 +485,7 @@ impl Decoder {
 
     fn clear_mix(&mut self) {
         (self.fade, self.blend, self.winding, self.owed) = (None, None, None, 0.0);
+        self.overs.clear();
         self.shared.mixing.store(false, Ordering::Release);
     }
 
@@ -373,7 +525,7 @@ impl Decoder {
             return;
         }
         let Some(track) = &self.current else { return };
-        if self.winding.is_some() || track.bent() || !track.stretch.is_empty() || self.queued.as_ref().is_some_and(|q| q.mix.is_some()) {
+        if self.winding.is_some() || !self.overs.is_empty() || track.bent() || !track.stretch.is_empty() || self.queued.as_ref().is_some_and(|q| q.mix.is_some()) {
             self.produce_dj();
             return;
         }
@@ -462,9 +614,9 @@ impl Decoder {
             let mut left = how.mix.out_start * rate / 1000.0 - track.frames;
             // a little late is made up on the next bar, and a lot is planned again
             if left < -0.03 * rate && left > -TOO_LATE * beat {
-                let bars = (-left / (beat * 4.0)).ceil();
-                how.mix.out_start += bars * 4.0 * how.mix.out_beat;
-                left += bars * 4.0 * beat;
+                let bars = (-left / (beat * how.mix.bar)).ceil() * how.mix.bar;
+                how.mix.out_start += bars * how.mix.out_beat;
+                left += bars * beat;
             }
             let secs = (left / rate) as f32;
             if secs > 0.0 && secs < (how.mix.out_speed - track.speed).abs() / 0.002 + 1.0 {
@@ -484,7 +636,7 @@ impl Decoder {
         if let Some(winding) = &mut self.winding {
             let left = winding.from - track.frames;
             if winding.done == 0 && left < -0.03 * rate {
-                winding.from += (-left / (winding.beat * 4.0)).ceil() * winding.beat * 4.0;
+                winding.from += (-left / (winding.beat * f64::from(winding.bar))).ceil() * winding.beat * f64::from(winding.bar);
             } else if winding.done > 0 || left <= 0.5 {
                 wound = Some(());
             } else {
@@ -492,7 +644,7 @@ impl Decoder {
             }
         }
         track.ease(frames, self.rate, pace, in_secs);
-        let (speed, mut sound) = (track.speed, track.pull(frames, self.rate));
+        let (from, speed, mut sound) = (track.frames, track.speed, track.pull(frames, self.rate));
         if sound.is_empty() {
             self.finish_current();
             return;
@@ -500,12 +652,15 @@ impl Decoder {
         if let (Some(()), Some(winding)) = (wound, &mut self.winding) {
             let beat_frames = (winding.beat / f64::from(speed)) as f32;
             let beat = winding.done as f32 / beat_frames;
-            winding.side.run(&mut sound, beat, beat_frames, 0.0, ((beat - 20.0) / 2.0).clamp(0.0, 1.0), |b| Move::BuildUp.knobs(false, b, 16.0, 16.0, false));
+            let long = winding.bar * 4.0;
+            winding.side.run(&mut sound, beat, beat_frames, 0.0, ((beat - long - 4.0) / 2.0).clamp(0.0, 1.0), |b| Move::BuildUp.knobs(false, b, long, long, false));
             winding.done += (sound.len() / 2) as u64;
             if beat > 22.0 && winding.side.quiet() || beat > 40.0 {
                 self.winding = None;
             }
         }
+        // what belonged to a mix that was called off goes with it, unless it's already being heard
+        self.overs.retain(|o| (from >= o.at || o.until.strong_count() > 0) && o.run(&mut sound, from, f64::from(speed)));
         self.gone_by((sound.len() / 2) as f64 * f64::from(speed - 1.0));
         spread(&sound, self.channels, &mut self.ready);
     }
@@ -529,12 +684,17 @@ impl Decoder {
 
     // opens the next song where it comes in and puts both on the decks
     fn begin_blend(&mut self) {
-        let Some(Queued { buffer, gain, duration, mix: Some(how) }) = self.queued.take() else { return };
+        let Some(Queued { buffer, gain, duration, mix: Some(mut how) }) = self.queued.take() else { return };
         let Ok(session) = open(buffer.clone(), self.rate) else {
             // a song that won't open is left for the end of this one to report
             self.queued = Some(Queued { buffer, gain, duration, mix: None });
             return;
         };
+        // parts that weren't ready in time leave the plain blend it was before
+        if how.mix.hands.is_some() && !how.parts.iter().all(|p| p.get().is_some_and(|p| p.rate == self.rate)) {
+            crate::diag::log("the dj blends whole songs, their parts weren't ready");
+            how.mix = how.mix.whole();
+        }
         let mix = &how.mix;
         let mut next = Track::new(session, buffer, gain, duration, 0.0);
         next.tone = Some(Tone::new(self.rate, how.tone.0, how.tone.1));
@@ -550,6 +710,18 @@ impl Decoder {
             // nothing is heard together in a drop, so a song still bent for a blend that was called off can't drag the next one far
             next.speed = next.speed.clamp(0.95, 1.06);
         }
+        if let [Some(ours), Some(theirs)] = how.parts.each_ref().map(|p| p.get()) {
+            let now = self.current.as_ref().map_or(1.0, |t| t.gain);
+            how.mix.ride = even(&how.mix, [ours, theirs], [now, gain * 10f32.powf(how.trim / 20.0)]);
+        }
+        let mix = &how.mix;
+        if mix.hands.is_some() {
+            let turned = |incoming: bool| Some(Turned { parts: how.parts[usize::from(incoming)].clone(), mix: mix.clone(), incoming });
+            next.turned = turned(true);
+            if let Some(cur) = &mut self.current {
+                cur.turned = turned(false);
+            }
+        }
         self.winding = None;
         self.shared.mixing.store(true, Ordering::Release);
         self.blend = Some(Box::new(Blend { next, how, done: 0, from, out: Side::new(self.rate), inc: Side::new(self.rate), marked: false }));
@@ -564,6 +736,7 @@ impl Decoder {
         let beat = blend.done as f64 / beat_frames;
         let length = f64::from(mix.length);
 
+        let from = cur.frames;
         let mut out = if beat < length + 1.0 { cur.pull(BLOCK, rate) } else { Vec::new() };
         out.resize(BLOCK * 2, 0.0);
         let wait = (((blend.from - beat) * beat_frames).round().max(0.0) as usize).min(BLOCK);
@@ -579,7 +752,7 @@ impl Decoder {
         let both = |beat: f32| {
             let (mut a, mut b) = (mix.knobs(false, beat), mix.knobs(true, beat));
             // the seamless blend shares every part of the sound out already
-            let room = if matches!(mix.mv, Move::Seamless | Move::Dissolve) { 1.0 } else { 1.0 / (a.gain * a.gain + b.gain * b.gain).sqrt().max(1.0) };
+            let room = if mix.hands.is_some() || matches!(mix.mv, Move::Seamless | Move::Dissolve) { 1.0 } else { 1.0 / (a.gain * a.gain + b.gain * b.gain).sqrt().max(1.0) };
             let room = room * mix.riding(beat);
             (a.gain, b.gain) = (a.gain * room, b.gain * room);
             (a, b)
@@ -590,6 +763,7 @@ impl Decoder {
         let dry = ((at - mix.length - 6.0) / 2.0).clamp(0.0, 1.0);
         blend.inc.run(&mut inc, at, bf, loud_out, dry, |b| both(b).1);
         out.iter_mut().zip(&inc).for_each(|(a, b)| *a = limit(*a + b));
+        self.overs.retain(|o| o.run(&mut out, from, out_speed));
 
         let swap = (f64::from(mix.swap) * beat_frames) as u64;
         let speed = if blend.marked { blend.next.speed } else { cur.speed };
@@ -608,6 +782,8 @@ impl Decoder {
         spread(&out, self.channels, &mut self.ready);
         let settled = beat > length + 8.0 && blend.out.quiet() && blend.inc.quiet() || beat > length + 24.0;
         if settled || next_ended {
+            self.overs.clear();
+            blend.next.turned = None;
             self.current = Some(blend.next);
             self.shared.mixing.store(false, Ordering::Release);
         } else {
@@ -755,6 +931,89 @@ pub(crate) fn listen(buffer: Arc<StreamBuffer>) -> Option<Heard> {
     if buffer.failed() { None } else { listener.finish() }
 }
 
+// where a song is really sung, with its voice taken out to be sure, and the seconds with no music in them
+pub(crate) fn listen_voice(buffer: Arc<StreamBuffer>, heard: &Heard) -> Option<Heard> {
+    let mut session = open(buffer.clone(), 0).ok()?;
+    let rate = session.meta.sample_rate.unwrap_or(44_100);
+    let moments = split::voices(rate, || session.next_stereo(), || !buffer.dropped())?;
+    let (vocal, bare) = split::sung(&moments, heard.energy.len());
+    Some(heard.clone().with_voice(vocal, &bare))
+}
+
+// a stretch of a song taken apart, none when it can't be read or nobody wants it any more
+fn apart(buffer: Arc<StreamBuffer>, rate: u32, from_ms: f64, to_ms: f64, wanted: impl Fn() -> bool) -> Option<Parts> {
+    if !wanted() {
+        return None;
+    }
+    let mut session = open(buffer, rate).ok()?;
+    // the model hears a little more on either side than is kept
+    let from = (from_ms / 1000.0 - 1.5).max(0.0);
+    if !session.seek(from) {
+        return None;
+    }
+    let frames = ((to_ms / 1000.0 + 1.5 - from) * f64::from(rate)) as usize;
+    let mut sound = Vec::with_capacity(frames * 2);
+    while sound.len() < frames * 2 {
+        let Some(more) = session.next_stereo() else { break };
+        sound.extend(more);
+    }
+    let parts = split::split(&sound, rate, wanted)?;
+    Some(Parts::new(rate, (from * f64::from(rate)).round() as u64, &sound, &parts))
+}
+
+// the few beats an extra needs, brought to the playing song's tempo and pitch, with its loudness beside that song's in db
+pub(crate) fn make_over(buffer: Arc<StreamBuffer>, extra: &Extra, rate: u32, level: f32, until: Weak<OnceLock<Parts>>) -> Option<Over> {
+    let long = extra.beats as f64 * extra.from_beat;
+    let parts = apart(buffer, rate, extra.from, extra.from + long + 300.0, || until.strong_count() > 0)?;
+    let which = if extra.kind == Kind::Drums { split::DRUMS } else { split::VOICE };
+    let first = ((extra.from * f64::from(rate) / 1000.0) as u64).saturating_sub(parts.from) as usize;
+    let source: Vec<f32> = parts.sound.get(first..)?.iter().flat_map(|f| [f[which * 2], f[which * 2 + 1]]).map(|v| f32::from(v) / 16_384.0).collect();
+    let mut chunks = source.chunks(4096).map(<[f32]>::to_vec);
+    let beat = extra.beat * f64::from(rate) / 1000.0;
+    let frames = (extra.beats as f64 * beat) as usize;
+    let mut one = Stretch::default().pull(frames, (extra.from_beat / extra.beat) as f32, 2f32.powf(f32::from(extra.shift) / 12.0), rate, || chunks.next());
+    one.resize(frames * 2, 0.0);
+    // it sits a little under the song, since it's a guest
+    let gain = 10f32.powf((level.clamp(-9.0, 9.0) - if extra.kind == Kind::Drums { 5.0 } else { 1.5 }) / 20.0);
+    let edge = (rate / 200) as usize;
+    let mut low = [0.0f32; 2];
+    let step = 1.0 - (-std::f32::consts::TAU * if extra.kind == Kind::Drums { 300.0 } else { 140.0 } / rate as f32).exp();
+    for (i, frame) in one.chunks_exact_mut(2).enumerate() {
+        let ends = (i.min(frames - 1 - i) as f32 / edge as f32).min(1.0) * gain;
+        for (v, low) in frame.iter_mut().zip(&mut low) {
+            // the kick and the room under a voice stay the playing song's own
+            *low += step * (*v - *low);
+            *v = (*v - *low) * ends;
+        }
+    }
+    let mut sound = one.repeat(extra.times.max(1));
+    if extra.kind == Kind::Drums {
+        // in and out over a bar, so it's there before anyone notices it came
+        let (all, bar) = (sound.len() / 2, beat * 4.0);
+        sound.chunks_exact_mut(2).enumerate().for_each(|(i, f)| { let g = (i.min(all - i) as f64 / bar).min(1.0) as f32; f.iter_mut().for_each(|v| *v *= g) });
+    } else {
+        // the last word rings away over the beats after it
+        let delay = (beat * 0.75) as usize * 2;
+        sound.resize(sound.len() + delay * 5, 0.0);
+        for i in delay..sound.len() {
+            sound[i] += sound[i - delay] * 0.32;
+        }
+    }
+    Some(Over { at: extra.at * f64::from(rate) / 1000.0, sound, until })
+}
+
+// takes both songs apart where a mix needs them, this one's first since it's heard first
+pub(crate) fn ready_parts(mix: &Mix, slots: &[Weak<OnceLock<Parts>>; 2], [ours, theirs]: [Arc<StreamBuffer>; 2], rate: u32) {
+    let swap = f64::from(mix.swap);
+    let spans = [(ours, mix.out_start, mix.out_start + f64::from(mix.length) * mix.out_beat), (theirs, mix.in_cue - swap * mix.in_beat, mix.in_cue + (f64::from(mix.length) - swap) * mix.in_beat)];
+    for ((song, from, to), slot) in spans.into_iter().zip(slots) {
+        let Some(parts) = apart(song, rate, from, to, || slot.strong_count() > 0) else { return };
+        if let Some(slot) = slot.upgrade() {
+            let _ = slot.set(parts);
+        }
+    }
+}
+
 // a rate of 0 keeps the song's own
 fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
     let failed = buffer.clone();
@@ -791,14 +1050,18 @@ fn open(buffer: Arc<StreamBuffer>, out_rate: u32) -> Result<Session, String> {
         Some(Fft::<f32>::new(in_rate as usize, out_rate as usize, CHUNK, 2, FixedSync::Input).map_err(|_| "Couldn't match the speaker's sample rate.".to_string())?)
     };
     let lead = resampler.as_ref().map_or(0, |r| r.output_delay());
-    Ok(Session { format, decoder, track: track_id, meta, resampler, pending: Vec::new(), skip: 0, lead, scratch: Vec::new() })
+    Ok(Session { format, decoder, track: track_id, meta, resampler, pending: Vec::new(), skip: 0, lead, out_rate, at: 0, drop: 0, scratch: Vec::new() })
 }
 
 impl Session {
     fn seek(&mut self, seconds: f64) -> bool {
-        let Some(time) = Time::try_from_secs_f64(seconds.max(0.0)) else { return false };
+        // from a whole second a little before, so every frame is the very one it would be playing from the start, and the decoder has warmed up
+        let base = (seconds - 0.5).max(0.0).floor();
+        let Some(time) = Time::try_from_secs_f64(base) else { return false };
         let Ok(seeked) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) else { return false };
         self.skip = seeked.required_ts.get().saturating_sub(seeked.actual_ts.get()) as u64;
+        self.drop = ((seconds.max(0.0) - base) * f64::from(self.out_rate)).round() as usize;
+        self.at = (base * f64::from(self.out_rate)) as u64;
         self.decoder.reset();
         self.pending.clear();
         if let Some(r) = &mut self.resampler {
@@ -829,7 +1092,11 @@ impl Session {
                 stereo.drain(..drop * 2);
                 self.skip -= drop as u64;
             }
-            let out = self.resample(stereo, false);
+            let mut out = self.resample(stereo, false);
+            let early = self.drop.min(out.len() / 2);
+            out.drain(..early * 2);
+            self.drop -= early;
+            self.at += (early + out.len() / 2) as u64;
             if !out.is_empty() {
                 return Some(out);
             }
@@ -842,6 +1109,7 @@ impl Session {
             return None;
         }
         let out = self.resample(Vec::new(), true);
+        self.at += (out.len() / 2) as u64;
         (!out.is_empty()).then_some(out)
     }
 
@@ -947,7 +1215,7 @@ mod tests {
 
     fn decoder(rate: u32, song: Arc<StreamBuffer>) -> Decoder {
         let shared = Arc::new(Shared::default());
-        let mut d = Decoder { shared, rate, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, owed: 0.0, ready: Vec::new(), written: 0, quiet: 0 };
+        let mut d = Decoder { shared, rate, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0 };
         d.obey(Command::Load { buffer: song, gain: 1.0, duration: 0.0, position: 0.0, generation: 1 });
         d
     }
@@ -977,11 +1245,11 @@ mod tests {
         // files at different rates, neither being the speaker's
         let (a, b) = (wav(&made_up(44_100, 124.0, 110.0, 55.0, 0.0), 44_100), wav(&made_up(32_000, 128.0, 120.0, 55.0, 0.21), 32_000));
         let (ha, hb) = (listen(a.clone()).unwrap(), listen(b.clone()).unwrap());
-        let mix = plan(&ha, &hb, &Wish { earliest: 40_000.0, swap: (44_000.0, 80_000.0), parts: true, wild: 0.3, tricks: true, urge: None, recent: Vec::new() });
+        let mix = plan(&ha, &hb, &Wish { earliest: 40_000.0, swap: (44_000.0, 80_000.0), parts: true, wild: 0.3, tricks: true, urge: None, recent: Vec::new(), apart_from: None, likes: Default::default() });
         assert!(mix.matched, "{mix:?}");
         let rate = 48_000;
         let mut d = decoder(rate, a);
-        d.obey(Command::Queue { buffer: b, gain: 1.0, duration: 0.0, mix: Some(Mixed { mix: mix.clone(), tone: (0.0, 0.0), trim: 0.0 }) });
+        d.obey(Command::Queue { buffer: b, gain: 1.0, duration: 0.0, mix: Some(Mixed { mix: mix.clone(), tone: (0.0, 0.0), trim: 0.0, parts: Default::default() }) });
         let out = play(&mut d, 105.0);
         keep("matched", &out, rate);
         // the speaker is told the very frame the next song takes over, and where in it that is
@@ -1023,9 +1291,9 @@ mod tests {
         let quiet: Vec<f32> = made_up(44_100, 130.0, 110.0, 58.27, 0.0).iter().map(|s| s * 0.6).collect();
         let (a, b) = (wav(&made_up(48_000, 120.0, 110.0, 55.0, 0.0), 48_000), wav(&quiet, 44_100));
         let (ours, theirs) = (500.0, 60_000.0 / 130.0);
-        let mix = Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: false, out_start: ours * 64.0, out_beat: ours, in_cue: theirs * 64.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0 };
+        let mix = Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: false, out_start: ours * 64.0, out_beat: ours, in_cue: theirs * 64.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0 };
         let mut d = decoder(48_000, a);
-        d.obey(Command::Queue { buffer: b, gain: 1.0, duration: 0.0, mix: Some(Mixed { mix, tone: (0.0, 0.0), trim: 4.4 }) });
+        d.obey(Command::Queue { buffer: b, gain: 1.0, duration: 0.0, mix: Some(Mixed { mix, tone: (0.0, 0.0), trim: 4.4, parts: Default::default() }) });
         let out = play(&mut d, 75.0);
         keep("seamless", &out, 48_000);
         let swap = d.shared.switch_at.load(Ordering::Acquire) as usize;
@@ -1039,11 +1307,83 @@ mod tests {
     }
 
     #[test]
+    fn a_seek_lands_on_the_very_frame() {
+        use crate::dj::hear::tests::made_up;
+        let song = wav(&made_up(44_100, 124.0, 20.0, 55.0, 0.0), 44_100);
+        let all = |from: f64| {
+            let mut s = open(song.clone(), 48_000).unwrap();
+            assert!(from == 0.0 || s.seek(from));
+            let mut out: Vec<f32> = Vec::new();
+            while let Some(more) = s.next_stereo() {
+                assert_eq!(s.at, (from * 48_000.0).round() as u64 + (out.len() + more.len()) as u64 / 2);
+                out.extend(more);
+            }
+            out
+        };
+        let whole = all(0.0);
+        for from in [0.3, 7.123_456, 12.0] {
+            let at = (from * 48_000.0f64).round() as usize * 2;
+            let off = all(from)[4800..96_000].iter().zip(&whole[at + 4800..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 2e-3, "{from}: {off}");
+        }
+    }
+
+    #[test]
+    fn parts_turned_all_the_way_up_are_the_song() {
+        use crate::dj::hear::tests::made_up;
+        use crate::dj::hands::Hands;
+        use crate::dj::moves::Move;
+        let (a, b) = (wav(&made_up(48_000, 125.0, 60.0, 55.0, 0.0), 48_000), wav(&made_up(44_100, 125.0, 70.0, 55.0, 0.0), 44_100));
+        let mix = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: 24_000.0, out_beat: 480.0, in_cue: 26_880.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: Some(Hands::locked(16.0, 8.0, 9.0)), bar: 4.0 };
+        let parts: [PartsSlot; 2] = Default::default();
+        ready_parts(&mix, &parts.each_ref().map(Arc::downgrade), [a.clone(), b.clone()], 48_000);
+        assert!(parts.iter().all(|p| p.get().is_some()));
+        // what plays is left alone before the first part moves
+        let turned = Turned { parts: parts[0].clone(), mix: mix.clone(), incoming: false };
+        let plain = [0.3f32; 256];
+        let mut sound = plain;
+        turned.run(&mut sound, 48_000 * 23, 48_000);
+        assert_eq!(sound, plain);
+        let mut d = decoder(48_000, a);
+        d.obey(Command::Queue { buffer: b, gain: 1.0, duration: 0.0, mix: Some(Mixed { mix, tone: (0.0, 0.0), trim: 0.0, parts }) });
+        let out = play(&mut d, 46.0);
+        keep("parts", &out, 48_000);
+        let level = |secs: usize| 10.0 * (out[secs * 96_000..(secs + 2) * 96_000].iter().map(|s| s * s).sum::<f32>() / 192_000.0).log10();
+        assert!((22..36).all(|s| (level(s) - level(20)).abs() < 2.5), "{:?}", (20..38).map(level).collect::<Vec<_>>());
+        assert!(d.blend.is_none() && d.current.as_ref().unwrap().turned.is_none());
+    }
+
+    #[test]
+    fn a_line_laid_over_a_song_keeps_to_its_beat() {
+        use crate::dj::hear::tests::made_up;
+        let song = wav(&made_up(48_000, 125.0, 60.0, 55.0, 0.0), 48_000);
+        let plain = play(&mut decoder(48_000, song.clone()), 30.0);
+        let parts: PartsSlot = Default::default();
+        // drums of a song a little slower, for two bars twice
+        let other = wav(&made_up(44_100, 120.0, 60.0, 55.0, 0.0), 44_100);
+        let extra = Extra { kind: Kind::Drums, at: 19_200.0, beat: 480.0, from: 20_000.0, from_beat: 500.0, beats: 8, times: 2, shift: 0 };
+        let over = make_over(other, &extra, 48_000, 0.0, Arc::downgrade(&parts)).unwrap();
+        assert_eq!(over.sound.len() / 2, 48_000 * 480 / 1000 * 16);
+        let mut d = decoder(48_000, song);
+        d.obey(Command::Over(over));
+        let out = play(&mut d, 30.0);
+        keep("over", &out, 48_000);
+        let apart = |from: f64, to: f64| ((from * 48_000.0) as usize..(to * 48_000.0) as usize).map(|i| (out[i * 2] - plain[i * 2]).abs()).fold(0.0, f32::max);
+        assert!(apart(1.0, 19.1) < 1e-3 && apart(27.0, 29.0) < 1e-3 && apart(21.5, 25.0) > 0.02, "{} {} {}", apart(1.0, 19.1), apart(27.0, 29.0), apart(21.5, 25.0));
+        assert!(d.overs.is_empty());
+        // the mix it was for being called off takes it away before it's heard
+        d.overs.push(Over { at: 48_000.0 * 40.0, sound: vec![0.5; 9600], until: Arc::downgrade(&parts) });
+        drop(parts);
+        play(&mut d, 0.1);
+        assert!(d.overs.is_empty());
+    }
+
+    #[test]
     fn a_build_up_lets_go_into_the_same_song() {
         use crate::dj::hear::tests::made_up;
         let song = made_up(48_000, 125.0, 60.0, 55.0, 0.0);
         let mut d = decoder(48_000, wav(&song, 48_000));
-        d.obey(Command::BuildUp { at: 480.0 * 40.0, beat: 480.0 });
+        d.obey(Command::BuildUp { at: 480.0 * 40.0, beat: 480.0, bar: 4.0 });
         let out = play(&mut d, 60.0);
         keep("build", &out, 48_000);
         // before it and well after it the song is exactly itself, at the same moment
@@ -1060,11 +1400,11 @@ mod tests {
         use crate::dj::hear::tests::made_up;
         use crate::dj::moves::Move;
         let songs = || (wav(&made_up(48_000, 125.0, 60.0, 55.0, 0.0), 48_000), wav(&made_up(48_000, 125.0, 70.0, 55.0, 0.0), 48_000));
-        let mix = Mix { mv: Move::BassSwap, length: 16.0, swap: 8.0, quick: false, out_start: 9_600.0, out_beat: 480.0, in_cue: 19_200.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0 };
+        let mix = Mix { mv: Move::BassSwap, length: 16.0, swap: 8.0, quick: false, out_start: 9_600.0, out_beat: 480.0, in_cue: 19_200.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0 };
         for (until, next_is_on) in [(11.0, false), (15.0, true)] {
             let (a, b) = songs();
             let mut d = decoder(48_000, a.clone());
-            d.obey(Command::Queue { buffer: b.clone(), gain: 1.0, duration: 0.0, mix: Some(Mixed { mix: mix.clone(), tone: (0.0, 0.0), trim: 0.0 }) });
+            d.obey(Command::Queue { buffer: b.clone(), gain: 1.0, duration: 0.0, mix: Some(Mixed { mix: mix.clone(), tone: (0.0, 0.0), trim: 0.0, parts: Default::default() }) });
             play(&mut d, until);
             assert!(d.blend.is_some());
             d.obey(Command::Seek(2.0, None));
@@ -1076,6 +1416,23 @@ mod tests {
         }
     }
 
+    // what's heard in real files, their paths split by | in MOCHY_DJ_SONGS
+    #[test]
+    #[ignore = "needs songs"]
+    fn what_real_songs_are() {
+        for path in std::env::var("MOCHY_DJ_SONGS").unwrap().split('|') {
+            let buffer = StreamBuffer::from_file(path.into()).unwrap();
+            let Some(h) = listen(buffer.clone()) else { continue };
+            let guess = h.vocal.iter().filter(|v| **v > 0.4).count();
+            let h = if std::env::var("VOICE").is_ok() { listen_voice(buffer, &h).unwrap() } else { h };
+            let row = |v: &[bool]| v.iter().map(|b| if *b { '#' } else { '.' }).collect::<String>();
+            println!("{}\n  {:?} bpm sure {:.2}, in {}, music {:.0}-{:.0} of {:.0} s, sung {} s, first guess {guess}", path.rsplit('/').next().unwrap(), h.bpm, h.sure, h.meter(), h.starts_ms / 1000.0, h.ends_ms / 1000.0, h.length_ms / 1000.0, h.vocal.iter().filter(|v| **v > 0.4).count());
+            if std::env::var("VOICE").is_ok() {
+                println!("  voice {}\n  bare  {}", h.vocal.iter().map(|v| char::from(b'0' + (v * 9.0) as u8)).collect::<String>(), row(&h.bare));
+            }
+        }
+    }
+
     // whole sets from real files the way the app would play them, kept to listen to and measure
     #[test]
     #[ignore = "needs songs, their paths split by | in MOCHY_DJ_SONGS, and a folder in MOCHY_KEEP_MIX"]
@@ -1084,7 +1441,7 @@ mod tests {
         let paths: Vec<String> = std::env::var("MOCHY_DJ_SONGS").unwrap().split('|').map(String::from).collect();
         let tricks = std::env::var("MOCHY_DJ_TRICKS").is_ok();
         let songs: Vec<_> = paths.iter().map(|p| StreamBuffer::from_file(p.into()).unwrap()).collect();
-        let heard: Vec<Arc<Heard>> = songs.iter().map(|s| Arc::new(listen(s.clone()).unwrap())).collect();
+        let heard: Vec<Arc<Heard>> = songs.iter().map(|s| { let h = listen(s.clone()).unwrap(); Arc::new(if std::env::var("VOICE").is_ok() { listen_voice(s.clone(), &h).unwrap() } else { h }) }).collect();
         let mut d = decoder(48_000, songs[0].clone());
         // evened out by their own loudness first, as the player does
         let gain = |h: &Heard| 10f32.powf((-17.0 - h.loud_db).clamp(-12.0, 9.0) / 20.0);
@@ -1095,8 +1452,8 @@ mod tests {
             let a = &heard[now];
             let from = (landed + 62_000.0).min(a.ends_ms - 9000.0);
             let soonest = (from - 55_000.0).max(landed) + 1300.0;
-            let wish = Wish { earliest: soonest, swap: (from, (landed + 114_000.0).max(from + 8000.0).min(a.ends_ms - 1000.0)), parts: true, wild: 0.6, tricks, urge: None, recent: recent.clone() };
-            let energy = arc((played / 3_600_000.0) as f32, 0.6);
+            let wish = Wish { earliest: soonest, swap: (from, (landed + 114_000.0).max(from + 8000.0).min(a.ends_ms - 1000.0)), parts: true, wild: 0.6, tricks, urge: None, recent: recent.clone(), apart_from: std::env::var("MOCHY_DJ_WHOLE").is_err().then_some(0.0), likes: Default::default() };
+            let energy = arc((played / 3_600_000.0) as f32, 0.6, &[]);
             let t = std::time::Instant::now();
             let pool: Vec<(Arc<Heard>, f32)> = left.iter().take(8).map(|i| (heard[*i].clone(), 0.0)).collect();
             let (at, mix) = choose(a, &pool, energy, &wish).unwrap();
@@ -1105,9 +1462,13 @@ mod tests {
             let took = t.elapsed().as_millis();
             let level = mix.level + 20.0 * (gain(a) / gain(b)).log10();
             played += mix.swap_at() - landed;
-            println!("MIX {}", serde_json::json!({"out": paths[now], "inc": paths[next], "mv": format!("{:?}", mix.mv), "length": mix.length, "swap": mix.swap, "out_start": mix.out_start, "out_beat": mix.out_beat, "in_cue": mix.in_cue, "in_beat": mix.in_beat, "matched": mix.matched, "part": mix.part, "shift": mix.shift, "eased": mix.out_speed, "hold": mix.hold, "ride": mix.ride, "level": mix.level, "bpm": [a.bpm, b.bpm], "sure": [a.sure, b.sure], "took": took, "stay": mix.swap_at() - landed, "knobs": (0..=(mix.length as usize + 8)).map(|q| { let (x, y) = (mix.knobs(false, q as f32), mix.knobs(true, q as f32)); [x.gain * x.mid, y.gain * y.mid] }).collect::<Vec<_>>()}));
+            println!("MIX {}", serde_json::json!({"out": paths[now], "inc": paths[next], "mv": format!("{:?}", mix.mv), "length": mix.length, "swap": mix.swap, "out_start": mix.out_start, "out_beat": mix.out_beat, "in_cue": mix.in_cue, "in_beat": mix.in_beat, "matched": mix.matched, "part": mix.part, "shift": mix.shift, "eased": mix.out_speed, "hold": mix.hold, "hands": format!("{:?}", mix.hands), "ride": mix.ride, "level": mix.level, "bpm": [a.bpm, b.bpm], "sure": [a.sure, b.sure], "took": took, "stay": mix.swap_at() - landed, "knobs": (0..=(mix.length as usize + 8)).map(|q| { let (x, y) = (crate::dj::plan::heard_of(&mix, false, q as f32), crate::dj::plan::heard_of(&mix, true, q as f32)); [x[1], y[1]] }).collect::<Vec<_>>()}));
             (landed, recent) = (mix.in_cue, [recent, vec![mix.mv]].concat());
-            d.obey(Command::Queue { buffer: songs[next].clone(), gain: gain(b), duration: 0.0, mix: Some(Mixed { mix, tone: tone(b), trim: level.clamp(-6.0, 6.0) }) });
+            let parts: [PartsSlot; 2] = Default::default();
+            if mix.hands.is_some() {
+                ready_parts(&mix, &parts.each_ref().map(Arc::downgrade), [songs[now].clone(), songs[next].clone()], 48_000);
+            }
+            d.obey(Command::Queue { buffer: songs[next].clone(), gain: gain(b), duration: 0.0, mix: Some(Mixed { mix, tone: tone(b), trim: level.clamp(-6.0, 6.0), parts }) });
             while d.queued.is_some() || d.blend.as_ref().is_some_and(|b| !b.marked) {
                 let part = play(&mut d, 0.01);
                 assert!(!part.is_empty());

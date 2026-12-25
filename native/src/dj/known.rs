@@ -1,0 +1,144 @@
+// what the dj keeps between nights: how each song sounds, so none is listened to twice, and what the person it plays for likes
+
+use super::hear::Heard;
+use super::plan::Mix;
+use super::split::{DRUMS, VOICE};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+// goes up whenever the listening changes, so songs are heard afresh
+const VERSION: u32 = 1;
+const KEPT: usize = 800;
+
+fn folder() -> PathBuf {
+    mochy_core::profiles::base_dir().join("dj")
+}
+
+fn file(folder: &Path, id: &str) -> PathBuf {
+    // a song on this device has its path in its name
+    let name: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '.' }).collect();
+    let name = if name.len() > 80 { format!("{}{:x}", &name[name.len() - 60..], id.bytes().fold(5381u64, |h, b| h.wrapping_mul(33) ^ u64::from(b))) } else { name };
+    folder.join(format!("heard-{VERSION}")).join(name + ".json")
+}
+
+pub fn heard(id: &str) -> Option<Heard> {
+    serde_json::from_slice(&std::fs::read(file(&folder(), id)).ok()?).ok()
+}
+
+pub fn keep(id: &str, heard: &Heard) {
+    keep_in(&folder(), id, heard);
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    let half = path.with_extension("part");
+    // losing one only means listening again
+    let _ = path.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(&half, bytes).and_then(|()| std::fs::rename(&half, path));
+}
+
+fn keep_in(folder: &Path, id: &str, heard: &Heard) {
+    let path = file(folder, id);
+    if let Ok(bytes) = serde_json::to_vec(heard) {
+        write(&path, &bytes);
+    }
+    let Some(all) = path.parent().and_then(|p| std::fs::read_dir(p).ok()) else { return };
+    let mut all: Vec<_> = all.flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+    if all.len() > KEPT {
+        all.sort();
+        all[..all.len() - KEPT].iter().for_each(|(_, old)| drop(std::fs::remove_file(old)));
+    }
+}
+
+// what's liked, learned from what's skipped, stayed with and called fire
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Taste {
+    songs: HashMap<String, f32>,
+    artists: HashMap<String, f32>,
+    pub blends: Blends,
+}
+
+// the kinds of hand-over, each liked from -1 to 1
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blends {
+    pub long: f32,
+    // one song's voice carried over the other's beat
+    pub voice_over: f32,
+    // the next song's pitch moved to fit
+    pub moved: f32,
+}
+
+// how much a hand-over is of each kind, -1 to 1
+fn kinds(mix: &Mix) -> Blends {
+    let over = mix.hands.map_or(0.0, |h| (0..mix.length as usize).filter(|b| h.gains(false, *b as f32)[VOICE] > 0.7 && h.gains(true, *b as f32)[DRUMS] > 0.7).count() as f32 / mix.length);
+    Blends { long: if mix.length > 40.0 { 1.0 } else if mix.length > 20.0 { 0.0 } else { -1.0 }, voice_over: (over * 4.0 - 1.0).clamp(-1.0, 1.0), moved: if mix.shift == 0 { -1.0 } else { 1.0 } }
+}
+
+impl Blends {
+    pub fn like(&self, mix: &Mix) -> f32 {
+        let k = kinds(mix);
+        0.3 * (self.long * k.long + self.voice_over * k.voice_over + self.moved * k.moved)
+    }
+}
+
+impl Taste {
+    pub fn read() -> Self {
+        std::fs::read(folder().join("taste.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            write(&folder().join("taste.json"), &bytes);
+        }
+    }
+
+    // a word about a song, which says a little about who made it too
+    pub fn song(&mut self, id: &str, artist: Option<&str>, how: f32) {
+        let nudge = |held: &mut f32, by: f32| *held = (*held * 0.95 + by).clamp(-2.0, 2.0);
+        nudge(self.songs.entry(id.into()).or_default(), how);
+        if let Some(artist) = artist {
+            nudge(self.artists.entry(artist.to_lowercase()).or_default(), how * 0.3);
+        }
+    }
+
+    pub fn blend(&mut self, mix: &Mix, how: f32) {
+        let k = kinds(mix);
+        for (held, kind) in [(&mut self.blends.long, k.long), (&mut self.blends.voice_over, k.voice_over), (&mut self.blends.moved, k.moved)] {
+            *held = (*held + kind * how * 0.2).clamp(-1.0, 1.0);
+        }
+    }
+
+    // -1 to 1
+    pub fn of(&self, id: &str, artist: Option<&str>) -> f32 {
+        let artist = artist.and_then(|a| self.artists.get(&a.to_lowercase())).copied().unwrap_or(0.0);
+        (self.songs.get(id).copied().unwrap_or(0.0) + artist).tanh()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn songs_heard_once_are_known_and_taste_moves_both_ways() {
+        let dir = std::env::temp_dir().join(format!("hummoth-dj-{}", std::process::id()));
+        let heard = Heard { length_ms: 1234.5, bpm: Some(99.5), bare: vec![true, false], sound: vec![Default::default(); 3], ..Heard::default() };
+        let id = "local:/music/a b/ਗੀਤ.mp3";
+        keep_in(&dir, id, &heard);
+        let again: Heard = serde_json::from_slice(&std::fs::read(file(&dir, id)).unwrap()).unwrap();
+        assert_eq!(again, heard);
+        assert_ne!(file(&dir, "a"), file(&dir, "b"));
+        let _ = std::fs::remove_dir_all(dir);
+
+        let mut taste = Taste::default();
+        taste.song("a", Some("Asha"), 1.0);
+        taste.song("b", None, -1.0);
+        assert!(taste.of("a", Some("asha")) > 0.7 && taste.of("b", None) < -0.7);
+        // another song by someone who is liked gets a little of it
+        assert!((0.1..0.5).contains(&taste.of("c", Some("ASHA"))) && taste.of("c", None) == 0.0);
+        let back: Taste = serde_json::from_str("{}").unwrap();
+        assert_eq!(back, Taste::default());
+    }
+}

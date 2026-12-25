@@ -33,12 +33,15 @@ pub struct Beat {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Heard {
     pub length_ms: f64,
     pub bpm: Option<f32>,
     // how sure the tempo is, nothing is beat-matched to it below 0.35
     pub sure: f32,
     pub beats: Vec<f64>,
+    // beats in a bar, 3 for a waltz or a dadra, and 0 or 4 for everything else
+    pub meter: usize,
     // the beats that start a bar, then the bars that start a section
     pub bars: Vec<usize>,
     pub sections: Vec<usize>,
@@ -54,6 +57,10 @@ pub struct Heard {
     pub energy: Vec<f32>,
     pub bass: Vec<f32>,
     pub vocal: Vec<f32>,
+    // whether that came from the voice itself, and isn't the first guess
+    pub voiced: bool,
+    // the seconds with nothing to dance to: silence, clapping, or someone only talking
+    pub bare: Vec<bool>,
     // the song as a whole, 0 to 1
     pub drive: f32,
     pub dance: f32,
@@ -78,6 +85,46 @@ impl Grid {
 }
 
 impl Heard {
+    pub fn meter(&self) -> usize {
+        if self.meter == 3 { 3 } else { 4 }
+    }
+
+    // what the model heard put in place of the first guess at where it's sung
+    pub fn with_voice(mut self, vocal: Vec<f32>, bare: &[bool]) -> Self {
+        (self.vocal, self.voiced) = (vocal, true);
+        self.hook = hooks(&self.bars, &self.beats, &self.sound, &self.vocal);
+        self.bare.iter_mut().zip(bare).for_each(|(a, b)| *a |= b);
+        self.trim();
+        self
+    }
+
+    // a song starts and ends with its music, whatever is said or clapped around it
+    fn trim(&mut self) {
+        // a breath between two phrases isn't a hole
+        let mut at = 0;
+        while at < self.bare.len() {
+            let long = self.bare[at..].iter().take_while(|b| **b).count();
+            if long < 3 {
+                self.bare[at..at + long].fill(false);
+            }
+            at += long.max(1);
+        }
+        let Some(first) = self.bare.iter().position(|b| !b) else { return };
+        let last = self.bare.iter().rposition(|b| !b).unwrap_or(first) + 1;
+        if first > 0 {
+            self.starts_ms = self.starts_ms.max(first as f64 * 1000.0);
+        }
+        if last < self.bare.len() {
+            self.ends_ms = self.ends_ms.min(last as f64 * 1000.0);
+        }
+    }
+
+    // where the music next stops between two moments
+    pub fn stops(&self, from: f64, to: f64) -> Option<f64> {
+        let at = |ms: f64| ((ms.max(0.0) / 1000.0) as usize).min(self.bare.len());
+        self.bare[at(from)..at(to).max(at(from))].iter().position(|b| *b).map(|i| (at(from) + i) as f64 * 1000.0)
+    }
+
     pub fn steady(&self) -> bool {
         self.bpm.is_some() && self.sure >= 0.35 && self.beats.len() >= 16
     }
@@ -375,7 +422,7 @@ impl Listener {
         self.frames.onset = onset;
         let f = &self.frames;
         let beat_frames: Vec<usize> = beats.iter().map(|b| ms_to_frame(*b, f.rms.len())).collect();
-        let (bars, sections) = bars::find(&beat_frames, f);
+        let (meter, bars, sections) = bars::find(&beat_frames, f);
         let sound = self.sounds(&beats, &beat_frames);
         let (key, key_sure) = key_of(&self.chroma);
         let length_ms = self.total as f64 * 1000.0 / f64::from(RATE);
@@ -406,9 +453,14 @@ impl Listener {
         let overall = (f.onset.iter().sum::<f32>() / f.onset.len() as f32).max(1e-4);
         let pulse = if beats.is_empty() { 0.0 } else { ((on_beat / overall - 1.0) / 3.0).clamp(0.0, 1.0) };
         let sure = tempo.map_or(0.0, |t| t.1);
+        // clapping is as loud as music, but it's noise from end to end with no bass under it
+        let tonal: Vec<f32> = (0..seconds).map(|s| mean(&self.tonal, s)).collect();
+        let bare = (0..seconds).map(|s| db[s] < peak - 32.0 || tonal[s] < 0.5 && mean(&f.low, s) < 0.04).collect();
         let vocal = self.voices(seconds);
         let hook = hooks(&bars, &beats, &sound, &vocal);
-        Some(Heard {
+        let mut heard = Heard {
+            meter,
+            bare,
             sound,
             hook,
             length_ms,
@@ -425,12 +477,15 @@ impl Listener {
             bass_weight: of_loud(&bass),
             brightness: of_loud(&bright),
             vocal,
+            voiced: false,
             loud_db,
             peak_db: peak,
             beats,
             energy,
             bass,
-        })
+        };
+        heard.trim();
+        Some(heard)
     }
 
     // a good guess at where someone sings, from how much steady tone sits where voices do
@@ -550,21 +605,32 @@ fn tempo(onset: &[f32]) -> Option<(f32, f32)> {
         let (at, reach) = (lag * beats, beats / 2);
         (at - reach..=at + reach).fold((at, 0.0), |a, i| if alike[i] > a.1 { (i, alike[i]) } else { a })
     };
+    // counted in fours, and in threes, which has to be clearly better since a song with a kick on every beat fits both
+    // and each beat of three has to be there, or it's only a syncopated bar of four cut in three
+    let ways = |lag: usize| {
+        let one = 0.6 * near(lag, 1).1;
+        let three = near(lag, 3).1;
+        (one + 0.8 * near(lag, 2).1 + near(lag, 4).1 + 0.8 * near(lag, 8).1, if one > 0.36 * three { 0.95 * (one + 1.3 * three + 1.3 * near(lag, 6).1) } else { 0.0 })
+    };
     let score = |lag: usize| {
-        let matches = 0.6 * near(lag, 1).1 + 0.8 * near(lag, 2).1 + near(lag, 4).1 + 0.8 * near(lag, 8).1;
-        matches * (-0.5 * ((60.0 * FPS / lag as f32 / 120.0).log2() / 0.9).powi(2)).exp()
+        let (fours, threes) = ways(lag);
+        fours.max(threes) * (-0.5 * ((60.0 * FPS / lag as f32 / 120.0).log2() / 0.9).powi(2)).exp()
     };
     let best = (shortest..=longest).max_by(|a, b| score(*a).total_cmp(&score(*b)))?;
     if score(best) <= 0.0 {
         return None;
     }
-    // a bar later is four times as exact as a beat later
-    let (at, bar) = near(best, 4);
-    let mut bpm = 240.0 * FPS / (at as f32 + between(alike[at - 1], alike[at], alike[at + 1]));
-    while bpm < 78.0 {
+    let (fours, threes) = ways(best);
+    let threes = threes > fours;
+    // a bar later is three or four times as exact as a beat later
+    let count = if threes { 3 } else { 4 };
+    let (at, bar) = near(best, count);
+    let mut bpm = count as f32 * 60.0 * FPS / (at as f32 + between(alike[at - 1], alike[at], alike[at + 1]));
+    // half or double the beat would no longer land on every bar of three
+    while bpm < 78.0 && !threes {
         bpm *= 2.0;
     }
-    while bpm > 168.0 {
+    while bpm > 168.0 && !threes {
         bpm /= 2.0;
     }
     let mean = alike[shortest..=longest].iter().sum::<f32>() / (longest - shortest + 1) as f32;
@@ -639,6 +705,11 @@ pub(crate) mod tests {
 
     // a made-up dance track: kick on every beat, clap on two and four, hats, a bass note and a chord that change each bar, with a quiet intro and a break
     pub fn made_up(rate: u32, bpm: f64, secs: f64, root: f64, offset: f64) -> Vec<f32> {
+        made_up_in(4, rate, bpm, secs, root, offset)
+    }
+
+    // the same counted in threes, low on the one and high on the others
+    pub fn made_up_in(meter: usize, rate: u32, bpm: f64, secs: f64, root: f64, offset: f64) -> Vec<f32> {
         let beat = 60.0 / bpm;
         let mut noise = 12345u32;
         (0..(secs * f64::from(rate)) as usize)
@@ -649,7 +720,7 @@ pub(crate) mod tests {
                 }
                 let n = (t / beat) as usize;
                 let into = t - n as f64 * beat;
-                let bar = n / 4;
+                let bar = n / meter;
                 let full = bar >= 8 && !(24..32).contains(&bar);
                 noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 let hiss = f64::from(noise >> 9) / 4_194_304.0 - 1.0;
@@ -660,9 +731,10 @@ pub(crate) mod tests {
                 let chord = tone(hz * 4.0) + tone(hz * 4.0 * 2f64.powf(third / 12.0)) + tone(hz * 4.0 * 2f64.powf(7.0 / 12.0));
                 let mut out = 0.05 * chord;
                 if full {
-                    out += 0.5 * (-into * 18.0).exp() * (std::f64::consts::TAU * (50.0 * into + 6.0 * (1.0 - (-into * 40.0).exp()))).sin();
+                    let kick = if meter == 4 || n % meter == 0 { 0.5 } else { 0.0 };
+                    out += kick * (-into * 18.0).exp() * (std::f64::consts::TAU * (50.0 * into + 6.0 * (1.0 - (-into * 40.0).exp()))).sin();
                     out += 0.16 * tone(hz);
-                    if n % 2 == 1 {
+                    if if meter == 4 { n % 2 == 1 } else { n % meter != 0 } {
                         out += 0.22 * (-into * 25.0).exp() * hiss;
                     }
                 }
@@ -750,5 +822,29 @@ pub(crate) mod tests {
         let mut silent = Listener::default();
         silent.feed(&vec![0.0; RATE as usize * 20]);
         assert!(!silent.finish().unwrap().steady());
+    }
+
+    #[test]
+    fn a_waltz_is_counted_in_threes_and_a_beat_in_fours() {
+        for (bpm, meter) in [(96.0, 3), (140.0, 3), (150.0, 3), (96.0, 4), (124.0, 4), (150.0, 4)] {
+            let mut listener = Listener::default();
+            listener.feed(&made_up_in(meter, RATE, bpm, 90.0, 55.0, 0.1));
+            let h = listener.finish().unwrap();
+            assert_eq!(h.meter(), meter, "{bpm} in {meter} heard at {:?}", h.bpm);
+            assert!((h.bpm.unwrap() - bpm as f32).abs() < 1.0, "{bpm} in {meter}: {:?}", h.bpm);
+            let bar = 60_000.0 / bpm * meter as f64;
+            let ones = h.bar_starts().iter().filter(|b| { let x = (*b - 100.0).rem_euclid(bar); x.min(bar - x) < 60.0 }).count();
+            assert!(ones * 10 > h.bars.len() * 8, "{bpm} in {meter}: {ones} of {}", h.bars.len());
+        }
+    }
+
+    #[test]
+    fn holes_and_talk_are_left_out() {
+        let bare = |on: &[std::ops::Range<usize>]| (0..60).map(|s| on.iter().any(|r| r.contains(&s))).collect::<Vec<_>>();
+        let h = Heard { length_ms: 60_000.0, ends_ms: 60_000.0, bare: vec![false; 60], ..Heard::default() }.with_voice(vec![0.0; 60], &bare(&[0..8, 20..21, 30..36, 50..60]));
+        assert_eq!((h.starts_ms, h.ends_ms), (8000.0, 50_000.0));
+        // one quiet second is only a breath
+        assert_eq!(h.stops(10_000.0, 28_000.0), None);
+        assert_eq!(h.stops(10_000.0, 45_000.0), Some(30_000.0));
     }
 }
