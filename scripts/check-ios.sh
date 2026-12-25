@@ -25,7 +25,7 @@ xcrun simctl boot "$PHONE"
 xcrun simctl bootstatus "$PHONE" >/dev/null
 xcrun simctl install "$PHONE" "$OUT/Hummoth.app"
 xcrun simctl launch --console-pty "$PHONE" "$ID" >"$OUT/said.txt" 2>&1 &
-for at in 10 20 40; do
+for at in 6 12 20; do
   sleep "$at"
   xcrun simctl io "$PHONE" screenshot "$OUT/after-$at.png" >/dev/null 2>&1
 done
@@ -34,7 +34,7 @@ echo "--- what the app said"
 head -c 6000 "$OUT/said.txt"
 echo
 # a page of one flat colour squeezes down to almost nothing, and one with words and buttons on it doesn't
-sips -Z 400 -s format jpeg -s formatOptions 60 "$OUT/after-40.png" --out "$OUT/last.jpg" >/dev/null
+sips -Z 400 -s format jpeg -s formatOptions 60 "$OUT/after-20.png" --out "$OUT/last.jpg" >/dev/null
 SIZE=$(wc -c <"$OUT/last.jpg")
 echo "--- picture ($SIZE bytes)"
 base64 -i "$OUT/last.jpg" | fold -w 200

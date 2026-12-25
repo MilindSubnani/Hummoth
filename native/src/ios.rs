@@ -155,6 +155,11 @@ thread_local! {
     static SCREEN: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
 }
 
+extern "C" {
+    // it has to be the system's own copy, since run loops know it by where it is and not by what it says
+    static NSRunLoopCommonModes: &'static NSString;
+}
+
 // has the screen itself say when each frame is due, since asking uikit to redraw paints a hidden full screen picture every time and keeps no beat
 pub fn start_screen_clock(wake: Wake) {
     let clock = ScreenClock::alloc().set_ivars(wake);
@@ -163,7 +168,7 @@ pub fn start_screen_clock(wake: Wake) {
         let link: Retained<AnyObject> = msg_send![class!(CADisplayLink), displayLinkWithTarget: &*clock, selector: sel!(tick:)];
         let _: () = msg_send![&*link, setPreferredFrameRateRange: FrameRates { least: 60.0, most: 120.0, wanted: 120.0 }];
         let main: Retained<AnyObject> = msg_send![class!(NSRunLoop), mainRunLoop];
-        let _: () = msg_send![&*link, addToRunLoop: &*main, forMode: &*NSString::from_str("kCFRunLoopCommonModes")];
+        let _: () = msg_send![&*link, addToRunLoop: &*main, forMode: NSRunLoopCommonModes];
         SCREEN.with(|kept| *kept.borrow_mut() = Some(link));
     }
 }
