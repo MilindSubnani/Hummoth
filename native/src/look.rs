@@ -137,7 +137,7 @@ impl Look {
             let page = if c.a < 0.98 { self.deep } else { page };
             page.lerp(card, v / CARD)
         } else {
-            card.lerp(self.ink, ((v - CARD) / (1.0 - CARD)))
+            card.lerp(self.ink, (v - CARD) / (1.0 - CARD))
         };
         // frosted panels had what was behind them blurred, and nothing blurs now, so they're solid
         out.a = if (0.045..0.09).contains(&v) && c.a >= 0.6 { 1.0 } else { c.a };

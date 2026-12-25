@@ -431,8 +431,8 @@ impl Shell {
             .collect();
         let (tell, choice) = channel();
         std::thread::spawn(move || {
-            let best = options.into_iter().map(|(id, h, extra)| (plan::follows(&out, &h, energy, wish.tricks) + extra, id, h)).max_by(|a, b| a.0.total_cmp(&b.0));
-            let _ = tell.send(best.map(|(_, id, h)| (id, plan::plan(&out, &h, &wish))));
+            let songs: Vec<(Arc<Heard>, f32)> = options.iter().map(|(_, h, extra)| (h.clone(), *extra)).collect();
+            let _ = tell.send(plan::choose(&out, &songs, energy, &wish).map(|(at, mix)| (options[at].0.clone(), mix)));
         });
         self.dj.planning = Some(choice);
     }
@@ -449,9 +449,7 @@ impl Shell {
         // a song that comes without youtube's own measure is evened out by what was heard, which reads about a db over it
         let loudness = self.settings.normalize_volume.then(|| song.loudness_db.unwrap_or(f64::from(heard.loud_db) + 13.0));
         self.queued_stream_meta = Some(song.meta);
-        // the two are brought level where they meet
-        let level = self.dj.song.as_ref().and_then(|s| self.dj.of(s)).map_or(0.0, |ours| ours.level_around(mix.swap_at(), 12_000.0) - heard.level_around(mix.in_cue + 3000.0, 12_000.0));
-        self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard), level);
+        self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard));
         self.play.queued_id = Some(id.clone());
         self.dj.next = Some(Next { id, mix });
     }
@@ -472,7 +470,7 @@ impl Shell {
         self.dj.on = true;
         self.dj.song = Some(now.id.clone());
         self.dj.shelf.insert(next.id.clone(), Playable { buffer: StreamBuffer::new(), duration: None, loudness_db: None, meta: Default::default() });
-        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0 } });
+        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0 } });
         self.current = Some(now.clone());
         self.queue = songs;
     }
@@ -737,7 +735,7 @@ mod tests {
             }
             done(shell)
         };
-        let song = |n: usize| -> SongItem { serde_json::from_value(json!({ "id": format!("{n}aaaaaaaaaa"), "title": format!("Song {n}"), "artists": [], "duration": 60, "thumbnail": "" })).unwrap() };
+        let song = |n: usize| -> SongItem { serde_json::from_value(json!({ "id": format!("{n}aaaaaaaaaa"), "title": format!("Song {n}"), "artists": [], "duration": 600, "thumbnail": "" })).unwrap() };
         // song 7 never loads, so the set has to go round it
         shell.dj_with([0, 7, 1, 2, 3, 4, 5].map(song).to_vec());
         assert!(shell.dj.on() && run(&mut shell, 40.0, &|s| s.dj.next.is_some()), "nothing was planned: heard {:?}", shell.dj.heard.keys());

@@ -117,8 +117,8 @@ pub struct Side {
     echo_tone: [f32; 2],
     echo_low: [f32; 2],
     room: Room,
-    // gliding toward each block's knobs: gain, low, mid, echo, reverb, width, noise, pan, high
-    now: Option<[f32; 9]>,
+    // gliding toward each block's knobs: gain, low, mid, echo, reverb, width, noise, pan, high, centre
+    now: Option<[f32; 10]>,
     pub peak: f32,
     duck: f32,
 }
@@ -184,7 +184,7 @@ impl Side {
 
     fn block(&mut self, sound: &mut [f32], beat: f32, beat_frames: f32, partner: f32, dry: f32, k: &Knobs) {
         let rate = self.rate;
-        let goal = [k.gain, k.low, k.mid, k.echo, k.reverb, k.width, k.noise, k.pan, k.high];
+        let goal = [k.gain, k.low, k.mid, k.echo, k.reverb, k.width, k.noise, k.pan, k.high, k.centre];
         let mut now = self.now.unwrap_or(goal);
         let glide = 4.0 * 2.0 / sound.len() as f32;
         let hz = 20.0 * 10f32.powf(k.bass_cut.clamp(0.0, 1.0));
@@ -201,7 +201,7 @@ impl Side {
         if k.noise > 0.0 || now[6] > 1e-4 {
             self.hiss.tune(k.noise_hz, 1.6, rate);
         }
-        let same = matches!((self.deck, k.deck), (Deck::Live, Deck::Live) | (Deck::SpinBack(_), Deck::SpinBack(_)) | (Deck::TapeStop(_), Deck::TapeStop(_))) || matches!((self.deck, k.deck), (Deck::Loop(_, a), Deck::Loop(_, b)) if a == b);
+        let same = matches!((self.deck, k.deck), (Deck::Live, Deck::Live) | (Deck::SpinBack(_), Deck::SpinBack(_)) | (Deck::TapeStop(_), Deck::TapeStop(_))) || matches!((self.deck, k.deck), (Deck::Loop(_, a), Deck::Loop(_, b)) | (Deck::Hold(_, a), Deck::Hold(_, b)) if a == b);
         if !same {
             self.head = self.written as f64 - 1.0;
         }
@@ -213,6 +213,8 @@ impl Side {
         } else {
             None
         };
+        // whole frames, so every time round is the very same sound
+        let hold_frames = if let Deck::Hold(length, mark) = k.deck { Some((f64::from(length * beat_frames).round() as u64, f64::from(mark))) } else { None };
         let echo_frames = ((k.echo_beats * beat_frames) as usize).clamp(32, self.echo.len() - 2);
         // fed so the repeats settle at the song's own level
         let echo_in = (1.0 - k.echo_again * k.echo_again).sqrt();
@@ -229,11 +231,30 @@ impl Side {
             self.history[(self.written & mask) as usize] = plain;
             let live = self.written as f64;
             self.written += 1;
+            // the loop is written over the song in what has gone by, so it can go round for longer than is kept
+            let mut round = None;
+            if let Some((length, mark)) = hold_frames.filter(|(length, _)| (64..mask / 2).contains(length)) {
+                let past = (f64::from(beat) - mark) * f64::from(beat_frames) + n as f64;
+                let back = self.history[((self.written - 1).wrapping_sub(length) & mask) as usize];
+                let seam = 0.006 * f64::from(rate);
+                let left = length as f64 - past;
+                if left <= 0.0 {
+                    round = Some(back);
+                } else if left < seam {
+                    // the end of the first time round leans into what came before its beginning, so the seam can't be heard
+                    let t = (1.0 - left / seam) as f32;
+                    round = Some(std::array::from_fn(|c| plain[c] + (back[c] - plain[c]) * t));
+                }
+                if let Some(again) = round {
+                    self.history[((self.written - 1) & mask) as usize] = again;
+                }
+            }
             for (value, to) in now.iter_mut().zip(goal) {
                 *value += (to - *value) * glide;
             }
             let mut x = match self.deck {
                 Deck::Live => plain,
+                Deck::Hold(..) => round.unwrap_or(plain),
                 Deck::Loop(..) => {
                     let (began, length) = loop_now.unwrap_or((live, 64.0));
                     let phase = (live - began).rem_euclid(length);
@@ -258,15 +279,20 @@ impl Side {
             self.step = self.step.map(|v| v * settle);
             self.left = x;
             self.bass_mix = (self.bass_mix + bass_step).clamp(0.0, 1.0);
+            let bands: [[f32; 3]; 2] = std::array::from_fn(|side| {
+                let v = x[side];
+                if first_ever {
+                    self.high_cut[side].ic[1] = v;
+                    self.low_band[side].ic[1] = v;
+                }
+                let (low, high) = (self.low_band[side].run(v).0, self.high_band[side].run(v).2);
+                [low, v - low - high, high]
+            });
+            let middle = (bands[0][1] + bands[1][1]) * 0.5 * now[9];
             for side in 0..2 {
                 let v = &mut x[side];
-                if first_ever {
-                    self.high_cut[side].ic[1] = *v;
-                    self.low_band[side].ic[1] = *v;
-                }
-                let low = self.low_band[side].run(*v).0;
-                let high = self.high_band[side].run(*v).2;
-                *v = low * now[1] + (*v - low - high) * now[2] + high * now[8];
+                let [low, body, high] = bands[side];
+                *v = low * now[1] + (body - middle) * now[2] + high * now[8];
                 *v = self.low_cut[side].run(*v).2;
                 *v = self.high_cut[side].run(*v).0;
                 let first = self.bass_cut[side][0].run(*v).2;
@@ -493,7 +519,7 @@ impl Tone {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dj::moves::{Move, PICKED};
+    use crate::dj::moves::{Knobs, Move, PICKED};
 
     const RATE: u32 = 48_000;
 
@@ -532,6 +558,38 @@ mod tests {
         let mut plain = Stretch::default();
         let mut chunks = song.chunks(999 * 2).map(<[f32]>::to_vec);
         assert_eq!(plain.pull(20_000, 1.0, 1.0, RATE, || chunks.next()), song[..40_000]);
+    }
+
+    #[test]
+    fn a_held_loop_goes_round_on_the_beat_without_a_seam() {
+        let beat = RATE as f32 * 0.5;
+        // two tones that don't fit the loop, louder as time goes on so each moment can be told from the next
+        let song: Vec<f32> = stereo((0..RATE as usize * 30).map(|i| { let t = i as f32 / RATE as f32; (0.1 + 0.01 * t) * (2.0 * PI * 223.7 * t).sin() }).collect());
+        let mut side = Side::new(RATE);
+        let mut out = song.clone();
+        for (i, chunk) in out.chunks_mut(1024).enumerate() {
+            side.run(chunk, (i * 512) as f32 / beat, beat, 0.0, 0.0, |b| Knobs { deck: if b >= 8.0 { Deck::Hold(8.0, 8.0) } else { Deck::Live }, ..Knobs::default() });
+        }
+        let turn = RATE as usize * 4;
+        let level = |from: usize| out[from * 2..(from + RATE as usize) * 2].iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        // the third and fifth times round are the first again, long after what was kept has been written over
+        for n in [2, 3, 5] {
+            assert!((level(turn * n + 1000) - level(turn + 1000)).abs() < 0.002, "turn {n}");
+        }
+        let jump = (turn * 2..out.len()).step_by(2).map(|i| (out[i] - out[i - 2]).abs()).fold(0.0f32, f32::max);
+        assert!(jump < 0.012, "{jump}");
+    }
+
+    #[test]
+    fn the_singer_steps_back_and_the_band_stays() {
+        let mut side = Side::new(RATE);
+        // one voice in the middle, one instrument only on the left
+        let mut out: Vec<f32> = (0..RATE as usize).flat_map(|i| { let t = i as f32 / RATE as f32; let (v, g) = (0.2 * (2.0 * PI * 700.0 * t).sin(), 0.2 * (2.0 * PI * 990.0 * t).sin()); [v + g, v] }).collect();
+        for chunk in out.chunks_mut(1024) {
+            side.run(chunk, 0.0, 24_000.0, 0.0, 0.0, |_| Knobs { centre: 1.0, ..Knobs::default() });
+        }
+        let of = |hz: f32, side: usize| { let (mut a, mut b) = (0.0, 0.0); for i in 24_000..48_000 { let w = 2.0 * PI * hz * i as f32 / RATE as f32; a += out[i * 2 + side] * w.sin(); b += out[i * 2 + side] * w.cos(); } a.hypot(b) / 12_000.0 };
+        assert!(of(700.0, 0) < 0.04 && of(990.0, 0) > 0.07, "{} {}", of(700.0, 0), of(990.0, 0));
     }
 
     #[test]

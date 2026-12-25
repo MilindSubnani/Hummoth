@@ -14,7 +14,23 @@ pub(super) const FPS: f32 = RATE as f32 / HOP as f32;
 const ONSET_LAG: f32 = FRAME as f32 * 0.27;
 // loudness above which a second counts as music, on the 24 db scale of energy
 const AUDIBLE: f32 = 0.35;
+// a longer look for notes, since the one that finds beats can't tell two low notes apart
+const WIDE: usize = 4096;
+const WIDE_HOP: usize = 1024;
+// where the mixer splits bass, body and air
+const SPLITS: [f32; 2] = [220.0, 2600.0];
 const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+// how one beat sounds, so two moments can be laid side by side before either is played
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Beat {
+    // how much of each note from C there is, one long altogether
+    pub notes: [f32; 12],
+    // the power of its bass, body and air
+    pub power: [f32; 3],
+    // how hard it's hit on each of its four sixteenths, the kick's and then the hats', the song's usual being 1
+    pub hits: [f32; 8],
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Heard {
@@ -26,6 +42,9 @@ pub struct Heard {
     // the beats that start a bar, then the bars that start a section
     pub bars: Vec<usize>,
     pub sections: Vec<usize>,
+    // each beat's sound, and how much each bar is the part people remember, 0 to 1 within the song
+    pub sound: Vec<Beat>,
+    pub hook: Vec<f32>,
     // the root note from C, and whether it's minor
     pub key: Option<(u8, bool)>,
     pub key_sure: f32,
@@ -65,6 +84,26 @@ impl Heard {
 
     pub fn bar_starts(&self) -> Vec<f64> {
         self.bars.iter().map(|b| self.beats[*b]).collect()
+    }
+
+    // the beat nearest a moment
+    pub fn beat_at(&self, ms: f64) -> usize {
+        let after = self.beats.partition_point(|b| *b < ms).min(self.beats.len().saturating_sub(1));
+        let before = after.saturating_sub(1);
+        if self.beats.get(after).is_none_or(|b| (b - ms).abs() < (self.beats[before] - ms).abs()) { after } else { before }
+    }
+
+    // how memorable the bars between two moments are, the middling half with no bars to go by
+    pub fn hook_over(&self, from: f64, to: f64) -> f32 {
+        let at = |ms: f64| self.bars.partition_point(|b| self.beats[*b] < ms - 100.0);
+        let (from, to) = (at(from), at(to).min(self.hook.len()));
+        if from >= to { 0.5 } else { self.hook[from..to].iter().sum::<f32>() / (to - from) as f32 }
+    }
+
+    // the power of its bass, body and air over so many beats from this one
+    pub fn power_over(&self, from: usize, beats: usize) -> [f32; 3] {
+        let span = &self.sound[from.min(self.sound.len())..(from + beats).min(self.sound.len())];
+        std::array::from_fn(|b| span.iter().map(|s| s.power[b]).sum::<f32>() / span.len().max(1) as f32)
     }
 
     // how big a phrase a bar starts (8, 4, 2 or 1 bars), counted from the sections either side
@@ -141,6 +180,10 @@ pub fn key_steps(a: (u8, bool), b: (u8, bool)) -> u32 {
 const BAND_WEIGHTS: [f32; 4] = [1.0, 0.8, 0.55, 0.2];
 
 pub struct Listener {
+    wide: Arc<dyn RealToComplex<f32>>,
+    wide_held: Vec<f32>,
+    // notes and three powers for each longer look
+    looks: Vec<([f32; 12], [f32; 3])>,
     fft: Arc<dyn RealToComplex<f32>>,
     window: Vec<f32>,
     held: Vec<f32>,
@@ -162,13 +205,17 @@ pub struct Listener {
 
 impl Default for Listener {
     fn default() -> Self {
-        let fft = RealFftPlanner::new().plan_fft_forward(FRAME);
+        let mut planner = RealFftPlanner::new();
+        let (fft, wide) = (planner.plan_fft_forward(FRAME), planner.plan_fft_forward(WIDE));
         let hz = |bin: usize| bin as f32 * RATE as f32 / FRAME as f32;
         let band_of: Vec<usize> = (0..BINS).map(|b| [160.0, 600.0, 3000.0].iter().position(|edge| hz(b) < *edge).unwrap_or(3)).collect();
         let mut band_bins = [0.0; 4];
         band_of.iter().skip(1).for_each(|b| band_bins[*b] += 1.0);
         let pitch_of = (0..BINS).map(|b| (55.0..=5000.0).contains(&hz(b)).then(|| ((69.0 + 12.0 * (hz(b) / 440.0).log2()).round() as i32).rem_euclid(12) as usize)).collect();
         Self {
+            wide,
+            wide_held: Vec::new(),
+            looks: Vec::new(),
             window: (0..FRAME).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FRAME - 1) as f32).cos()).collect(),
             held: Vec::new(),
             total: 0,
@@ -201,6 +248,65 @@ impl Listener {
             at += HOP;
         }
         self.held.drain(..at);
+        self.wide_held.extend_from_slice(samples);
+        let mut at = 0;
+        while self.wide_held.len() - at >= WIDE {
+            let look = self.look(at);
+            self.looks.push(look);
+            at += WIDE_HOP;
+        }
+        self.wide_held.drain(..at);
+    }
+
+    // the notes sounding around here and how its power is spread
+    fn look(&self, at: usize) -> ([f32; 12], [f32; 3]) {
+        let mut real: Vec<f32> = self.wide_held[at..at + WIDE].iter().enumerate().map(|(i, v)| v * (0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WIDE as f32).cos())).collect();
+        let mut spectrum = self.wide.make_output_vec();
+        // only fails on wrong lengths, and these are the planner's own
+        let _ = self.wide.process(&mut real, &mut spectrum);
+        let hz = |bin: usize| bin as f32 * RATE as f32 / WIDE as f32;
+        let size: Vec<f32> = spectrum.iter().map(|v| v.norm_sqr()).collect();
+        let mut power = [0.0; 3];
+        size.iter().enumerate().skip(1).for_each(|(b, p)| power[SPLITS.iter().filter(|s| hz(b) >= **s).count()] += p / (WIDE * WIDE) as f32);
+        let mut notes = [0.0; 12];
+        for b in (110.0 / hz(1)) as usize..(2500.0 / hz(1)) as usize {
+            // a note stands up out of what's around it, where drums and hiss lie flat
+            let around = size[b - 8..=b + 8].iter().sum::<f32>() / 17.0;
+            if size[b] > size[b - 1] && size[b] >= size[b + 1] && size[b] > around * 2.0 {
+                let exact = b as f32 + between(size[b - 1].ln(), size[b].ln(), size[b + 1].ln());
+                notes[((69.0 + 12.0 * (hz(1) * exact / 440.0).log2()).round() as i32).rem_euclid(12) as usize] += size[b].sqrt().sqrt();
+            }
+        }
+        (notes, power)
+    }
+
+    // how each beat sounds, from the looks and hits that fall in it
+    fn sounds(&self, beats: &[f64], beat_frames: &[usize]) -> Vec<Beat> {
+        let usual = |v: &[f32]| (v.iter().sum::<f32>() / v.len().max(1) as f32).max(1e-6);
+        let (kick, snap) = (usual(&self.frames.kick), usual(&self.frames.snap));
+        let look_at = |ms: f64| (((ms * f64::from(RATE) / 1000.0 - WIDE as f64 / 2.0) / WIDE_HOP as f64).round().max(0.0) as usize).min(self.looks.len());
+        (0..beats.len())
+            .map(|i| {
+                let next = beats.get(i + 1).copied().unwrap_or(beats[i] * 2.0 - beats[i.saturating_sub(1)]);
+                let from = look_at(beats[i]).min(self.looks.len().saturating_sub(1));
+                let looks = &self.looks[from..look_at(next).max(from + 1).min(self.looks.len())];
+                let mut out = Beat::default();
+                for (notes, power) in looks {
+                    out.notes.iter_mut().zip(notes).for_each(|(a, b)| *a += b);
+                    out.power.iter_mut().zip(power).for_each(|(a, b)| *a += b / looks.len() as f32);
+                }
+                let long = out.notes.iter().map(|v| v * v).sum::<f32>().sqrt();
+                out.notes.iter_mut().for_each(|v| *v = if long > 0.0 { *v / long } else { 0.0 });
+                let last = self.frames.kick.len() - 1;
+                let until = beat_frames.get(i + 1).copied().unwrap_or(last);
+                for step in 0..4 {
+                    let at = beat_frames[i] + (until.saturating_sub(beat_frames[i])) * step / 4;
+                    let near = |v: &[f32]| v[at.saturating_sub(1).min(last)..=(at + 1).min(last)].iter().fold(0.0f32, |a, b| a.max(*b));
+                    (out.hits[step], out.hits[step + 4]) = (near(&self.frames.kick) / kick, near(&self.frames.snap) / snap);
+                }
+                out
+            })
+            .collect()
     }
 
     fn frame(&mut self, at: usize) {
@@ -270,6 +376,7 @@ impl Listener {
         let f = &self.frames;
         let beat_frames: Vec<usize> = beats.iter().map(|b| ms_to_frame(*b, f.rms.len())).collect();
         let (bars, sections) = bars::find(&beat_frames, f);
+        let sound = self.sounds(&beats, &beat_frames);
         let (key, key_sure) = key_of(&self.chroma);
         let length_ms = self.total as f64 * 1000.0 / f64::from(RATE);
         // sound starts and stops 45 db under the loudest frame
@@ -299,7 +406,11 @@ impl Listener {
         let overall = (f.onset.iter().sum::<f32>() / f.onset.len() as f32).max(1e-4);
         let pulse = if beats.is_empty() { 0.0 } else { ((on_beat / overall - 1.0) / 3.0).clamp(0.0, 1.0) };
         let sure = tempo.map_or(0.0, |t| t.1);
+        let vocal = self.voices(seconds);
+        let hook = hooks(&bars, &beats, &sound, &vocal);
         Some(Heard {
+            sound,
+            hook,
             length_ms,
             bpm: tempo.map(|t| t.0),
             sure,
@@ -313,7 +424,7 @@ impl Listener {
             dance: (sure * 0.7 + pulse * 0.3).clamp(0.0, 1.0),
             bass_weight: of_loud(&bass),
             brightness: of_loud(&bright),
-            vocal: self.voices(seconds),
+            vocal,
             loud_db,
             peak_db: peak,
             beats,
@@ -337,6 +448,46 @@ impl Listener {
         // a voice holds for phrases, not single seconds
         (0..seconds).map(|s| ((raw[s.saturating_sub(1)] + 2.0 * raw[s] + raw[(s + 1).min(seconds - 1)]) / 4.0).clamp(0.0, 1.0)).collect()
     }
+}
+
+// how much each bar belongs to the part people remember, which is the one a song keeps coming back to, sung more often than not, however loud it is
+fn hooks(bars: &[usize], beats: &[f64], sound: &[Beat], vocal: &[f32]) -> Vec<f32> {
+    // eight bars are a phrase, and a match this near is only the same phrase going on
+    const PHRASE: usize = 8;
+    let n = bars.len();
+    if n < PHRASE * 3 {
+        return vec![0.5; n];
+    }
+    // each bar by its notes and its drums, taken away from what the whole song shares
+    const WIDTH: usize = 12 * 2 + 8;
+    let mut each: Vec<[f32; WIDTH]> = bars
+        .iter()
+        .map(|b| {
+            let mut out = [0.0; WIDTH];
+            for (k, beat) in sound[*b..(b + 4).min(sound.len())].iter().enumerate() {
+                (0..12).for_each(|i| out[i + 12 * (k / 2)] += beat.notes[i]);
+                (0..8).for_each(|i| out[24 + i] += beat.hits[i].min(6.0) * 0.12);
+            }
+            out
+        })
+        .collect();
+    let shared: [f32; WIDTH] = std::array::from_fn(|i| each.iter().map(|v| v[i]).sum::<f32>() / n as f32);
+    each.iter_mut().for_each(|v| v.iter_mut().zip(shared).for_each(|(a, b)| *a -= b));
+    let dot = |a: usize, b: usize| each[a].iter().zip(&each[b]).map(|(x, y)| x * y).sum::<f32>();
+    let last = n - PHRASE;
+    let size: Vec<f32> = (0..=last).map(|a| (0..PHRASE).map(|k| dot(a + k, a + k)).sum::<f32>().sqrt().max(1e-6)).collect();
+    let again: Vec<f32> = (0..=last)
+        .map(|a| {
+            let mut found: Vec<f32> = (0..=last).filter(|b| a.abs_diff(*b) >= PHRASE).map(|b| (0..PHRASE).map(|k| dot(a + k, b + k)).sum::<f32>() / size[a] / size[b]).collect();
+            found.sort_unstable_by(|a, b| b.total_cmp(a));
+            let top = &found[..found.len().min(3)];
+            top.iter().sum::<f32>() / top.len().max(1) as f32
+        })
+        .collect();
+    // a bar is as good as the best phrases it's part of
+    let of_bar: Vec<f32> = (0..n).map(|i| (i.saturating_sub(PHRASE - 1)..=i.min(last)).map(|a| again[a]).fold(f32::MIN, f32::max)).collect();
+    let sung: Vec<f32> = (0..n).map(|i| average(vocal, beats[bars[i]] + 1000.0, 3000.0)).collect();
+    placed(of_bar).iter().zip(sung).map(|(a, v)| a * 0.75 + v * 0.25).collect()
 }
 
 // each value between this song's own low and high, 0 to 1
@@ -549,6 +700,40 @@ pub(crate) mod tests {
             assert!(h.energy_around(drop + 4000.0, 3000.0) > h.energy_around(drop - 4000.0, 3000.0) + 0.15);
             assert!(h.sections.iter().any(|s| (h.bar_starts()[*s] - drop).abs() < beat * 4.5), "{bpm}: {:?}", h.sections);
         }
+    }
+
+    // four parts of eight bars, each with its own chords: a verse, a chorus that comes back softly, and one loud part heard only once
+    pub fn with_a_chorus(rate: u32, bpm: f64) -> Vec<f32> {
+        const PARTS: [(usize, f64); 9] = [(0, 0.5), (1, 0.6), (2, 0.5), (1, 0.6), (3, 1.0), (4, 0.6), (1, 0.6), (5, 0.5), (6, 0.5)];
+        const CHORDS: [[f64; 4]; 7] = [[0.0, 0.0, 5.0, 5.0], [9.0, 5.0, 0.0, 7.0], [2.0, 2.0, 7.0, 7.0], [4.0, 9.0, 2.0, 7.0], [5.0, 4.0, 2.0, 0.0], [0.0, 2.0, 0.0, 2.0], [7.0, 7.0, 5.0, 5.0]];
+        let beat = 60.0 / bpm;
+        (0..(beat * 4.0 * 8.0 * PARTS.len() as f64 * f64::from(rate)) as usize)
+            .map(|i| {
+                let t = i as f64 / f64::from(rate);
+                let n = (t / beat) as usize;
+                let into = t - n as f64 * beat;
+                let (part, loud) = PARTS[(n / 32).min(PARTS.len() - 1)];
+                let hz = 220.0 * 2f64.powf(CHORDS[part][n / 4 % 4] / 12.0);
+                let tone = |hz: f64| (std::f64::consts::TAU * hz * t).sin();
+                let kick = 0.5 * (-into * 18.0).exp() * (std::f64::consts::TAU * (50.0 * into + 6.0 * (1.0 - (-into * 40.0).exp()))).sin();
+                (loud * (0.09 * (tone(hz) + tone(hz * 1.25) + tone(hz * 1.5)) + kick)) as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_part_a_song_comes_back_to_beats_the_loudest_one() {
+        let mut listener = Listener::default();
+        listener.feed(&with_a_chorus(RATE, 120.0));
+        let h = listener.finish().unwrap();
+        let part = |n: usize| h.hook_over(n as f64 * 16_000.0 + 1000.0, n as f64 * 16_000.0 + 15_000.0);
+        for chorus in [1, 3, 6] {
+            for other in [2, 4, 5, 7] {
+                assert!(part(chorus) > part(other) + 0.25, "part {chorus} {:.2} over part {other} {:.2}", part(chorus), part(other));
+            }
+        }
+        // though the one heard once is the loudest
+        assert!(h.energy_around(72_000.0, 8000.0) > h.energy_around(24_000.0, 8000.0));
     }
 
     #[test]
