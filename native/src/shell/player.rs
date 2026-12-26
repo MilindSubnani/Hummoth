@@ -104,11 +104,13 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
             now::over(shell, ui, scene, text_system, &spots, 0.0, list);
         }
         scene.push_opacity(0.25 + 0.75 * awake);
-        now::more_row(shell, ui, scene, text_system, Rect::new((w - 330.0) * 0.5, h - 56.0, 330.0, 44.0), true);
+        // beside a poster it stands on the picture's side
+        let x = if style == Style::Poster { w * 0.46 + 28.0 } else { (w - 330.0) * 0.5 };
+        now::more_row(shell, ui, scene, text_system, Rect::new(x, h - 56.0, 330.0, 44.0), true);
         scene.pop_opacity();
     }
     module_theme::decorations(shell, scene, full, anim);
-    corners(shell, ui, scene, text_system, w, 0.28 + 0.72 * awake);
+    corners(shell, ui, scene, text_system, w, 0.28 + 0.72 * awake, style == Style::Poster);
 }
 
 // whether the buttons are wanted: while anything's open, the song's paused, or the pointer has moved lately
@@ -140,7 +142,7 @@ fn song_side(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mu
     let list = ui.flag(id("fp-list"), shell.queue_open, dur);
     let words = ui.flag(id("fp-words"), shell.lyrics_open && !shell.queue_open, dur);
     let away = words.max(list);
-    let place = shell.theme.placement(1).apply(Rect::new(w * SONG_FROM, 0.0, (w * 0.4).min(620.0), h), w, h);
+    let place = shell.theme.placement(1).apply(Rect::new((w * SONG_FROM).min(w - 330.0), 0.0, (w * 0.4).clamp(310.0, 620.0), h), w, h);
     let low = Spots::new(place, 40.0, 30.0);
     // with nothing over it the song sits in the middle of its side
     let lift = (h - 30.0 - low.height()) * 0.5 * (1.0 - away);
@@ -177,8 +179,8 @@ fn cover(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, url: &str, edge: boo
         for (image, alpha) in [still.under, still.over, live.map(|l| (l, live_fade))].into_iter().flatten() {
             scene.image_ramped(image, rect, alpha, [fade, None]);
         }
-        let shade = Rect::new(0.0, 0.0, w * 0.6, 110.0);
-        scene.fill(shade, 0.0, Fill::Linear { from: (0.0, 0.0), to: (0.0, 110.0), start: Color::BLACK.with_alpha(0.5), end: Color::BLACK.with_alpha(0.0) });
+        // darker under the buttons, all the way across so it has no end to see
+        scene.fill(Rect::new(0.0, 0.0, w, 110.0), 0.0, Fill::Linear { from: (0.0, 0.0), to: (0.0, 110.0), start: Color::BLACK.with_alpha(0.36), end: Color::BLACK.with_alpha(0.0) });
         return;
     }
     let corner = crate::theme::cover_corner(20.0);
@@ -193,7 +195,7 @@ fn cover(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, url: &str, edge: boo
 }
 
 // back to the page, the whole screen and the volume, along the top
-fn corners(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, shown: f32) {
+fn corners(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, shown: f32, bright: bool) {
     let close = icon_button(ui, id("fp-close"), "down", (24.0, 24.0), 44.0, 1.0);
     let mut left = row().gap(4.0).opacity(shown).child(close);
     if !crate::system::MOBILE {
@@ -203,7 +205,12 @@ fn corners(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         left = left.child(now::sleep_badge(ui, badge));
     }
     let x = if shell.mac { 84.0 } else { 16.0 };
-    ui.render(scene, text_system, left, Rect::new(x, 10.0, 260.0, 44.0));
+    let at = Rect::new(x, 10.0, 260.0, 44.0);
+    if bright {
+        moth::in_the_dark(scene, |scene| ui.render(scene, text_system, left, at));
+    } else {
+        ui.render(scene, text_system, left, at);
+    }
     // while a phone is steered the bar moves the phone's volume, and hides for an older phone that doesn't say its volume
     if shell.steered().is_none_or(|r| r.volume.is_some()) {
         let bar = row().justify_end().opacity(shown).child(volume::mini(shell, ui));

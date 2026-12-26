@@ -125,7 +125,11 @@ pub(super) fn phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
     let words = ui.flag(id("fpp-words"), shell.lyrics_open && !shell.queue_open, dur);
     let list = ui.flag(id("fpp-list"), shell.queue_open, dur);
     let away = words.max(list);
-    top_bar(shell, ui, scene, text_system, &spots);
+    // a poster's top half is bright, so its buttons go over it in the dark colour
+    let bright = style == Style::Poster && away < 0.5;
+    if !bright {
+        top_bar(shell, ui, scene, text_system, &spots);
+    }
     if !style.is_split() && away < 0.999 {
         // the other looks bring their own buttons and take the room down to the bottom row, until the lyrics or the queue comes in
         let y = spots.top + TOP_H;
@@ -134,6 +138,9 @@ pub(super) fn phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
         scene.pop_opacity();
     } else if !is_moth && away < 0.999 {
         cover(shell, ui, scene, &spots, style, 1.0 - away);
+    }
+    if bright {
+        moth::in_the_dark(scene, |scene| top_bar(shell, ui, scene, text_system, &spots));
     }
     over(shell, ui, scene, text_system, &spots, words, list);
     if style.is_split() || away > 0.5 {

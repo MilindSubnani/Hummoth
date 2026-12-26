@@ -341,6 +341,14 @@ pub(super) fn moving(shell: &Shell) -> bool {
     m.side.x.abs() > 4.0 || m.lift.x.abs() > 4.0 || m.leaving != 0.0 || m.flying
 }
 
+// draws words and marks in the room's dark instead of its light, for on top of the bright colour
+pub(super) fn in_the_dark(scene: &mut Scene, draw: impl FnOnce(&mut Scene)) {
+    let worn = scene.look;
+    scene.look = worn.map(|look| Look { ink: look.deep, ..look });
+    draw(scene);
+    scene.look = worn;
+}
+
 // how far a beat still pushes a ring that felt it late
 fn push(m: &MothUi, now: f32, lag: f32) -> f32 {
     let since = |b: (f32, f32)| {

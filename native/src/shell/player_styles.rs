@@ -699,8 +699,9 @@ fn video(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
         }
         // an animated cover, or the still one, until there's a video or when the song has none
         None => {
-            let side = (full.w.min(full.h) * 0.62).min(560.0);
-            let at = Rect::new(full.x + (full.w - side) * 0.5, full.y + (full.h - side) * 0.36, side, side);
+            // in a window it keeps clear of the song's name under it
+            let side = if c.upright() { full.w.min(full.h) * 0.62 } else { (full.w * 0.62).min(a.h - CONTROLS_H - 84.0) }.clamp(80.0, 560.0);
+            let at = Rect::new(full.x + (full.w - side) * 0.5, full.y + if c.upright() { (full.h - side) * 0.36 } else { 52.0 }, side, side);
             c.scene.soft(at.translate(0.0, 20.0), 20.0, 60.0, Color::BLACK.with_alpha(0.45));
             cover(shell, c, "st-video-cover", at, 20.0, 1.0);
             if let Some(live) = shell.canvas_image {
@@ -711,7 +712,7 @@ fn video(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let foot = Rect::new(full.x, c.scene.height() - 330.0, full.w, 330.0);
     let shown = c.awake;
     c.scene.fill(foot, 0.0, Fill::Linear { from: (0.0, foot.y), to: (0.0, foot.bottom()), start: Color::TRANSPARENT, end: Color::BLACK.with_alpha(0.75 * shown) });
-    let width = (a.w - 56.0).min(620.0);
+    let width = (a.w - 56.0).min(430.0);
     if let Some(line) = lyric_line(shell) {
         let y = a.bottom() - 90.0 - (CONTROLS_H - 40.0) * shown;
         let words = row().w_full().h_full().justify_center().align_end().child(row().px(16.0).py(8.0).radius(12.0).bg(Color::BLACK.with_alpha(0.45)).child(text_raw(line, title(22.0, INK).lines(2).align(Align::Center))));
