@@ -187,6 +187,22 @@ pub(crate) fn paste_text() -> Option<String> {
     words.map(|w| w.to_string())
 }
 
+// the screen stays on while someone reads the words off it with their hands on nothing
+pub(crate) fn keep_lit(_on: bool) {
+    #[cfg(target_os = "ios")]
+    crate::ios::keep_lit(_on);
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn SetThreadExecutionState(state: u32) -> u32;
+        }
+        const CONTINUOUS: u32 = 0x8000_0000;
+        const DISPLAY: u32 = 0x2;
+        // safety: takes a plain number, and lasts until this same thread calls it again
+        unsafe { SetThreadExecutionState(if _on { CONTINUOUS | DISPLAY } else { CONTINUOUS }) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

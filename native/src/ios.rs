@@ -244,6 +244,12 @@ fn app() -> Option<Retained<AnyObject>> {
     unsafe { msg_send![class!(UIApplication), sharedApplication] }
 }
 
+pub fn keep_lit(on: bool) {
+    if let Some(app) = app() {
+        let _: () = unsafe { msg_send![&*app, setIdleTimerDisabled: on] };
+    }
+}
+
 // the screen on top, which is the one that can put another over itself
 fn top_screen() -> Option<Retained<AnyObject>> {
     let app = app()?;

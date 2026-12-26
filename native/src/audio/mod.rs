@@ -7,8 +7,10 @@ pub mod mic;
 pub mod mixer;
 pub mod room;
 mod output;
+pub(crate) mod stems;
 pub mod stream;
 mod tap;
+pub(crate) mod touch;
 
 pub use output::{devices as output_devices, OutputChoice};
 
@@ -79,6 +81,9 @@ pub struct AudioStats {
 pub(crate) struct Shared {
     // where the sound goes while it plays on a network speaker instead
     pub tap: Arc<tap::Tap>,
+    pub touch: Arc<touch::Touch>,
+    // the playing song's parts and the next one's, kept ahead of the speaker while they're wanted
+    pub stems: Mutex<Vec<Arc<stems::Stems>>>,
     pub paused: AtomicBool,
     // the volume as f32 bits, while each song's own loudness evening is applied by the decoder
     pub gain: AtomicU32,
@@ -124,6 +129,8 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             tap: Arc::default(),
+            touch: Arc::default(),
+            stems: Mutex::default(),
             paused: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
             playback_rate: AtomicU32::new(1.0f32.to_bits()),
@@ -200,6 +207,8 @@ pub struct Player {
     stalled: Option<Stalled>,
     // turned off to bring the sound back from a network speaker
     tapped: Option<Arc<AtomicBool>>,
+    // takes songs apart while someone sings or plays along
+    splitting: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Default for Player {
@@ -245,6 +254,7 @@ impl Player {
             picked_checked: Instant::now(),
             stalled: None,
             tapped: None,
+            splitting: None,
         }
     }
 
@@ -368,6 +378,57 @@ impl Player {
 
     pub fn hear_the_room(&self, room: &mut room::Room) {
         room.start(self.shared.clone());
+    }
+
+    pub(crate) fn touch(&self) -> &touch::Touch {
+        &self.shared.touch
+    }
+
+    // called on every frame, on while someone sings or plays along: keeps the playing song and the next one taken apart ahead of the speaker
+    // the id is given when the song's beats are wanted too
+    pub(crate) fn keep_apart(&mut self, on: bool, beats_of: Option<&str>) {
+        if on != self.shared.touch.on() {
+            self.shared.touch.turn(on);
+        }
+        let rate = self.output.as_ref().map_or(0, |o| o.rate);
+        let now = (self.position() * f64::from(rate)) as u64;
+        let songs: Vec<(Arc<StreamBuffer>, f64)> = [&self.current, &self.queued].into_iter().flatten().map(|s| (s.source.clone(), s.duration)).collect();
+        let Ok(mut held) = self.shared.stems.lock() else { return };
+        if rate == 0 || !on {
+            // the playing song's are kept a while, for someone who only stepped out
+            held.retain(|h| rate > 0 && songs.first().is_some_and(|(s, _)| Arc::ptr_eq(s, &h.song)));
+            return;
+        }
+        if held.len() != songs.len() || !held.iter().zip(&songs).all(|(h, (s, _))| h.rate == rate && Arc::ptr_eq(&h.song, s)) {
+            *held = songs.iter().enumerate().map(|(n, (song, duration))| held.iter().find(|h| h.rate == rate && Arc::ptr_eq(&h.song, song)).cloned().unwrap_or_else(|| Arc::new(stems::Stems::new(song.clone(), *duration, rate, if n == 0 { now } else { 0 })))).collect();
+        }
+        if let (Some(id), Some(stems)) = (beats_of, held.first()) {
+            if let Some([first, .., last]) = stems.beats.get().map(|b| b.0.as_slice()) {
+                self.shared.touch.tempo(((last - first) / 1000.0 / (stems.beats.get().map_or(2, |b| b.0.len()) - 1) as f64) as f32);
+            }
+            if !stems.listening.swap(true, Ordering::Relaxed) {
+                let (stems, id) = (stems.clone(), id.to_string());
+                std::thread::spawn(move || {
+                    let heard = crate::dj::known::heard(&id).or_else(|| listen(stems.song.clone()));
+                    if let Some(heard) = heard.filter(|h| h.steady()) {
+                        let bar = heard.bars.first().copied().unwrap_or(0);
+                        let _ = stems.beats.set((heard.beats, bar));
+                    }
+                });
+            }
+        }
+        drop(held);
+        if self.splitting.as_ref().is_none_or(std::thread::JoinHandle::is_finished) {
+            let shared = Arc::downgrade(&self.shared);
+            self.splitting = std::thread::Builder::new().name("hummoth-parts".into()).spawn(move || stems::work(shared)).ok();
+        }
+    }
+
+    // the parts are ready for what's playing now
+    pub(crate) fn taken_apart(&self) -> bool {
+        let rate = self.output.as_ref().map_or(48_000, |o| o.rate);
+        let at = (self.position() * f64::from(rate)) as u64;
+        self.shared.stems.lock().is_ok_and(|s| s.first().is_some_and(|s| s.has(at)))
     }
 
     // the bytes of the playing song, for the dj to listen to
@@ -645,7 +706,9 @@ impl Player {
 
     // a new shared block keeping the volume, pause, crossfade and eq, so an old decoder thread winding down can't touch the new one's numbers
     fn fresh_shared(&self) -> Arc<Shared> {
-        let fresh = Arc::new(Shared::default());
+        // a song taken apart stays so when only the speaker changed
+        let stems = self.shared.stems.lock().map(|s| s.clone()).unwrap_or_default();
+        let fresh = Arc::new(Shared { touch: self.shared.touch.clone(), stems: Mutex::new(stems), ..Shared::default() });
         fresh.paused.store(self.paused(), Ordering::Release);
         fresh.gain.store(self.effective_volume().to_bits(), Ordering::Release);
         fresh.crossfade_ms.store(self.shared.crossfade_ms.load(Ordering::Acquire), Ordering::Release);

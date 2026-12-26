@@ -76,6 +76,8 @@ enum Act {
     Speed,
     Translation,
     KeepBit,
+    PlayAlong,
+    Sing,
 }
 
 // one card or row, what it does, its icon and its words
@@ -330,6 +332,8 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 }
                 groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture")]);
                 let mut defaults = vec![
+                    Item(Act::PlayAlong, "vinyl", "Play along"),
+                    Item(Act::Sing, "mic", "Sing"),
                     Item(Act::KeepBit, "gem", "Keep the best bit"),
                     Item(Act::Repeat, "repeat", "Repeat"),
                     Item(Act::Translation, "lyrics", "Translate lyrics"),
@@ -342,7 +346,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::Dj, "graphicEq", "Hummoth DJ"),
                 ];
                 if shell.steer.is_none() {
-                    defaults.insert(2, Item(Act::Speed, "speed", "Playback speed"));
+                    defaults.insert(4, Item(Act::Speed, "speed", "Playback speed"));
                 }
                 let extra = defaults.into_iter().filter(|item| !themed.iter().any(|theme| theme.0 == item.0)).collect();
                 if !themed.is_empty() {
@@ -568,6 +572,8 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             shell.toast("Starting a radio from this song.".into());
         }
         (Act::KeepBit, _) => shell.open_bit(),
+        (Act::PlayAlong, _) => super::along::open(shell, super::along::Mode::Play),
+        (Act::Sing, _) => super::along::open(shell, super::along::Mode::Sing),
         (Act::Together, _) => shell.show_together(),
         (Act::Dj, Target::Song { .. }) => shell.show_dj(),
         (Act::Dj, _) => with_songs(shell, &target, Then::Dj),

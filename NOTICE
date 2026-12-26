@@ -42,8 +42,9 @@ Changes since 23 December 2026:
   signed in YouTube Music account
 - Backups that make themselves, to a folder or a WebDAV server
 - Every screen redrawn in the playing song's colours with the Figtree and Unbounded
-  typefaces (SIL Open Font License), and three new things: best bits, your own moth
-  and throwing a song to a paired device
+  typefaces (SIL Open Font License), and new things: best bits, your own moth,
+  throwing a song to a paired device, playing along with scratches, echo and the
+  song's parts, and singing with the singer taken out
 - Fixed the Linux build
 
 The git history has every change with its date.

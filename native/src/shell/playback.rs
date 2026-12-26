@@ -813,6 +813,7 @@ impl Shell {
             }
             self.toast("Sleep timer finished. Playback paused.".into());
         }
+        super::along::tick(self);
         // the steered phone plays and scrobbles for itself, and nothing here is playing meanwhile
         if self.steer.is_some() {
             return;

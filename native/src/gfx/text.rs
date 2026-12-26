@@ -580,9 +580,16 @@ impl TextSystem {
             width = width.max(run.line_w);
             height = height.max(run.line_top + run.line_height);
             let baseline = (run.line_y * scale).round() as i32;
+            // text that ends in an ellipsis keeps the space it broke at on the next line, which would set that line in from the edge
+            let gap: f32 = run.glyphs.iter().take_while(|g| g.start > 0 && run.text.get(g.start..g.end).is_some_and(|t| t.trim().is_empty())).map(|g| g.w).sum();
+            let back = match style.align {
+                Align::Left => gap,
+                Align::Center => gap * 0.5,
+                Align::Right => 0.0,
+            };
             for g in run.glyphs {
-                let physical = g.physical((0.0, 0.0), scale);
-                glyphs.push(PlacedGlyph { key: physical.cache_key, x: physical.x, y: physical.y + baseline, start: g.start, line, left: g.x, advance: g.w });
+                let physical = g.physical((-back * scale, 0.0), scale);
+                glyphs.push(PlacedGlyph { key: physical.cache_key, x: physical.x, y: physical.y + baseline, start: g.start, line, left: g.x - back, advance: g.w });
             }
         }
         Laid { glyphs, width, height }
@@ -731,6 +738,17 @@ fn premultiply(mut rgba: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapped_line_begins_at_the_edge() {
+        let mut ts = TextSystem::new();
+        for text in ["Night Bus Home", "Taking the song apart"] {
+            let style = crate::theme::font(16.0, Color::WHITE).wrap(90.0).lines(2);
+            let laid = ts.shape(text, &style, 1.0);
+            let first = laid.glyphs.iter().filter(|g| g.line == 1 && !text[g.start..].starts_with(' ')).map(|g| g.left).fold(f32::MAX, f32::min);
+            assert!(first.abs() < 0.01, "{text}: {first}");
+        }
+    }
 
     #[test]
     fn every_weight_finds_its_own_font() {

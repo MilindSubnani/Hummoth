@@ -12,12 +12,12 @@ macro_rules! icon_files {
 }
 
 const SOURCES: &[(&str, &str)] = icon_files!(
-    "album", "arrowLeft", "arrowRight", "artist", "bell", "block", "box", "chart", "check", "chevron", "clock", "close", "cloud", "computer", "disk", "dj",
-    "down", "download", "edit", "equaliser", "expand", "fade", "fire", "flask", "float", "folder", "folderFilled", "gem", "graphicEq", "grid", "headphones",
+    "album", "bass", "arrowLeft", "arrowRight", "artist", "bell", "block", "box", "chart", "check", "chevron", "clock", "close", "cloud", "computer", "disk", "dj",
+    "down", "download", "drums", "edit", "equaliser", "expand", "fade", "fire", "flask", "float", "folder", "folderFilled", "gem", "graphicEq", "grid", "headphones",
     "heart", "heartFilled", "home", "homeFilled", "hummoth", "info", "library", "libraryFilled", "link", "list", "lock", "look", "lyrics", "mic", "more",
     "music", "mute", "next", "pause", "phone", "pin", "play", "playlistAdd", "playlistPlay", "plug", "plus", "pointer", "prev", "profile", "queue", "queueMusic",
     "radio", "repeat", "repeatOne", "room", "search", "searchFilled", "settings", "share", "shuffle", "sparkles", "speaker", "speed", "swap", "trash", "tv",
-    "up", "update", "volume", "winClose", "winMax", "winMin", "winRestore", "window",
+    "up", "update", "vinyl", "volume", "winClose", "winMax", "winMin", "winRestore", "window",
 );
 
 pub struct Icons {

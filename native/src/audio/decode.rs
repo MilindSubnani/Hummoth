@@ -1,6 +1,8 @@
 // one long-lived thread that turns the current song into samples at the speaker's rate, fades into the next one, and keeps the ring topped up
 
+use super::stems::Stems;
 use super::stream::{Reader, StreamBuffer};
+use super::touch;
 use super::Shared;
 use crate::dj::deck::{limit, Side, Stretch, Tone};
 use crate::dj::hear::{self, Heard};
@@ -31,6 +33,9 @@ const CHUNK: usize = 1024;
 // the next song only opens once this much of it has arrived, so opening it never stalls the one still playing
 const NEXT_READY_BYTES: usize = 192 * 1024;
 
+// a frame inside here is the song in stereo, its voice, drums and bass in stereo, and whether those three are known
+pub(crate) const WIDE: usize = 9;
+
 // how the dj brings the next song in, and the bass and treble it gets in db
 #[derive(Clone)]
 pub(crate) struct Mixed {
@@ -55,6 +60,11 @@ pub(crate) struct Parts {
 type Shared4 = [[f32; 4]; 4];
 
 impl Parts {
+    // the three at a frame of the song, silent outside what's here
+    pub fn at(&self, frame: u64) -> [f32; 6] {
+        frame.checked_sub(self.from).and_then(|k| self.sound.get(k as usize)).map_or([0.0; 6], |f| f.map(|v| f32::from(v) / 16_384.0))
+    }
+
     fn new(rate: u32, from: u64, whole: &[f32], apart: &[Vec<f32>; 3]) -> Self {
         let small = |v: f32| (v * 16_384.0) as i16;
         let tenth = rate as usize / 10;
@@ -169,10 +179,10 @@ pub(crate) struct Over {
 }
 
 impl Over {
-    // whether there's any left after this
-    fn run(&self, sound: &mut [f32], from: f64, speed: f64) -> bool {
+    // whether there's any left after this, in sound this many values wide
+    fn run<const W: usize>(&self, sound: &mut [f32], from: f64, speed: f64) -> bool {
         let frames = self.sound.len() / 2;
-        for (i, frame) in sound.chunks_exact_mut(2).enumerate() {
+        for (i, frame) in sound.chunks_exact_mut(W).enumerate() {
             let place = from + i as f64 * speed - self.at;
             if place < 0.0 || place as usize + 1 >= frames {
                 continue;
@@ -224,11 +234,11 @@ struct Track {
     // how many of its frames have been used so far, which says where in the song the decoder is
     frames: f64,
     // the dj's own, a tempo bent to meet another song's and a little bass and treble
-    stretch: Stretch,
+    stretch: Stretch<WIDE>,
     speed: f32,
     pitch: f32,
     trim: f32,
-    tone: Option<Tone>,
+    tone: Option<[Tone; 4]>,
     turned: Option<Turned>,
 }
 
@@ -237,27 +247,24 @@ impl Track {
         Self { session, buffer, gain, duration, frames, stretch: Stretch::default(), speed: 1.0, pitch: 1.0, trim: 0.0, tone: None, turned: None }
     }
 
+    // the next stretch of the song at its own speed, wide, with its parts when somebody wants them
+    fn next(&mut self, rate: u32, stems: Option<&Stems>) -> Option<Vec<f32>> {
+        next_wide(&mut self.session, self.gain, self.turned.as_ref(), &mut self.tone, rate, stems)
+    }
+
     // exactly this many frames at the song's speed, less only at its end
-    fn pull(&mut self, frames: usize, rate: u32) -> Vec<f32> {
-        let (session, tone, gain, turned) = (&mut self.session, &mut self.tone, self.gain, &self.turned);
-        let mut sound = self.stretch.pull(frames, self.speed, self.pitch, rate, || {
-            let mut sound = session.next_stereo()?;
-            if let Some(turned) = turned {
-                let first = session.at - (sound.len() / 2) as u64;
-                turned.run(&mut sound, first, rate);
-            }
-            scale(&mut sound, gain);
-            if let Some(tone) = tone {
-                tone.run(&mut sound);
-            }
-            Some(sound)
-        });
+    fn pull(&mut self, frames: usize, rate: u32, stems: Option<&Stems>) -> Vec<f32> {
+        let (session, tone, gain, turned) = (&mut self.session, &mut self.tone, self.gain, self.turned.as_ref());
+        let mut sound = self.stretch.pull(frames, self.speed, self.pitch, rate, || next_wide(session, gain, turned, tone, rate, stems));
         if self.trim != 0.0 {
-            scale(&mut sound, 10f32.powf(self.trim / 20.0));
-            // turned up to meet the song before it, its loudest hits would go past full
-            sound.iter_mut().for_each(|v| *v = limit(*v));
+            let up = 10f32.powf(self.trim / 20.0);
+            for frame in sound.chunks_exact_mut(WIDE) {
+                frame[..8].iter_mut().for_each(|v| *v *= up);
+                // turned up to meet the song before it, its loudest hits would go past full
+                frame[..2].iter_mut().for_each(|v| *v = limit(*v));
+            }
         }
-        self.frames += (sound.len() / 2) as f64 * f64::from(self.speed);
+        self.frames += (sound.len() / WIDE) as f64 * f64::from(self.speed);
         sound
     }
 
@@ -285,6 +292,48 @@ impl Track {
         self.frames = seconds * f64::from(rate);
         self.session.reach(&self.buffer, seconds)
     }
+}
+
+fn next_wide(session: &mut Session, gain: f32, turned: Option<&Turned>, tone: &mut Option<[Tone; 4]>, rate: u32, stems: Option<&Stems>) -> Option<Vec<f32>> {
+    let mut sound = session.next_stereo()?;
+    let first = session.at - (sound.len() / 2) as u64;
+    if let Some(turned) = turned {
+        turned.run(&mut sound, first, rate);
+    }
+    let mut wide = widen(&sound, touch::WHOLE);
+    if let Some(stems) = stems {
+        stems.lay(&mut wide, first);
+        if let Some(turned) = turned {
+            for (n, block) in wide.chunks_mut(64 * WIDE).enumerate() {
+                let g = turned.gains(first + (n * 64) as u64 + 32, rate);
+                block.chunks_exact_mut(WIDE).for_each(|f| (0..6).for_each(|c| f[2 + c] *= g[c / 2]));
+            }
+        }
+    }
+    for frame in wide.chunks_exact_mut(WIDE) {
+        frame[..8].iter_mut().for_each(|v| *v *= gain);
+        if let Some(tone) = tone {
+            tone.iter_mut().zip(frame.chunks_exact_mut(2)).for_each(|(t, pair)| t.run(pair));
+        }
+    }
+    Some(wide)
+}
+
+fn widen(stereo: &[f32], known: f32) -> Vec<f32> {
+    stereo.chunks_exact(2).flat_map(|f| [f[0], f[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, known]).collect()
+}
+
+// down to stereo with the parts turned up or down already, for a mix that can't be touched once it's made
+fn baked(wide: &[f32], from: [f32; 4], to: [f32; 4]) -> Vec<f32> {
+    let all = (wide.len() / WIDE).max(1) as f32;
+    wide.chunks_exact(WIDE)
+        .enumerate()
+        .flat_map(|(n, f)| {
+            let g: [f32; 4] = std::array::from_fn(|p| from[p] + (to[p] - from[p]) * n as f32 / all);
+            let rest = if f[8] > 0.5 { g[split::REST] } else { 1.0 };
+            std::array::from_fn::<f32, 2, _>(|side| f[side] * rest + (0..3).map(|p| (g[p] - rest) * f[2 + p * 2 + side]).sum::<f32>())
+        })
+        .collect()
 }
 
 // a song waiting its turn, not opened yet
@@ -344,10 +393,12 @@ struct Decoder {
     written: u64,
     // how many quiet frames in a row have just gone by
     quiet: u64,
+    // how far the parts are turned up in a mix made just now
+    baked: [f32; 4],
 }
 
 pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: Arc<Shared>, out_rate: u32, out_channels: usize) {
-    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0 };
+    let mut d = Decoder { shared, rate: out_rate, channels: out_channels, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0, baked: [1.0; 4] };
     loop {
         // when idle it sleeps until told to do something, and when busy it only glances at the mailbox between chunks
         let command = if d.current.is_none() && d.ready.is_empty() {
@@ -369,7 +420,7 @@ pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: 
 
         // samples go into the ring in whole frames, as many as fit, and the rest waits for the speaker to make room
         if !d.ready.is_empty() {
-            let fits = (ring.slots() / d.channels) * d.channels;
+            let fits = (ring.slots() / d.wide()) * d.wide();
             let n = fits.min(d.ready.len());
             if n == 0 {
                 std::thread::sleep(Duration::from_millis(5));
@@ -377,7 +428,7 @@ pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: 
             }
             if let Ok(chunk) = ring.write_chunk_uninit(n) {
                 chunk.fill_from_iter(d.ready.drain(..n));
-                d.written += (n / d.channels) as u64;
+                d.written += (n / d.wide()) as u64;
             }
             continue;
         }
@@ -514,9 +565,35 @@ impl Decoder {
         }
     }
 
+    // values in one frame on its way to the speaker
+    fn wide(&self) -> usize {
+        self.channels + touch::EXTRA
+    }
+
+    // a song's parts, only while somebody is singing or playing along
+    fn stems(&self, song: &Arc<StreamBuffer>) -> Option<Arc<Stems>> {
+        if !self.shared.touch.on() {
+            return None;
+        }
+        self.shared.stems.lock().ok()?.iter().find(|s| Arc::ptr_eq(&s.song, song)).cloned()
+    }
+
+    // where in its beats a frame of a song is
+    fn beat(&self, stems: Option<&Arc<Stems>>, frames: f64) -> f32 {
+        stems.map_or(-1.0, |s| s.beat(frames * 1000.0 / f64::from(self.rate)))
+    }
+
+    // where the parts are now and where they should be by the end of the next block of a mix
+    fn bake(&mut self, frames: usize) -> ([f32; 4], [f32; 4]) {
+        let (from, to) = (self.baked, self.shared.touch.gains());
+        let share = (frames as f32 / (0.08 * self.rate as f32)).min(1.0);
+        self.baked = std::array::from_fn(|p| from[p] + (to[p] - from[p]) * share);
+        (from, self.baked)
+    }
+
     // where in the output the next sample to be made will land
     fn produced(&self) -> u64 {
-        self.written + (self.ready.len() / self.channels) as u64
+        self.written + (self.ready.len() / self.wide()) as u64
     }
 
     fn fade_secs(&self) -> f64 {
@@ -549,21 +626,27 @@ impl Decoder {
                 return;
             }
         }
+        let Some(track) = &self.current else { return };
+        let stems = self.stems(&track.buffer);
         let Some(track) = &mut self.current else { return };
-        match track.session.next_stereo() {
-            Some(mut stereo) => {
-                scale(&mut stereo, track.gain);
-                track.frames += (stereo.len() / 2) as f64;
-                if self.shared.skip_silence.load(Ordering::Acquire) {
-                    let cut = cut_silence(&mut stereo, &mut self.quiet, self.rate as usize);
+        let from = track.frames;
+        match track.next(self.rate, stems.as_deref()) {
+            Some(mut sound) => {
+                track.frames += (sound.len() / WIDE) as f64;
+                let to = track.frames;
+                // a silence someone is playing along to stays, or their beat would jump
+                if stems.is_none() && self.shared.skip_silence.load(Ordering::Acquire) {
+                    let cut = cut_silence::<WIDE>(&mut sound, &mut self.quiet, self.rate as usize);
                     if cut > 0 {
-                        let at = self.written + ((self.ready.len() / self.channels) + stereo.len() / 2) as u64;
+                        let at = self.produced() + (sound.len() / WIDE) as u64;
                         if let Ok(mut cuts) = self.shared.cuts.lock() {
                             cuts.push((at, cut as i64));
                         }
                     }
                 }
-                spread(&stereo, self.channels, &mut self.ready);
+                self.baked = self.shared.touch.gains();
+                let beats = (self.beat(stems.as_ref(), from), self.beat(stems.as_ref(), to));
+                spread(&sound, beats, self.channels, &mut self.ready);
             }
             None => self.finish_current(),
         }
@@ -611,6 +694,7 @@ impl Decoder {
 
     // the playing song in the dj's hands, up to the moment the next one starts coming in
     fn produce_dj(&mut self) {
+        let stems = self.current.as_ref().and_then(|t| self.stems(&t.buffer));
         let Some(track) = &mut self.current else { return };
         let rate = f64::from(self.rate);
         let mut frames = BLOCK;
@@ -652,25 +736,35 @@ impl Decoder {
             }
         }
         track.ease(frames, self.rate, pace, in_secs);
-        let (from, speed, mut sound) = (track.frames, track.speed, track.pull(frames, self.rate));
+        let (from, speed, mut sound) = (track.frames, track.speed, track.pull(frames, self.rate, stems.as_deref()));
+        let to = track.frames;
         if sound.is_empty() {
             self.finish_current();
             return;
         }
+        let bake = if wound.is_some() {
+            self.bake(sound.len() / WIDE)
+        } else {
+            self.baked = self.shared.touch.gains();
+            (self.baked, self.baked)
+        };
         if let (Some(()), Some(winding)) = (wound, &mut self.winding) {
+            let mut stereo = baked(&sound, bake.0, bake.1);
             let beat_frames = (winding.beat / f64::from(speed)) as f32;
             let beat = winding.done as f32 / beat_frames;
             let long = winding.bar * 4.0;
-            winding.side.run(&mut sound, beat, beat_frames, 0.0, ((beat - long - 4.0) / 2.0).clamp(0.0, 1.0), |b| Move::BuildUp.knobs(false, b, long, long, false));
-            winding.done += (sound.len() / 2) as u64;
+            winding.side.run(&mut stereo, beat, beat_frames, 0.0, ((beat - long - 4.0) / 2.0).clamp(0.0, 1.0), |b| Move::BuildUp.knobs(false, b, long, long, false));
+            winding.done += (sound.len() / WIDE) as u64;
+            sound = widen(&stereo, touch::DONE);
             if beat > 22.0 && winding.side.quiet() || beat > 40.0 {
                 self.winding = None;
             }
         }
         // what belonged to a mix that was called off goes with it, unless it's already being heard
-        self.overs.retain(|o| (from >= o.at || o.until.strong_count() > 0) && o.run(&mut sound, from, f64::from(speed)));
-        self.gone_by((sound.len() / 2) as f64 * f64::from(speed - 1.0));
-        spread(&sound, self.channels, &mut self.ready);
+        self.overs.retain(|o| (from >= o.at || o.until.strong_count() > 0) && o.run::<WIDE>(&mut sound, from, f64::from(speed)));
+        self.gone_by((sound.len() / WIDE) as f64 * f64::from(speed - 1.0));
+        let beats = (self.beat(stems.as_ref(), from), self.beat(stems.as_ref(), to));
+        spread(&sound, beats, self.channels, &mut self.ready);
     }
 
     // tells the position how far a bent tempo has moved the song beyond what was played
@@ -705,7 +799,7 @@ impl Decoder {
         }
         let mix = &how.mix;
         let mut next = Track::new(session, buffer, gain, duration, 0.0);
-        next.tone = Some(Tone::new(self.rate, how.tone.0, how.tone.1));
+        next.tone = Some(std::array::from_fn(|_| Tone::new(self.rate, how.tone.0, how.tone.1)));
         // a drop has nothing to play until just before it lands
         let wanted = if mix.mv.drops() { f64::from(mix.length) - 0.5 } else { 0.0 };
         let from = wanted.max(f64::from(mix.swap) - mix.in_cue / mix.in_beat);
@@ -737,6 +831,9 @@ impl Decoder {
 
     fn produce_blend(&mut self) {
         let Some(mut blend) = self.blend.take() else { return };
+        let Some(cur) = &self.current else { return };
+        let songs = [self.stems(&cur.buffer), self.stems(&blend.next.buffer)];
+        let bake = self.bake(BLOCK);
         let Some(cur) = &mut self.current else { return };
         let mix = &blend.how.mix;
         let (rate, out_speed) = (self.rate, f64::from(cur.speed));
@@ -745,13 +842,13 @@ impl Decoder {
         let length = f64::from(mix.length);
 
         let from = cur.frames;
-        let mut out = if beat < length + 1.0 { cur.pull(BLOCK, rate) } else { Vec::new() };
+        let mut out = if beat < length + 1.0 { baked(&cur.pull(BLOCK, rate, songs[0].as_deref()), bake.0, bake.1) } else { Vec::new() };
         out.resize(BLOCK * 2, 0.0);
         let wait = (((blend.from - beat) * beat_frames).round().max(0.0) as usize).min(BLOCK);
         let mut inc = vec![0.0; wait * 2];
         let mut next_ended = false;
         if wait < BLOCK {
-            inc.extend(blend.next.pull(BLOCK - wait, rate));
+            inc.extend(baked(&blend.next.pull(BLOCK - wait, rate, songs[1].as_deref()), bake.0, bake.1));
             next_ended = inc.len() < BLOCK * 2;
         }
         inc.resize(BLOCK * 2, 0.0);
@@ -771,7 +868,10 @@ impl Decoder {
         let dry = ((at - mix.length - 6.0) / 2.0).clamp(0.0, 1.0);
         blend.inc.run(&mut inc, at, bf, loud_out, dry, |b| both(b).1);
         out.iter_mut().zip(&inc).for_each(|(a, b)| *a = limit(*a + b));
-        self.overs.retain(|o| o.run(&mut out, from, out_speed));
+        self.overs.retain(|o| o.run::<2>(&mut out, from, out_speed));
+        // the beat both are on is counted on the one people hear as the song that's playing
+        let count = |song: usize, end: f64| songs[song].as_ref().map_or(-1.0, |s| s.beat(end * 1000.0 / f64::from(rate)));
+        let beats = if blend.marked { (count(1, blend.next.frames - BLOCK as f64 * f64::from(blend.next.speed)), count(1, blend.next.frames)) } else { (count(0, from), count(0, from + BLOCK as f64 * out_speed)) };
 
         let swap = (f64::from(mix.swap) * beat_frames) as u64;
         let speed = if blend.marked { blend.next.speed } else { cur.speed };
@@ -787,7 +887,7 @@ impl Decoder {
             self.gone_by(BLOCK as f64 * f64::from(speed - 1.0));
         }
         blend.done += BLOCK as u64;
-        spread(&out, self.channels, &mut self.ready);
+        spread(&widen(&out, touch::DONE), beats, self.channels, &mut self.ready);
         let settled = beat > length + 8.0 && blend.out.quiet() && blend.inc.quiet() || beat > length + 24.0;
         if settled || next_ended {
             self.overs.clear();
@@ -806,6 +906,8 @@ impl Decoder {
 
     // both songs, mixed on equal-power curves, one chunk at a time
     fn produce_fade(&mut self) {
+        let songs = [self.current.as_ref().map(|t| &t.buffer), self.fade.as_ref().map(|f| &f.next.buffer)].map(|b| b.and_then(|b| self.stems(b)));
+        let bake = self.bake(CHUNK);
         let Some(fade) = &mut self.fade else { return };
         let Some(cur) = &mut self.current else {
             // nothing to fade from any more, the next song simply carries on
@@ -816,21 +918,15 @@ impl Decoder {
         };
         let want = CHUNK * 2;
         while fade.out.len() < want && !fade.out_ended {
-            match cur.session.next_stereo() {
-                Some(mut s) => {
-                    scale(&mut s, cur.gain);
-                    fade.out.extend_from_slice(&s);
-                }
+            match cur.next(self.rate, songs[0].as_deref()) {
+                Some(s) => fade.out.extend(baked(&s, bake.0, bake.1)),
                 None => fade.out_ended = true,
             }
         }
         let mut next_ended = false;
         while fade.inc.len() < want {
-            match fade.next.session.next_stereo() {
-                Some(mut s) => {
-                    scale(&mut s, fade.next.gain);
-                    fade.inc.extend_from_slice(&s);
-                }
+            match fade.next.next(self.rate, songs[1].as_deref()) {
+                Some(s) => fade.inc.extend(baked(&s, bake.0, bake.1)),
                 None => {
                     next_ended = true;
                     break;
@@ -849,15 +945,17 @@ impl Decoder {
         fade.out.drain(..(frames * 2).min(fade.out.len()));
         fade.inc.drain(..frames * 2);
         fade.done += frames as u64;
+        let from = fade.next.frames;
         fade.next.frames += frames as f64;
         cur.frames += frames as f64;
-        spread(&mixed, self.channels, &mut self.ready);
+        let count = |at: f64| songs[1].as_ref().map_or(-1.0, |s| s.beat(at * 1000.0 / f64::from(self.rate)));
+        spread(&widen(&mixed, touch::DONE), (count(from), count(from + frames as f64)), self.channels, &mut self.ready);
         let over = fade.done >= fade.total || (fade.out_ended && fade.out.is_empty()) || next_ended;
         if over {
             if let Some(f) = self.fade.take() {
                 let mut rest = f.inc;
                 if !rest.is_empty() {
-                    spread(&std::mem::take(&mut rest), self.channels, &mut self.ready);
+                    spread(&widen(&std::mem::take(&mut rest), touch::DONE), (-1.0, -1.0), self.channels, &mut self.ready);
                 }
                 if let Ok(mut slot) = self.shared.decoded.lock() {
                     *slot = f.next.session.meta.clone();
@@ -869,29 +967,23 @@ impl Decoder {
 }
 
 // takes out what's left of a quiet stretch after its first half second, and says how many frames that was
-fn cut_silence(stereo: &mut Vec<f32>, quiet: &mut u64, rate: usize) -> u64 {
+fn cut_silence<const W: usize>(stereo: &mut Vec<f32>, quiet: &mut u64, rate: usize) -> u64 {
     const QUIET: f32 = 0.006;
-    let (before, keep) = (stereo.len() / 2, (rate / 2) as u64);
+    let (before, keep) = (stereo.len() / W, (rate / 2) as u64);
     let mut kept = Vec::with_capacity(stereo.len());
     // looked at ten milliseconds at a time, so the start of the next sound is never clipped off
-    for block in stereo.chunks((rate / 100).max(1) * 2) {
+    for block in stereo.chunks((rate / 100).max(1) * W) {
         if block.iter().any(|s| s.abs() > QUIET) {
             *quiet = 0;
         } else {
-            *quiet += (block.len() / 2) as u64;
+            *quiet += (block.len() / W) as u64;
         }
         if *quiet <= keep {
             kept.extend_from_slice(block);
         }
     }
     *stereo = kept;
-    (before - stereo.len() / 2) as u64
-}
-
-fn scale(stereo: &mut [f32], gain: f32) {
-    if (gain - 1.0).abs() > 1e-4 {
-        stereo.iter_mut().for_each(|s| *s *= gain);
-    }
+    (before - stereo.len() / W) as u64
 }
 
 // symphonia's own decoders plus opus, built once, so a phone's opus files and webm downloads play like any other song
@@ -970,6 +1062,33 @@ fn apart(buffer: Arc<StreamBuffer>, rate: u32, from_ms: f64, to_ms: f64, wanted:
     Some(Parts::new(rate, (from * f64::from(rate)).round() as u64, &sound, &parts))
 }
 
+// one of the pieces a whole song is taken apart in, none when it can't be read or nobody wants it any more
+pub(crate) fn piece(song: Arc<StreamBuffer>, rate: u32, n: u64, wanted: impl Fn() -> bool) -> Option<Parts> {
+    let (long, before, all) = split::piece_frames(rate);
+    let begin = n as i64 * long as i64 - before as i64;
+    // the first one hears silence before the song
+    let mut sound = vec![0.0f32; (-begin).max(0) as usize * 2];
+    let mut session = open(song.clone(), rate).ok()?;
+    if begin > 0 && !session.reach(&song, begin as f64 / f64::from(rate)) {
+        return None;
+    }
+    while sound.len() < all * 2 && wanted() {
+        let Some(more) = session.next_stereo() else { break };
+        sound.extend(more);
+    }
+    if song.failed() {
+        return None;
+    }
+    sound.resize(all * 2, 0.0);
+    let parts = split::piece(&sound, rate, wanted)?;
+    let lean = split::lean_frames(rate);
+    // the very first has nothing to lean into
+    let skip = if n == 0 { lean } else { 0 };
+    let [voice, drums, bass] = &parts;
+    let kept = [voice, drums, bass].map(|p| p[skip * 2..].to_vec());
+    Some(Parts::new(rate, (n as usize * long + skip - lean) as u64, &sound[(before + skip - lean) * 2..(before + long + lean) * 2], &kept))
+}
+
 // the few beats an extra needs, brought to the playing song's tempo and pitch, with its loudness beside that song's in db
 pub(crate) fn make_over(buffer: Arc<StreamBuffer>, extra: &Extra, rate: u32, level: f32, until: Weak<OnceLock<Parts>>) -> Option<Over> {
     let long = extra.beats as f64 * extra.from_beat;
@@ -980,7 +1099,7 @@ pub(crate) fn make_over(buffer: Arc<StreamBuffer>, extra: &Extra, rate: u32, lev
     let mut chunks = source.chunks(4096).map(<[f32]>::to_vec);
     let beat = extra.beat * f64::from(rate) / 1000.0;
     let frames = (extra.beats as f64 * beat) as usize;
-    let mut one = Stretch::default().pull(frames, (extra.from_beat / extra.beat) as f32, 2f32.powf(f32::from(extra.shift) / 12.0), rate, || chunks.next());
+    let mut one = Stretch::<2>::default().pull(frames, (extra.from_beat / extra.beat) as f32, 2f32.powf(f32::from(extra.shift) / 12.0), rate, || chunks.next());
     one.resize(frames * 2, 0.0);
     // it sits a little under the song, since it's a guest
     let gain = 10f32.powf((level.clamp(-9.0, 9.0) - if extra.kind == Kind::Drums { 5.0 } else { 1.5 }) / 20.0);
@@ -1206,21 +1325,18 @@ fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
     }
 }
 
-// stereo laid out for however many channels the speaker has, left and right first and any others silent
-fn spread(stereo: &[f32], channels: usize, out: &mut Vec<f32>) {
-    if channels == 2 {
-        out.extend_from_slice(stereo);
-        return;
-    }
-    for frame in stereo.chunks(2) {
-        match channels {
-            1 => out.push((frame[0] + frame[1]) * 0.5),
-            _ => {
-                out.push(frame[0]);
-                out.push(frame[1]);
-                out.extend(std::iter::repeat_n(0.0, channels - 2));
-            }
+// laid out for however many channels the speaker has, left and right first and any others silent, then the parts, whether they're known, and the beat
+fn spread(wide: &[f32], (from, to): (f32, f32), channels: usize, out: &mut Vec<f32>) {
+    let frames = (wide.len() / WIDE).max(1) as f32;
+    for (n, frame) in wide.chunks_exact(WIDE).enumerate() {
+        if channels == 1 {
+            out.push((frame[0] + frame[1]) * 0.5);
+        } else {
+            out.extend_from_slice(&frame[..2]);
+            out.extend(std::iter::repeat_n(0.0, channels - 2));
         }
+        out.extend_from_slice(&frame[2..]);
+        out.push(if from < 0.0 || to < 0.0 { -1.0 } else { from + (to - from) * n as f32 / frames });
     }
 }
 
@@ -1236,7 +1352,7 @@ mod tests {
         let mut out = Vec::new();
         let mut cut = 0;
         for mut part in [sound(1.0, 0.5), sound(0.3, 0.0), sound(1.0, 0.5), sound(2.0, 0.001), sound(1.0, 0.0), sound(1.0, 0.5)] {
-            cut += cut_silence(&mut part, &mut quiet, rate);
+            cut += cut_silence::<2>(&mut part, &mut quiet, rate);
             out.extend(part);
         }
         assert_eq!(cut, 2500);
@@ -1276,7 +1392,7 @@ mod tests {
 
     fn decoder(rate: u32, song: Arc<StreamBuffer>) -> Decoder {
         let shared = Arc::new(Shared::default());
-        let mut d = Decoder { shared, rate, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0 };
+        let mut d = Decoder { shared, rate, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0, baked: [1.0; 4] };
         d.obey(Command::Load { buffer: song, gain: 1.0, duration: 0.0, position: 0.0, generation: 1 });
         d
     }
@@ -1286,10 +1402,166 @@ mod tests {
         let mut out = Vec::new();
         while d.current.is_some() && (out.len() / 2) as f64 / f64::from(d.rate) < secs {
             d.produce();
-            d.written += (d.ready.len() / 2) as u64;
-            out.append(&mut d.ready);
+            d.written += (d.ready.len() / d.wide()) as u64;
+            out.extend(d.ready.chunks(d.wide()).flat_map(|f| [f[0], f[1]]));
+            d.ready.clear();
         }
         out
+    }
+
+    // what the speaker does with frames from the decoder, with a script of what the hands do at which second
+    fn touched(d: &mut Decoder, secs: f64, mut script: Vec<(f64, Box<dyn Fn(&touch::Touch)>)>) -> Vec<f32> {
+        let (mut hands, wide, rate) = (touch::Hands::new(d.rate), d.wide(), f64::from(d.rate));
+        let control = d.shared.touch.clone();
+        let (mut queue, mut at, mut out) = (Vec::<f32>::new(), 0u64, Vec::new());
+        while (at as f64) < secs * rate {
+            while queue.len() < wide * d.rate as usize / 2 && d.current.is_some() {
+                d.produce();
+                d.written += (d.ready.len() / wide) as u64;
+                queue.append(&mut d.ready);
+            }
+            while script.first().is_some_and(|(when, _)| *when * rate <= at as f64) {
+                script.remove(0).1(&control);
+            }
+            let look = hands.begin(&control);
+            if look.is_some() {
+                hands.look(at, (queue.len() / wide).min(480 + look.unwrap_or(0)), |i| std::array::from_fn(|c| queue[i * wide + c]));
+            }
+            for i in 0..480 {
+                out.extend(if look.is_some() { hands.frame(&control, (at + i) as f64, 1.0) } else { [queue[i as usize * wide], queue[i as usize * wide + 1]] });
+            }
+            hands.tell(&control, at as f64);
+            queue.drain(..480 * wide);
+            at += 480;
+        }
+        out
+    }
+
+    // a hum for a voice, a click on every beat for drums and a low note for bass, with the parts handed over as the model would
+    fn band(rate: u32, secs: usize) -> (Vec<f32>, [Vec<f32>; 3]) {
+        let t = |i: usize| i as f32 / rate as f32;
+        let tau = std::f32::consts::TAU;
+        let make = |f: &dyn Fn(usize) -> f32| -> Vec<f32> { (0..secs * rate as usize).map(f).collect() };
+        let voice = make(&|i| 0.15 * (tau * 500.0 * t(i)).sin());
+        let drums = make(&|i| 0.3 * (tau * 180.0 * (t(i) % 0.5)).sin() * (-(t(i) % 0.5) * 30.0).exp());
+        let bass = make(&|i| 0.15 * (tau * 60.0 * t(i)).sin());
+        let whole = (0..voice.len()).map(|i| voice[i] + drums[i] + bass[i] + 0.1 * (tau * 1100.0 * t(i)).sin()).collect();
+        (whole, [voice, drums, bass])
+    }
+
+    fn with_parts(rate: u32, secs: usize) -> (Decoder, Vec<f32>, [Vec<f32>; 3]) {
+        let (whole, parts) = band(rate, secs);
+        let song = wav(&whole, rate);
+        let d = decoder(rate, song.clone());
+        let stems = Stems::new(song, secs as f64, rate, 0);
+        let _ = stems.beats.set(((0..secs * 2).map(|b| b as f64 * 500.0).collect(), 0));
+        let stereo = |v: &[f32]| v.iter().flat_map(|v| [*v, *v]).collect::<Vec<f32>>();
+        let (long, _, _) = split::piece_frames(rate);
+        let lean = split::lean_frames(rate);
+        for n in 0..(secs * rate as usize).div_ceil(long) {
+            let (a, b) = ((n * long).saturating_sub(lean), ((n + 1) * long + lean).min(whole.len()));
+            stems.put(n as u64, Parts::new(rate, a as u64, &stereo(&whole[a..b]), &[0, 1, 2].map(|p| stereo(&parts[p][a..b]))));
+        }
+        *d.shared.stems.lock().unwrap() = vec![Arc::new(stems)];
+        d.shared.touch.turn(true);
+        (d, whole, parts)
+    }
+
+    fn rms(v: impl Iterator<Item = f32>) -> f32 {
+        let all: Vec<f32> = v.collect();
+        (all.iter().map(|v| v * v).sum::<f32>() / all.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn the_singer_leaves_the_band_as_it_was() {
+        let rate = 48_000;
+        let (mut d, whole, parts) = with_parts(rate, 24);
+        let out = touched(&mut d, 20.0, vec![(3.0, Box::new(|t| t.sing(0.0)))]);
+        let r = rate as usize;
+        let off = |from: usize, to: usize, gone: f32| rms((from * r..to * r).map(|i| out[i * 2] - (whole[i] - parts[0][i] * gone)));
+        assert!(off(1, 3, 0.0) < 0.001, "untouched it's the song, off by {}", off(1, 3, 0.0));
+        // over the seams between pieces too, which fall near 9 and 18 seconds
+        assert!(off(5, 20, 1.0) < 0.002, "off by {}", off(5, 20, 1.0));
+    }
+
+    #[test]
+    fn parts_leave_and_come_back_on_the_beat() {
+        let rate = 48_000;
+        let (mut d, whole, parts) = with_parts(rate, 12);
+        // asked for between beats
+        let out = touched(&mut d, 10.0, vec![(3.2, Box::new(|t| t.want([true, false, true, true]))), (5.1, Box::new(|t| t.want([true; 4])))]);
+        let r = f64::from(rate);
+        let off = |from: f64, to: f64, gone: f32| rms(((from * r) as usize..(to * r) as usize).map(|i| out[i * 2] - (whole[i] - parts[1][i] * gone)));
+        assert!(off(3.2, 3.49, 0.0) < 0.001 && off(3.53, 5.49, 1.0) < 0.001 && off(5.53, 9.0, 0.0) < 0.001, "{} {} {}", off(3.2, 3.49, 0.0), off(3.53, 5.49, 1.0), off(5.53, 9.0, 0.0));
+    }
+
+    #[test]
+    fn after_a_scratch_the_song_is_where_it_would_have_been() {
+        let rate = 48_000;
+        let r = f64::from(rate);
+        for known in [true, false] {
+            let (mut d, whole, parts) = with_parts(rate, 14);
+            if !known {
+                d.shared.stems.lock().unwrap().clear();
+            }
+            let mut script: Vec<(f64, Box<dyn Fn(&touch::Touch)>)> = (0..80).map(|i| { let at = i as f64 / 60.0; (3.0 + at, Box::new(move |t: &touch::Touch| t.hand(Some((at as f32 * 18.0).sin() * 3.0))) as Box<dyn Fn(&touch::Touch)>) }).collect();
+            script.push((4.4, Box::new(|t| t.hand(None))));
+            script.push((8.0, Box::new(|t| t.ring(1.0))));
+            script.push((9.0, Box::new(|t| t.ring(0.0))));
+            let out = touched(&mut d, 13.0, script);
+            let off = |from: f64, to: f64| rms(((from * r) as usize..(to * r) as usize).map(|i| out[i * 2] - whole[i]));
+            assert!(off(1.0, 3.0) < 0.001 && off(5.1, 8.0) < 0.002, "{known}: {} {}", off(1.0, 3.0), off(5.1, 8.0));
+            assert!(off(3.1, 4.3) > 0.05, "{known}: nothing was scratched");
+            if known {
+                // the drums and bass went on underneath
+                let under: f32 = (3 * rate as usize..4 * rate as usize).map(|i| out[i * 2] * (parts[1][i] + parts[2][i])).sum();
+                let own: f32 = (3 * rate as usize..4 * rate as usize).map(|i| (parts[1][i] + parts[2][i]).powi(2)).sum();
+                assert!((under / own - 1.0).abs() < 0.25, "{}", under / own);
+            }
+            assert!(off(9.2, 9.6) > 0.02, "{known}: the echo rings on");
+            assert!(off(12.5, 13.0) < 0.01 && out.iter().all(|v| v.is_finite() && v.abs() <= 1.0), "{known}: {}", off(12.5, 13.0));
+            // no step a speaker would click on, the drum itself moving about 0.02 a sample
+            let jump = out.iter().step_by(2).zip(out.iter().step_by(2).skip(1)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.12, "{known}: jumps {jump}");
+        }
+    }
+
+    // the pieces of a song are the same as taking it apart all at once
+    #[test]
+    #[ignore = "a minute of work, on /tmp/split/mix48.f32"]
+    fn pieces_make_the_whole() {
+        let rate = 48_000;
+        let sound: Vec<f32> = std::fs::read("/tmp/split/mix48.f32").unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let mono: Vec<f32> = sound.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect::<Vec<f32>>().repeat(3)[..48_000 * 28].to_vec();
+        let song = wav(&mono, rate);
+        let stereo: Vec<f32> = mono.iter().flat_map(|v| [*v, *v]).collect();
+        let at_once = split::split(&stereo, rate, || true).unwrap();
+        let stems = Stems::new(song.clone(), 28.0, rate, 0);
+        let began = std::time::Instant::now();
+        (0..3).for_each(|n| stems.put(n, piece(song.clone(), rate, n, || true).unwrap()));
+        println!("{:.2} s for each second", began.elapsed().as_secs_f64() / 26.7);
+        let frames = 48_000 * 26;
+        let mut wide = vec![0.0; frames * WIDE];
+        stems.lay(&mut wide, 0);
+        assert!(wide.chunks(WIDE).all(|f| f[8] == 1.0));
+        // nothing jumps where two pieces meet
+        let (long, _, _) = split::piece_frames(rate);
+        for p in 0..3 {
+            let step = |i: usize| (wide[i * WIDE + 2 + p * 2] - wide[(i - 1) * WIDE + 2 + p * 2]).abs();
+            let most = |from: usize| (from..from + 4000).map(step).fold(0.0, f32::max);
+            assert!(most(long - 2000) < 1.6 * most(long - 8000).max(most(long + 4000)), "part {p} jumps at the seam");
+        }
+        for p in 0..3 {
+            let (mut off, mut all) = (0.0f32, 1e-9f32);
+            for i in 0..frames {
+                let (a, b) = (wide[i * WIDE + 2 + p * 2], at_once[p][i * 2]);
+                off += (a - b) * (a - b);
+                all += b * b;
+            }
+            println!("part {p}: {:.1} db", 10.0 * (off / all).log10());
+            // keener on the singer than the dj is, so near but not the same
+            assert!(off < all * 0.2);
+        }
     }
 
     fn keep(name: &str, sound: &[f32], rate: u32) {
@@ -1425,6 +1697,57 @@ mod tests {
             }
         }
         assert!(off_by.iter().all(|o| o.abs() < 2));
+    }
+
+    // a whistle stands for the singer of both songs, through a mix with bent tempos and moved pitch
+    #[test]
+    fn the_singer_stays_out_through_a_mix() {
+        use crate::dj::hear::tests::made_up;
+        use crate::dj::moves::Move;
+        let whistle = |rate: u32, n: usize| -> Vec<f32> { (0..n).map(|i| 0.08 * (std::f32::consts::TAU * 1700.0 * i as f32 / rate as f32).sin()).collect() };
+        let made = |bpm: f64, base: f64| {
+            let band = made_up(48_000, bpm, 50.0, base, 0.0);
+            let voice = whistle(48_000, band.len());
+            let song = wav(&band.iter().zip(&voice).map(|(b, v)| b * 0.8 + v).collect::<Vec<_>>(), 48_000);
+            let stems = Stems::new(song.clone(), 50.0, 48_000, 0);
+            let stereo: Vec<f32> = voice.iter().flat_map(|v| [*v, *v]).collect();
+            let (long, _, _) = split::piece_frames(48_000);
+            let lean = split::lean_frames(48_000);
+            for n in 0..voice.len().div_ceil(long) {
+                let (a, b) = ((n * long).saturating_sub(lean), ((n + 1) * long + lean).min(voice.len()));
+                let part = stereo[a * 2..b * 2].to_vec();
+                stems.put(n as u64, Parts::new(48_000, a as u64, &part, &[part.clone(), vec![0.0; part.len()], vec![0.0; part.len()]]));
+            }
+            (song, Arc::new(stems))
+        };
+        let ((a, sa), (b, sb)) = (made(120.0, 55.0), made(124.0, 58.27));
+        let (ours, theirs) = (500.0, 60_000.0 / 124.0);
+        let mix = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: ours * 32.0, out_beat: ours, in_cue: theirs * 32.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0 };
+        let run = |on: bool, singer: f32| {
+            let mut d = decoder(48_000, a.clone());
+            d.obey(Command::Queue { buffer: b.clone(), gain: 1.0, duration: 0.0, mix: Some(Mixed { mix: mix.clone(), tone: (1.5, -1.5), trim: 2.0, parts: Default::default() }) });
+            *d.shared.stems.lock().unwrap() = vec![sa.clone(), sb.clone()];
+            d.shared.touch.turn(on);
+            d.shared.touch.sing(singer);
+            touched(&mut d, 40.0, Vec::new())
+        };
+        let (plain, on, gone) = (run(false, 1.0), run(true, 1.0), run(true, 0.0));
+        let off = rms(plain.iter().zip(&on).map(|(a, b)| a - b));
+        assert!(off < 0.002, "listening in changes the mix by {off}");
+        // how much of the whistle is left in every second, near its own pitch since the second song's is moved for a while
+        let whistled = |out: &[f32], sec: usize| {
+            [1700.0f32, 1604.6].into_iter().map(|hz| {
+                let (mut x, mut y) = (0.0f32, 0.0f32);
+                for i in sec * 48_000..(sec + 1) * 48_000 {
+                    let w = std::f32::consts::TAU * hz * (i % 480_000) as f32 / 48_000.0;
+                    x += out[i * 2] * w.sin();
+                    y += out[i * 2] * w.cos();
+                }
+                x.hypot(y) / 24_000.0
+            }).fold(0.0, f32::max)
+        };
+        let most = (2..38).map(|s| whistled(&gone, s)).fold(0.0, f32::max);
+        assert!(whistled(&plain, 5) > 0.07 && most < 0.012, "still whistling {most}: {:?}", (2..38).map(|s| (whistled(&gone, s) * 1000.0) as i32).collect::<Vec<_>>());
     }
 
     #[test]

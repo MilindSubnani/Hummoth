@@ -1,6 +1,7 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
 
 mod alert;
+pub(crate) mod along;
 mod backups;
 pub(crate) mod bits;
 mod cover_fade;
@@ -182,6 +183,7 @@ pub struct Shell {
     pub full_open: bool,
     pub queue_open: bool,
     pub lyrics_open: bool,
+    pub(crate) along: along::Along,
     // the sheet every menu opens in, what it's about and where it opened from
     pub sheet: sheet::SheetState,
     // cached song about data for the shared song details menu pages
@@ -400,6 +402,7 @@ impl Shell {
             full_open: false,
             queue_open: false,
             lyrics_open: false,
+            along: along::Along::default(),
             sheet: sheet::SheetState::default(),
             song_about: song_details::SongAboutCache::default(),
             sleep_timer: sleep_timer::SleepTimer::default(),
@@ -1264,6 +1267,9 @@ impl Shell {
         // the phone's player only moves its lyrics while they're the view showing
         let lyrics_shown = !self.queue_open && (!self.phone || self.lyrics_open);
         if self.full_open {
+            if self.playing() && self.along.mode.is_some() && along::moves(self) {
+                return Some(Duration::ZERO);
+            }
             if self.playing() && lyrics_shown && synced_lyrics {
                 return Some(Duration::ZERO);
             }
@@ -1758,6 +1764,8 @@ impl Shell {
         } else if self.sheet.step_back() {
         } else if self.lyrics_menu.is_some() {
             self.lyrics_menu = None;
+        } else if self.along.mode.is_some() {
+            along::close(self);
         } else if self.queue_open {
             self.queue_open = false;
         } else if self.full_open && self.lyrics_open && self.phone {
@@ -1821,7 +1829,7 @@ impl Shell {
 
     // the phone's full player with its cover in view, which a finger carries about instead of scrolling
     pub(crate) fn cover_showing(&self) -> bool {
-        self.phone && self.full_open && !self.lyrics_open && !self.queue_open
+        self.phone && self.full_open && !self.lyrics_open && !self.queue_open && self.along.mode.is_none()
     }
 
     fn handle_clicks(&mut self, ui: &mut Ui) {

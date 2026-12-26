@@ -617,7 +617,19 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Escape) => "escape".to_string(),
                     _ => return,
                 };
-                if r.shell.shortcut(&key, cmd, r.modifiers.alt_key()) {
+                if !cmd && !r.modifiers.alt_key() && shell::along::key(&mut r.shell, &key, true) || r.shell.shortcut(&key, cmd, r.modifiers.alt_key()) {
+                    r.dirty = true;
+                }
+            }
+            // only a scratch or an echo ends when its key is let go
+            WindowEvent::KeyboardInput { event, .. } => {
+                let key = match &event.logical_key {
+                    Key::Character(c) => c.to_lowercase(),
+                    Key::Named(NamedKey::ArrowRight) => "right".to_string(),
+                    Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
+                    _ => return,
+                };
+                if matches!(key.as_str(), "e" | "left" | "right") && shell::along::key(&mut r.shell, &key, false) {
                     r.dirty = true;
                 }
             }
@@ -1938,6 +1950,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         shell.lyrics_open = flag("--lyrics");
         if flag("--menu") {
             shell.open_menu_for_current(value("--menu-page").map(String::as_str));
+        }
+        if let Some(mode) = value("--along") {
+            shell::along::pose(&mut shell, mode);
         }
         // pinned fully open unless asked otherwise, since the frames here never move the clock and the slide would never finish
         shell.full_progress = Some(value("--full-at").and_then(|v| v.parse().ok()).unwrap_or(1.0));

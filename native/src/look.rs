@@ -90,6 +90,12 @@ impl Look {
         }
     }
 
+    // one more bright colour, on the other side of the figure from the second
+    pub fn third(&self) -> Color {
+        let (_, c, h) = to_lch(self.figure);
+        if c < GREY { self.second.lerp(self.ground, 0.4) } else { lch(0.72, 0.17, h - 38.0) }
+    }
+
     // sheets and cards, a step up from the dark towards the light
     pub fn panel(&self) -> Color {
         self.deep.lerp(self.ground, 0.55)

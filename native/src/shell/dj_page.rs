@@ -368,13 +368,22 @@ fn on_air<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
     let t = ui.flag(fire, hot, 0.3);
     let lit = hover(ui, fire);
     let press = bounce(ui, fire, 1.0, 0.95);
-    out.push(
-        row().w_full().h(44.0).no_shrink().justify_center().child(if t > 0.01 {
-            row().id(fire).h(44.0).px(18.0).gap(9.0).radius(22.0).center().bg(LIFT.with_alpha(LIFT.a + 0.06 * lit)).opacity(t).scale(press * (0.94 + 0.06 * t)).child(icon("fire", 21.0, ACCENT)).child(text("That mix was fire", bold(15.0, TEXT)))
-        } else {
-            text("Hold to build up, let go to drop", font(14.0, TEXT_SECONDARY))
-        }),
-    );
+    let said = if t > 0.01 {
+        row().id(fire).h(44.0).px(18.0).gap(9.0).radius(22.0).center().bg(LIFT.with_alpha(LIFT.a + 0.06 * lit)).opacity(t).scale(press * (0.94 + 0.06 * t)).child(icon("fire", 21.0, ACCENT)).child(text("That mix was fire", bold(15.0, TEXT)))
+    } else {
+        text("Hold to build up, let go to drop", font(14.0, TEXT_SECONDARY))
+    };
+    // hands on the record, on a page of its own so they're never taken for a swipe
+    let along = id("dj-along");
+    let (lit, press) = (hover(ui, along), bounce(ui, along, 1.0, 0.96));
+    let along = row().id(along).h(44.0).px(20.0).gap(9.0).radius(22.0).center().no_shrink().scale(press).stroke(1.0, ACCENT.with_alpha(0.55 + 0.35 * lit)).child(icon("vinyl", 20.0, ACCENT)).child(text("Play along", bold(15.0, TEXT)));
+    let line = || row().w_full().h(44.0).no_shrink().justify_center();
+    if page.desk {
+        out.push(line().gap(18.0).child(said).child(along));
+    } else {
+        out.push(line().child(said));
+        out.push(line().margin(8.0, 0.0, 0.0, 0.0).child(along));
+    }
     if with_list {
         out.push(div().h(24.0).no_shrink());
         out.extend(coming(shell, ui, scale, 6));
@@ -548,10 +557,12 @@ fn buttons<'a>(shell: &mut Shell, ui: &mut Ui, page: &Page, view: &mut View, now
         })
         .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
     ).child(text("Drop", title(17.0, ACCENT_INK)));
-    row().w_full().max_w(440.0).align_center().no_shrink().margin(10.0, 0.0, 10.0, 0.0).pad(0.0, 0.0, 0.0, if page.desk { (page.wide - page.side * 2.0 - 440.0).max(0.0) * 0.5 } else { 0.0 })
-        .child(side(ui, keep, "heart", "Keep this", true))
-        .child(big)
-        .child(side(ui, next, "next", "Next", ready))
+    row().w_full().justify_center().no_shrink().margin(10.0, 0.0, 10.0, 0.0).child(
+        row().w_full().max_w(440.0).align_center()
+            .child(side(ui, keep, "heart", "Keep this", true))
+            .child(big)
+            .child(side(ui, next, "next", "Next", ready)),
+    )
 }
 
 // a song to ask for, and the ones on their way

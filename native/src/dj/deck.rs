@@ -354,8 +354,9 @@ pub fn limit(x: f32) -> f32 {
 
 // plays a song faster or slower without its pitch following, or moves the pitch on purpose
 // the song runs untouched and only now and then skips or repeats a few milliseconds where it matches itself, so there's far less to hear than in one rebuilt from small pieces
+// each frame is W values wide, stereo first, and whatever comes after it moves with it
 #[derive(Default)]
-pub struct Stretch {
+pub struct Stretch<const W: usize> {
     held: Vec<f32>,
     // where it's playing from, and where it should be by now, in held frames
     tail: usize,
@@ -367,21 +368,21 @@ pub struct Stretch {
     at: f64,
 }
 
-impl Stretch {
+impl<const W: usize> Stretch<W> {
     pub fn is_empty(&self) -> bool {
-        self.held.len() / 2 <= self.tail && self.pitched.is_empty()
+        self.held.len() / W <= self.tail && self.pitched.is_empty()
     }
 
     // exactly this many frames, less only at the end of the song
     pub fn pull(&mut self, frames: usize, speed: f32, pitch: f32, rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>) -> Vec<f32> {
         if (pitch - 1.0).abs() < 1e-5 {
             // what was waiting goes first, so going back to the song's own pitch skips nothing
-            let mut out = self.pitched.split_off(self.pitched.len().min(self.at.round() as usize * 2));
+            let mut out = self.pitched.split_off(self.pitched.len().min(self.at.round() as usize * W));
             (self.pitched, self.at) = (Vec::new(), 0.0);
-            let left = frames.saturating_sub(out.len() / 2);
+            let left = frames.saturating_sub(out.len() / W);
             self.run(&mut out, left, speed, rate, &mut more);
-            if out.len() > frames * 2 {
-                self.pitched = out.split_off(frames * 2);
+            if out.len() > frames * W {
+                self.pitched = out.split_off(frames * W);
             }
             return out;
         }
@@ -392,15 +393,15 @@ impl Stretch {
             self.pitched = first.repeat(2);
         }
         let need = (self.at + frames as f64 * f64::from(pitch)) as usize + 3;
-        let short = need.saturating_sub(self.pitched.len() / 2);
+        let short = need.saturating_sub(self.pitched.len() / W);
         let mut waiting = std::mem::take(&mut self.pitched);
         self.run(&mut waiting, short, speed / pitch, rate, &mut more);
-        let have = waiting.len() / 2;
-        let mut out = Vec::with_capacity(frames * 2);
-        while out.len() < frames * 2 && self.at as usize + 2 < have && self.at >= 1.0 {
+        let have = waiting.len() / W;
+        let mut out = Vec::with_capacity(frames * W);
+        while out.len() < frames * W && self.at as usize + 2 < have && self.at >= 1.0 {
             let (i, f) = (self.at as usize, self.at.fract() as f32);
-            for side in 0..2 {
-                let p: [f32; 4] = std::array::from_fn(|n| waiting[(i + n - 1) * 2 + side]);
+            for side in 0..W {
+                let p: [f32; 4] = std::array::from_fn(|n| waiting[(i + n - 1) * W + side]);
                 let c1 = 0.5 * (p[2] - p[0]);
                 let c2 = p[0] - 2.5 * p[1] + 2.0 * p[2] - 0.5 * p[3];
                 let c3 = 0.5 * (p[3] - p[0]) + 1.5 * (p[1] - p[2]);
@@ -408,11 +409,11 @@ impl Stretch {
             }
             self.at += f64::from(pitch);
         }
-        if self.ended && out.len() < frames * 2 {
+        if self.ended && out.len() < frames * W {
             return out;
         }
         let gone = (self.at as usize).saturating_sub(1).min(have);
-        waiting.drain(..gone * 2);
+        waiting.drain(..gone * W);
         self.at -= gone as f64;
         self.pitched = waiting;
         out
@@ -424,35 +425,35 @@ impl Stretch {
         let off = (speed - 1.0).abs();
         // about five thousandths of a second drift by between two joins
         let every = ((0.005 / off.max(1e-6)).clamp(0.02, 0.12) * rate as f32) as usize;
-        let goal = out.len() + frames * 2;
+        let goal = out.len() + frames * W;
         while out.len() < goal {
             let steady = off < 1e-4;
             let join = !steady && self.since >= every;
-            let room = (goal - out.len()) / 2;
+            let room = (goal - out.len()) / W;
             let need = if join { self.tail.max(self.want as usize + reach) + blend + 1 } else { self.tail + room };
-            while self.held.len() / 2 < need && !self.ended {
+            while self.held.len() / W < need && !self.ended {
                 match more() {
                     Some(sound) => self.held.extend_from_slice(&sound),
                     None => self.ended = true,
                 }
             }
-            let have = self.held.len() / 2;
+            let have = self.held.len() / W;
             if have <= self.tail {
                 break;
             }
             if join && have >= need {
                 let from = self.lined_up(blend, reach);
                 // laid over what plays next, which is then taken from the new place
-                let old = self.held[self.tail * 2..(self.tail + blend) * 2].to_vec();
-                for (i, (b, a)) in self.held[from * 2..].iter_mut().zip(old).enumerate() {
-                    *b = a + (*b - a) * (i / 2) as f32 / blend as f32;
+                let old = self.held[self.tail * W..(self.tail + blend) * W].to_vec();
+                for (i, (b, a)) in self.held[from * W..].iter_mut().zip(old).enumerate() {
+                    *b = a + (*b - a) * (i / W) as f32 / blend as f32;
                 }
                 self.tail = from;
                 self.since = 0;
                 continue;
             }
             let take = (have - self.tail).min(room).min(if steady || join { usize::MAX } else { every - self.since });
-            out.extend_from_slice(&self.held[self.tail * 2..(self.tail + take) * 2]);
+            out.extend_from_slice(&self.held[self.tail * W..(self.tail + take) * W]);
             self.tail += take;
             if steady {
                 (self.want, self.since) = (self.tail as f64, 0);
@@ -462,7 +463,7 @@ impl Stretch {
             }
             let done = self.tail.min((self.want as usize).saturating_sub(reach));
             if done > rate as usize {
-                self.held.drain(..done * 2);
+                self.held.drain(..done * W);
                 self.tail -= done;
                 self.want -= done as f64;
             }
@@ -472,7 +473,7 @@ impl Stretch {
     // the start near where the song should be that carries on most like the last piece would have, coarsely first and then to the frame
     fn lined_up(&self, hop: usize, reach: usize) -> usize {
         let want = self.want as usize;
-        let mono = |i: usize| self.held[i * 2] + self.held[i * 2 + 1];
+        let mono = |i: usize| self.held[i * W] + self.held[i * W + 1];
         let alike = |from: usize| {
             let (mut both, mut own) = (0.0f32, 1e-6f32);
             for i in (0..hop).step_by(4) {
@@ -535,7 +536,7 @@ mod tests {
             0.3 * (2.0 * PI * 220.0 * t).sin() + if i % (RATE as usize / 2) < 96 { 0.6 } else { 0.0 }
         }).collect());
         for (speed, pitch) in [(1.06f32, 1.0f32), (0.94, 1.0), (1.0, 1.0595), (0.97, 0.9439)] {
-            let mut stretch = Stretch::default();
+            let mut stretch = Stretch::<2>::default();
             let mut chunks = song.chunks(1777 * 2).map(<[f32]>::to_vec);
             let mut out = Vec::new();
             while out.len() < RATE as usize * 2 * 9 {
@@ -555,7 +556,7 @@ mod tests {
             assert!(firsts.len() > 15);
         }
         // at its own speed nothing is touched at all
-        let mut plain = Stretch::default();
+        let mut plain = Stretch::<2>::default();
         let mut chunks = song.chunks(999 * 2).map(<[f32]>::to_vec);
         assert_eq!(plain.pull(20_000, 1.0, 1.0, RATE, || chunks.next()), song[..40_000]);
     }

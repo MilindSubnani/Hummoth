@@ -144,6 +144,7 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
     let anim = animations_enabled(&shell.settings);
     let (now, dt) = (ui.time(), ui.dt());
     let playing = shell.playing();
+    let held = shell.along.holds();
     let audio = shell.player.theme_audio();
     let key = shell.current.as_ref().map(|s| s.id.clone());
     let mut thrown = 0.0;
@@ -258,7 +259,7 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
     let lean = (m.side.v * 0.0022).clamp(-3.0, 3.0);
     m.lean.step(lean, 90.0, 0.37, dt);
     let spread = if playing { 1.0 } else { 0.0 };
-    if playing && anim {
+    if playing && anim && !held {
         m.turn += dt * TURNING;
     }
     m.wings.step(spread, 70.0, 0.54, dt);
@@ -363,6 +364,11 @@ pub(super) fn beat(shell: &Shell, now: f32, late: f32) -> f32 {
     if shell.playing() { push(&shell.moth, now, late) } else { 0.0 }
 }
 
+// a hand turns the record this much further
+pub(super) fn turn_by(shell: &mut Shell, by: f32) {
+    shell.moth.turn += by;
+}
+
 // how far round the playing cover has turned
 pub(super) fn turned(shell: &Shell) -> f32 {
     shell.moth.turn
@@ -403,6 +409,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, perch: Per
             live: if playing { 1.0 } else { 0.0 },
             alpha: perch.wings,
             shape: shell.moth_shape(),
+            played: super::along::played(shell, &look),
         };
         wings(scene, &look, m, now, &w);
     }
@@ -445,6 +452,8 @@ struct Wings {
     live: f32,
     alpha: f32,
     shape: Shape,
+    // while someone plays along, each fourth line belongs to one of the song's parts
+    played: Option<super::along::Played>,
 }
 
 // wings engraved in fine lines either side of the cover, each line feeling the beat a moment after the one inside it
@@ -457,23 +466,43 @@ fn wings(scene: &mut Scene, look: &Look, m: &MothUi, now: f32, w: &Wings) {
         for k in 0..lines {
             let n = k as f32;
             let u = n / (lines - 1) as f32;
-            let hit = push(m, now, n * LAG) * w.live;
-            let out = r + 9.0 * (r / 80.0).min(1.0) + n * gap * long * w.open + hit * 5.0 * (1.0 - u * 0.4) + m.burst.x * (n + 1.0) * 1.6;
+            let accent = k % own.stripe == own.stripe - 1;
+            // the music, drums, bass and voice take turns, and in singing only the voice's lines come and go
+            let who = [3, 1, 2, 0][k % 4];
+            let level = w.played.as_ref().map_or(1.0, |p| { let plain = if accent { p.levels[0] } else { 1.0 }; plain + (p.levels[who] - plain) * p.own });
+            if level < 0.01 {
+                continue;
+            }
+            let hit = push(m, now, n * LAG) * w.live * w.played.as_ref().map_or(1.0, |p| p.levels[1]);
+            let out = r + 9.0 * (r / 80.0).min(1.0) + n * gap * long * w.open + hit * 5.0 * (1.0 - u * 0.4) + m.burst.x * (n + 1.0) * 1.6 + (1.0 - level) * gap * 3.0;
             let half = (spread * (1.0 - 0.8 * u.powf(2.1)) * (0.7 + 0.3 * w.open)).max(0.01);
             let mid = tilt + if tilt < 0.0 { -0.26 } else { 0.2 } * u * u;
-            let accent = k % own.stripe == own.stripe - 1;
-            let colour = if accent { look.second } else { look.figure }.with_alpha((0.95 - u * 0.62) * (0.74 + hit * 0.26) * w.alpha);
-            let lean = m.lean.x * (n + 1.0) * 0.006;
+            let mut colour = if accent { look.second } else { look.figure };
+            let mut lean = m.lean.x * (n + 1.0) * 0.006;
+            if let Some(p) = &w.played {
+                colour = colour.lerp(p.colours[who], p.own);
+                lean += p.lag * (0.3 + u);
+            }
+            let colour = colour.with_alpha((0.95 - u * 0.62) * (0.74 + hit * 0.26) * w.alpha * level);
             for angle in [mid + lean, PI - mid + lean] {
                 scene.arc((cx, cy), out.max(1.0), angle, half, if accent { 1.9 } else { 1.05 }, colour);
+                // an echo runs on out past the wing, a ring for every repeat
+                if let Some(p) = w.played.as_ref().filter(|p| p.glow > 0.02 && k % 4 == 3) {
+                    for j in 1..4 {
+                        let past = (j as f32 * 13.0 + (p.beat / 0.75).fract() * 13.0) * (r / 95.0).min(1.3);
+                        scene.arc((cx, cy), out + past * p.glow, angle, half, 1.0, look.second.with_alpha((0.95 - u * 0.62) * w.alpha * p.glow * 0.55f32.powi(j)));
+                    }
+                }
             }
         }
     }
     let far = r + gap * FRONT as f32 * 0.56 * own.grown * w.open;
     let low = r + gap * BACK as f32 * 0.5 * own.grown * own.tail * w.open;
-    let (sin, cos) = (-0.6 + flap).sin_cos();
-    let (low_sin, low_cos) = (0.62 - flap).sin_cos();
+    let lag = w.played.as_ref().map_or(0.0, |p| p.lag * 0.86);
     for way in [-1.0f32, 1.0] {
+        // both sides go the way the record's turned
+        let (sin, cos) = (-0.6 + flap + lag * way).sin_cos();
+        let (low_sin, low_cos) = (0.62 - flap + lag * way).sin_cos();
         // the eye on each front wing, and a smaller one on the back once it's old enough
         let eye = (cx + way * cos * far, cy + sin * far);
         let back = (cx + way * low_cos * low, cy + low_sin * low);
@@ -497,7 +526,7 @@ pub(super) fn portrait(scene: &mut Scene, rect: Rect, shape: Shape, cover: Optio
     let look = colours(scene);
     let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.52);
     let r = (rect.h * 0.21).min(rect.w * 0.15);
-    wings(scene, &look, &MothUi::default(), 0.0, &Wings { center, r, gap: r * 0.115, open: 1.0, live: 0.0, alpha: 1.0, shape });
+    wings(scene, &look, &MothUi::default(), 0.0, &Wings { center, r, gap: r * 0.115, open: 1.0, live: 0.0, alpha: 1.0, shape, played: None });
     disc(scene, &[cover.map(|c| (c, 1.0))], center, r, 0.0);
 }
 

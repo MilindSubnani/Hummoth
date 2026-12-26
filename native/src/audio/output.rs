@@ -82,12 +82,13 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         .map_err(|e| refused(device, "config", e, "Couldn't use the sound output. Check your speakers or headphones."))?;
     let rate = supported.sample_rate();
     let channels = supported.channels() as usize;
-    let mut ring = make_ring(rate, channels);
+    let mut ring = make_ring(rate, channels + super::touch::EXTRA);
     let device_rate = rate;
     let mut level = 0.0f32;
     let mut gain = 1.0f32;
     let mut equalizer = super::eq::Equalizer::new(rate, channels);
     let mut effects = super::fx::Effects::new(rate);
+    let mut hands = super::touch::Hands::new(rate);
     // frames taken out of the ring since it was made, played or dropped, matching the decoder's count of frames put in
     let mut consumed: u64 = 0;
     let mut source_phase = 0.0_f64;
@@ -103,12 +104,15 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         let shared = &callback_shared;
         shared.beats.fetch_add(1, Ordering::Relaxed);
         let ch = channels.max(1);
+        // each frame in the ring has more to it than the speaker's channels
+        let wide = ch + super::touch::EXTRA;
         if shared.flush.load(Ordering::Acquire) {
             let queued = ring.slots();
             if let Ok(chunk) = ring.read_chunk(queued) {
                 chunk.commit_all();
             }
-            consumed += (queued / ch) as u64;
+            consumed += (queued / wide) as u64;
+            hands.forget();
             shared.consumed.store(consumed, Ordering::Release);
             shared.played.store(0, Ordering::Release);
             source_phase = 0.0;
@@ -126,9 +130,10 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
             return;
         }
         let target_gain = f32::from_bits(shared.gain.load(Ordering::Acquire));
-        let available = (ring.slots() / ch) * ch;
+        let available = (ring.slots() / wide) * wide;
         let rate = f64::from(f32::from_bits(shared.playback_rate.load(Ordering::Relaxed)));
-        let needed = ((source_phase + frames as f64 * rate).ceil() as usize + 1).saturating_mul(ch);
+        let touched = hands.begin(&shared.touch);
+        let needed = ((source_phase + frames as f64 * rate).ceil() as usize + 1 + touched.unwrap_or(0)).saturating_mul(wide);
         let read = available.min(needed);
         let step_level = if paused { -1.0 / FADE_FRAMES } else { 1.0 / FADE_FRAMES };
         let step_gain = (target_gain - gain) / frames.max(1) as f32;
@@ -137,9 +142,13 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
         let (from_level, from_gain) = (level, gain);
         if let Ok(chunk) = ring.read_chunk(read) {
             let (a, b) = chunk.as_slices();
-            let source_frames = read / ch;
+            let source_frames = read / wide;
             let eof = shared.decoded_all.load(Ordering::Acquire);
             let sample = |index: usize| if index < a.len() { a[index] } else { b[index - a.len()] };
+            if touched.is_some() {
+                // a mono speaker's one channel stands for both
+                hands.look(consumed, source_frames, |i| std::array::from_fn(|c| if c < 2 { sample(i * wide + c.min(ch - 1)) } else { sample(i * wide + ch + c - 2) }));
+            }
             let measure = shared.measure_theme_audio.load(Ordering::Relaxed);
             let mut energy = [0.0_f32; 4];
             for frame in out[..frames * ch].chunks_exact_mut(ch) {
@@ -150,8 +159,8 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                 }
                 let next = (index + 1).min(source_frames - 1);
                 for (channel, target) in frame.iter_mut().enumerate() {
-                    let from = sample(index * ch + channel);
-                    let to = sample(next * ch + channel);
+                    let from = sample(index * wide + channel);
+                    let to = sample(next * wide + channel);
                     let input = from + (to - from) * fraction;
                     if measure && channel == 0 {
                         low += low_step * (input - low);
@@ -161,6 +170,14 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                         }
                     }
                     *target = input;
+                }
+                if touched.is_some() {
+                    let [left, right] = hands.frame(&shared.touch, consumed as f64 + source_phase, rate as f32);
+                    if ch == 1 {
+                        frame[0] = (left + right) * 0.5;
+                    } else {
+                        (frame[0], frame[1]) = (left, right);
+                    }
                 }
                 source_phase += rate;
                 n += ch;
@@ -175,9 +192,12 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
                 meters = [0.0; 4];
                 shared.theme_audio.store(0, Ordering::Relaxed);
             }
+            if touched.is_some() {
+                hands.tell(&shared.touch, consumed as f64 + source_phase);
+            }
             taken = (source_phase as usize).min(source_frames) as u64;
             source_phase -= taken as f64;
-            chunk.commit(taken as usize * ch);
+            chunk.commit(taken as usize * wide);
         }
         equalizer.process(&shared.eq, &mut out[..n]);
         effects.process(&shared.fx, &mut out[..n], ch);

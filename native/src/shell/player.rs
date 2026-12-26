@@ -3,7 +3,7 @@
 use super::now::{self, Spots};
 use super::player_styles::{self, Style};
 use super::settings_prefs::animations_enabled;
-use super::{cover_fade, module_theme, moth, volume, Shell};
+use super::{along, cover_fade, module_theme, moth, volume, Shell};
 use crate::gfx::{Color, Fill, Layer, Rect, Scene, TextSystem};
 use crate::theme::{font, ACCENT, ACCENT_INK, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::transport::{play_glyph, skip_glyph};
@@ -41,7 +41,7 @@ pub(super) fn controls_hide_in(shell: &Shell, time: f32) -> Option<f32> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, open: f32, from: Rect, time: f32) {
     if moth::on(shell) {
-        moth::step(shell, ui, if shell.phone { w } else { w * ART_W }, !shell.phone || !(shell.lyrics_open || shell.queue_open || super::sheet::any_open(shell)));
+        moth::step(shell, ui, if shell.phone { w } else { w * ART_W }, shell.along.mode.is_none() && (!shell.phone || !(shell.lyrics_open || shell.queue_open || super::sheet::any_open(shell))));
     }
     if shell.phone {
         return now::phone(shell, ui, scene, text_system, w, h, time, open);
@@ -78,12 +78,31 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     } else {
         moth::ground(shell, scene, full, perch.center, time);
     }
+    let k = along::shown(shell, ui);
+    if style.is_dark() && k > 0.0 {
+        scene.push_opacity(k);
+        moth::ground(shell, scene, full, perch.center, time);
+        scene.pop_opacity();
+    }
     module_theme::player(shell, scene, full, &url, time);
 
+    if k > 0.0 {
+        along::draw(shell, ui, scene, text_system, w, h, k);
+        // from another look it fades in where it's going to be
+        let perch = along::perch(shell, perch, k, w, h);
+        scene.push_opacity(if style == Style::Moth { 1.0 } else { k });
+        moth::draw(shell, ui, scene, perch);
+        scene.pop_opacity();
+        if k > 0.999 {
+            return;
+        }
+        scene.push_opacity(1.0 - k);
+    }
     if style.is_split() {
         let art = shell.theme.placement(0);
         scene.push_transform(art.scale, (w * 0.275, h * 0.5), (art.dx * w, art.dy * h));
         match style {
+            Style::Moth if k > 0.0 => {}
             Style::Moth => {
                 moth::handle(ui, scene, text_system, &perch);
                 moth::draw(shell, ui, scene, perch);
@@ -111,6 +130,9 @@ fn content(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
     }
     module_theme::decorations(shell, scene, full, anim);
     corners(shell, ui, scene, text_system, w, 0.28 + 0.72 * awake, style == Style::Poster);
+    if k > 0.0 {
+        scene.pop_opacity();
+    }
 }
 
 // whether the buttons are wanted: while anything's open, the song's paused, or the pointer has moved lately

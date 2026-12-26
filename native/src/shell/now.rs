@@ -4,7 +4,7 @@ use super::moth::{self, Perch};
 use super::player::{seek_line, time_row, transport_row};
 use super::player_styles::{self, Canvas, Style};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, romanize_enabled};
-use super::{cover_fade, lyrics, lyrics_menu, queue, volume, LyricsState, PaneTab, Shell};
+use super::{along, cover_fade, lyrics, lyrics_menu, queue, volume, LyricsState, PaneTab, Shell};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{bold, font, title, ACCENT, LINE, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, row, sub, text, Curve, El, Id, Ui};
@@ -21,6 +21,7 @@ const NAME_H: f32 = 62.0;
 const SEEK_H: f32 = 54.0;
 const TIME_H: f32 = 20.0;
 const MORE_H: f32 = 44.0;
+const WITH_H: f32 = 44.0;
 // how far the player gets pulled down before letting go puts it away
 const CLOSE_PULL: f32 = 130.0;
 
@@ -32,6 +33,7 @@ pub(super) struct Spots {
     seek: f32,
     time: f32,
     buttons: f32,
+    with: f32,
     more: f32,
     play: f32,
 }
@@ -41,10 +43,11 @@ impl Spots {
         // a short screen gives up a little of the buttons so the cover keeps its room
         let play = if area.h < 700.0 { 72.0 } else { 84.0 };
         let more = area.bottom() - foot - MORE_H;
-        let buttons = more - 12.0 - play;
+        let with = more - 6.0 - WITH_H;
+        let buttons = with - 14.0 - play;
         let time = buttons - 10.0 - TIME_H;
         let seek = time - SEEK_H + 4.0;
-        Self { area, top: area.y + top, name: seek - 2.0 - NAME_H, seek, time, buttons, more, play }
+        Self { area, top: area.y + top, name: seek - 2.0 - NAME_H, seek, time, buttons, with, more, play }
     }
 
     // the room the cover, the words or the queue have
@@ -75,6 +78,7 @@ impl Spots {
 }
 
 pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
+    along::clicks(shell, ui);
     if ui.clicked(id("fpp-lyrics")) {
         shell.lyrics_open = !(shell.lyrics_open && !shell.queue_open);
         shell.queue_open = false;
@@ -121,48 +125,68 @@ pub(super) fn phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
         moth::ground(shell, scene, full, big.center, time);
     }
 
+    let k = along::shown(shell, ui);
+    if style.is_dark() && k > 0.0 {
+        scene.push_opacity(k);
+        moth::ground(shell, scene, full, big.center, time);
+        scene.pop_opacity();
+    }
     let dur = if animations_enabled(&shell.settings) { 0.36 } else { 0.0 };
     let words = ui.flag(id("fpp-words"), shell.lyrics_open && !shell.queue_open, dur);
     let list = ui.flag(id("fpp-list"), shell.queue_open, dur);
     let away = words.max(list);
     // a poster's top half is bright, so its buttons go over it in the dark colour
     let bright = style == Style::Poster && away < 0.5;
-    if !bright {
-        top_bar(shell, ui, scene, text_system, &spots);
+    if k < 0.999 {
+        if k > 0.0 {
+            scene.push_opacity(1.0 - k);
+        }
+        if !bright {
+            top_bar(shell, ui, scene, text_system, &spots);
+        }
+        if !style.is_split() && away < 0.999 {
+            // the other looks bring their own buttons and take the room down to the bottom row, until the lyrics or the queue comes in
+            let y = spots.top + TOP_H;
+            scene.push_opacity(1.0 - away);
+            player_styles::draw(shell, &mut Canvas { ui, scene, text: text_system, area: Rect::new(0.0, y, w, spots.more - 6.0 - y), awake: 1.0, time }, style);
+            scene.pop_opacity();
+        } else if !is_moth && away < 0.999 {
+            cover(shell, ui, scene, &spots, style, 1.0 - away);
+        }
+        if bright {
+            moth::in_the_dark(scene, |scene| top_bar(shell, ui, scene, text_system, &spots));
+        }
+        over(shell, ui, scene, text_system, &spots, words, list);
+        if style.is_split() || away > 0.5 {
+            controls(shell, ui, scene, text_system, &spots, if style.is_split() { 1.0 } else { away });
+        }
+        more_row(shell, ui, scene, text_system, spots.more_row(), true);
+        if k > 0.0 {
+            scene.pop_opacity();
+        }
     }
-    if !style.is_split() && away < 0.999 {
-        // the other looks bring their own buttons and take the room down to the bottom row, until the lyrics or the queue comes in
-        let y = spots.top + TOP_H;
-        scene.push_opacity(1.0 - away);
-        player_styles::draw(shell, &mut Canvas { ui, scene, text: text_system, area: Rect::new(0.0, y, w, spots.more - 6.0 - y), awake: 1.0, time }, style);
-        scene.pop_opacity();
-    } else if !is_moth && away < 0.999 {
-        cover(shell, ui, scene, &spots, style, 1.0 - away);
+    if k > 0.0 {
+        along::draw(shell, ui, scene, text_system, w, h, k);
     }
-    if bright {
-        moth::in_the_dark(scene, |scene| top_bar(shell, ui, scene, text_system, &spots));
-    }
-    over(shell, ui, scene, text_system, &spots, words, list);
-    if style.is_split() || away > 0.5 {
-        controls(shell, ui, scene, text_system, &spots, if style.is_split() { 1.0 } else { away });
-    }
-    more_row(shell, ui, scene, text_system, spots.more_row(), true);
 
     // the cover's one disc everywhere, in the mini player and in the middle of the wings
-    let perch = is_moth.then(|| {
+    let perch = (is_moth || k > 0.0).then(|| {
         let mix = |a: f32, b: f32| a + (b - a) * open;
-        let settled = open.clamp(0.0, 1.0) * (1.0 - away);
+        let settled = open.clamp(0.0, 1.0) * (1.0 - away * (1.0 - k));
         // on its way it's measured against the screen, since the sheet it belongs to is still coming up
         let from = ui.rect(id("mini-art")).map_or((SIDE + 29.0, h - 120.0), |r| (r.x + r.w * 0.5, r.y + r.h * 0.5));
+        let big = along::perch(shell, big, k, w, h);
         Perch { center: (mix(from.0, big.center.0), mix(from.1, big.center.1 + pulled) - pull), across: mix(MINI_DISC, big.across), wings: settled * settled, loose: settled, ..big }
     });
     if pull > 0.0 {
         scene.pop_transform();
         scene.pop_clip();
     }
-    if let Some(mut perch) = perch.filter(|_| away < 0.999) {
+    // from another look it fades in where it's going to be
+    let seen = if is_moth { 1.0 - away * (1.0 - k) } else { k };
+    if let Some(mut perch) = perch.filter(|_| seen > 0.001) {
         perch.center.1 += pull;
-        scene.push_opacity(1.0 - away);
+        scene.push_opacity(seen);
         moth::draw(shell, ui, scene, perch);
         scene.pop_opacity();
         moth::throw_hint(shell, scene, text_system, Rect::new(0.0, shell.insets.top + 8.0, w, 40.0));
@@ -202,7 +226,7 @@ pub(super) fn side(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
 // a finger pulling the cover down drags the player along, and letting go far enough down puts it away
 fn pull(shell: &mut Shell, ui: &mut Ui, is_moth: bool, open: f32) -> f32 {
-    let on_cover = shell.full_open && !shell.lyrics_open && !shell.queue_open && !super::sheet::any_open(shell) && !(is_moth && moth::sideways(shell));
+    let on_cover = shell.full_open && shell.along.mode.is_none() && !shell.lyrics_open && !shell.queue_open && !super::sheet::any_open(shell) && !(is_moth && moth::sideways(shell));
     let (dy, touching, dt) = (ui.input.raw_scroll_y(), ui.input.touching, ui.dt());
     let pulled = {
         let pulled: &mut f32 = ui.memory(id("fpp-pull"));
@@ -323,30 +347,7 @@ fn cover(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, s: &Spots, style: St
 pub(super) fn over(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, s: &Spots, words: f32, list: f32) {
     let stage = s.stage();
     if words > 0.001 {
-        let size = (24.0 * (shell.settings.lyrics_size as f32).clamp(0.7, 1.6)).clamp(18.0, 40.0);
-        let look = lyrics::LyricsLook {
-            view: id(if shell.phone { "fp-lyrics" } else { "pane-lyrics" }),
-            size,
-            gap: size * 0.8,
-            pad: (stage.h * 0.2, SIDE + size * 0.5, stage.h * 0.5, SIDE),
-            follow_at: 0.34,
-            blur_step: size * 0.09,
-            blur_enabled: shell.settings.lyrics_blur && element_blur_enabled(&shell.settings),
-            high_bloom: high_bloom_enabled(&shell.settings),
-            romanize: romanize_enabled(&shell.settings),
-            animations: animations_enabled(&shell.settings) && shell.theme.lyric_animations(),
-            bloom_shader: shell.lyrics_bloom.clone(),
-            edge_fade: true,
-        };
-        if let Some(t) = lyrics::clicked_time(ui, &look, shell.shown_lyrics()) {
-            shell.seek_to_lyric(t);
-        }
-        let now = shell.lyrics_clock();
-        let sung = lyrics::sung_line(shell.shown_lyrics(), now);
-        lyrics::follow(ui, &look, shell.shown_lyrics(), sung);
-        let pose = shell.theme.lyrics_motion(animations_enabled(&shell.settings));
-        let view = col().w_full().h_full().opacity(words * pose.opacity).offset(pose.x, 18.0 * (1.0 - words) + pose.y).scale(pose.scale).child(lyrics::view(ui, shell.shown_lyrics(), sung, &look, now));
-        ui.render(scene, text_system, view, stage);
+        self::words(shell, ui, scene, text_system, stage, 1.0, words);
         if !shell.phone && !shell.full_open {
             // beside a page the row above is full, so where they come from sits over the words
             let chip = lyrics_menu::chip(ui, id("pane-lyrics-src"), source_name(shell));
@@ -358,6 +359,34 @@ pub(super) fn over(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         let shown = col().w_full().h_full().px(SIDE - 6.0).opacity(list).offset(0.0, 18.0 * (1.0 - list)).child(rows);
         ui.render(scene, text_system, shown, stage);
     }
+}
+
+// the song's words in this much room, bigger for singing along to
+pub(super) fn words(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, stage: Rect, bigger: f32, words: f32) {
+    let size = (24.0 * bigger * (shell.settings.lyrics_size as f32).clamp(0.7, 1.6)).clamp(18.0, 46.0);
+    let look = lyrics::LyricsLook {
+        view: id(if shell.phone { "fp-lyrics" } else { "pane-lyrics" }),
+        size,
+        gap: size * 0.8,
+        pad: (stage.h * 0.2, SIDE + size * 0.5, stage.h * 0.5, SIDE),
+        follow_at: 0.34,
+        blur_step: size * 0.09,
+        blur_enabled: shell.settings.lyrics_blur && element_blur_enabled(&shell.settings),
+        high_bloom: high_bloom_enabled(&shell.settings),
+        romanize: romanize_enabled(&shell.settings),
+        animations: animations_enabled(&shell.settings) && shell.theme.lyric_animations(),
+        bloom_shader: shell.lyrics_bloom.clone(),
+        edge_fade: true,
+    };
+    if let Some(t) = lyrics::clicked_time(ui, &look, shell.shown_lyrics()) {
+        shell.seek_to_lyric(t);
+    }
+    let now = shell.lyrics_clock();
+    let sung = lyrics::sung_line(shell.shown_lyrics(), now);
+    lyrics::follow(ui, &look, shell.shown_lyrics(), sung);
+    let pose = shell.theme.lyrics_motion(animations_enabled(&shell.settings));
+    let view = col().w_full().h_full().opacity(words * pose.opacity).offset(pose.x, 18.0 * (1.0 - words) + pose.y).scale(pose.scale).child(lyrics::view(ui, shell.shown_lyrics(), sung, &look, now));
+    ui.render(scene, text_system, view, stage);
 }
 
 // the song's name with the heart beside it, the string, the times and the buttons
@@ -394,6 +423,8 @@ pub(super) fn controls(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_s
     ui.render(scene, text_system, time_row(position, duration).opacity(shown), s.line(s.time, TIME_H));
     let buttons = transport_row(shell, ui, s.play).h_full().opacity(shown);
     ui.render(scene, text_system, buttons, s.line(s.buttons, s.play));
+    let ways = along::ways_in(ui).opacity(shown);
+    ui.render(scene, text_system, ways, s.line(s.with, WITH_H));
 }
 
 // the words, what's next, where it plays and everything else, inside being the player that fills the screen
@@ -431,7 +462,7 @@ mod tests {
             let s = Spots::new(area, top, foot);
             let stage = s.stage();
             assert!(stage.h > 150.0, "{}", stage.h);
-            assert!(stage.bottom() <= s.name && s.name + NAME_H <= s.seek + 4.0 && s.time + TIME_H <= s.buttons && s.buttons + s.play <= s.more);
+            assert!(stage.bottom() <= s.name && s.name + NAME_H <= s.seek + 4.0 && s.time + TIME_H <= s.buttons && s.buttons + s.play <= s.with && s.with + WITH_H <= s.more);
             let p = s.perch();
             assert!(p.across * 0.5 * 1.86 < p.center.1 - s.top, "the feelers stay under the top row");
         }
