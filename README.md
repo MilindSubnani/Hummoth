@@ -21,6 +21,9 @@ Hummoth keeps its own data folder, so it can sit beside Mochy without touching i
 
 - **Listen together over the internet** needs a room server that everyone can reach. [mochy-server](https://github.com/ryukeicii/mochy-server) runs for free on Cloudflare, or on any computer with Docker. Rooms on the same Wi-Fi need nothing.
 - **Hummoth DJ** works everything out on your own device, with no account and nothing to pay. It takes the voice, drums, bass and music of two songs apart where they meet and changes them over one at a time, so one song's voice can ride over the other's beat. It skips talking and silence, counts waltzes and dadras in threes, remembers what you like, and keeps whole songs ready in case the internet drops. Draw the night to say when it should peak, ask for songs, or use Drop, Build up, Next and Keep this. "Slip in bits of other songs" adds teases, lines from earlier songs and a third song's drums. "Feel the room" is off until you turn it on: it measures only how loud the room is, and never keeps or sends any sound. The DJ doesn't work in a Listen together room.
+- **Best bits** keeps the part of a song you love (More, Keep the best bit) and plays them one after another from the library.
+- **Your own moth** on the You page grows from what you listen to, and flies in the player once you've played 20 songs. It's worked out on your device.
+- **Throw it**: with two devices paired in Settings, Devices, pull the cover up and let go, and the song goes on playing on the other one.
 - **Signing in to YouTube Music** is optional and on Windows only. The sign-in is kept in a file on your computer and only sent to YouTube Music.
 - **Naming a song nearby** listens for ten seconds when you press the microphone. Only a fingerprint of the sound goes to Shazam, never the recording or where you are.
 - **Backups** never include your passwords for the server they go to, or your YouTube Music sign-in.

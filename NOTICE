@@ -41,6 +41,9 @@ Changes since 23 December 2026:
 - Playlists from YouTube Music, Deezer, SoundCloud and Tidal links, and from a
   signed in YouTube Music account
 - Backups that make themselves, to a folder or a WebDAV server
+- Every screen redrawn in the playing song's colours with the Figtree and Unbounded
+  typefaces (SIL Open Font License), and three new things: best bits, your own moth
+  and throwing a song to a paired device
 - Fixed the Linux build
 
 The git history has every change with its date.
