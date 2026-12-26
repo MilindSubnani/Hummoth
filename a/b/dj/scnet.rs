@@ -217,25 +217,6 @@ impl Lane for [__m256; 2] {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
-use std::arch::aarch64::{float32x4x4_t, vfmaq_n_f32, vld1q_f32_x4, vst1q_f32_x4};
-
-#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
-impl Lane for float32x4x4_t {
-    #[inline(always)]
-    unsafe fn read(p: *const f32) -> Self {
-        unsafe { vld1q_f32_x4(p) }
-    }
-    #[inline(always)]
-    unsafe fn write(self, p: *mut f32) {
-        unsafe { vst1q_f32_x4(p, self) }
-    }
-    #[inline(always)]
-    unsafe fn plus(self, v: f32, w: Self) -> Self {
-        unsafe { Self(vfmaq_n_f32(self.0, w.0, v), vfmaq_n_f32(self.1, w.1, v), vfmaq_n_f32(self.2, w.2, v), vfmaq_n_f32(self.3, w.3, v)) }
-    }
-}
-
 // a few rows and a strip's worth of outputs at once, which is as much as a processor keeps at hand
 // safety: every row of a must have as many numbers as the strip, `apart` from the one before, and every row of c SIDE of them
 #[inline(always)]
@@ -307,9 +288,12 @@ impl Flat {
         // safety: the lengths were just checked
         unsafe {
             let n = |n: usize| n as i32;
-            let weights = self.strips.as_ptr().cast::<f32>().add(places.start * out);
-            // by rows, nothing turned
-            cblas_sgemm(101, 111, 111, n(rows), n(out), n(places.len()), 1.0, a, n(apart), weights, n(out), 1.0, c, n(c_apart));
+            // it won't have rows that lie over each other, so those go a part at a time
+            for from in places.clone().step_by(apart) {
+                let weights = self.strips.as_ptr().cast::<f32>().add(from * out);
+                // by rows, nothing turned
+                cblas_sgemm(101, 111, 111, n(rows), n(out), n(apart.min(places.end - from)), 1.0, a.add(from - places.start), n(apart), weights, n(out), 1.0, c, n(c_apart));
+            }
         }
         #[cfg(not(target_vendor = "apple"))]
         // safety: the lengths were just checked, and the processor is asked whether it has what the wide one needs
@@ -318,9 +302,6 @@ impl Flat {
             if wide() {
                 return corners_wide(rows, a, apart, self, places, c, c_apart);
             }
-            #[cfg(target_arch = "aarch64")]
-            corners::<float32x4x4_t>(rows, a, apart, self, places, c, c_apart);
-            #[cfg(not(target_arch = "aarch64"))]
             corners::<[f32; SIDE]>(rows, a, apart, self, places, c, c_apart);
         }
     }
@@ -677,13 +658,14 @@ mod tests {
         let bytes: &'static [u8] = Vec::leak((0..into * out).flat_map(|i| (0x3800u16 + (i * 37 % 1024) as u16).to_le_bytes()).collect());
         let flat = Page(bytes).strips(into, out);
         let w = |k: usize, o: usize| half(0x3800 + ((k * out + o) * 37 % 1024) as u16);
-        for rows in 1..14 {
+        // rows with a gap between them, and ones that lie over each other
+        for (rows, apart) in (1..14).flat_map(|rows| [(rows, 11), (rows, 2)]) {
             let (a, before) = (some(rows * 11), some(rows * 50));
             let mut c = before.clone();
-            flat.add(places.clone(), rows, &a, 11, &mut c, 50);
+            flat.add(places.clone(), rows, &a, apart, &mut c, 50);
             for (i, v) in c.iter().enumerate() {
                 let (r, o) = (i / 50, i % 50);
-                let sum: f32 = if o < out { places.clone().map(|k| a[r * 11 + k - places.start] * w(k, o)).sum() } else { 0.0 };
+                let sum: f32 = if o < out { places.clone().map(|k| a[r * apart + k - places.start] * w(k, o)).sum() } else { 0.0 };
                 assert!((v - before[i] - sum).abs() < 1e-5, "{rows} rows, {r} {o}: {v}");
             }
         }

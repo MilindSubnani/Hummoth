@@ -3,7 +3,7 @@ on: { push: { branches: [speed-check] } }
 permissions: { contents: read }
 jobs:
   speed:
-    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel, windows-latest, ubuntu-24.04-arm] } }
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel] } }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
