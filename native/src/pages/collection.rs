@@ -1,27 +1,18 @@
-// an album or playlist detail view with a light theme top wash, compact 1:1 cover header, and unified full-width track table
+// an album or a playlist: its record sliding out of the sleeve or its covers dealt out, then its songs
 
 use super::shelves::Frame;
 use super::{Covers, Opened};
 use crate::backend::{Collection, CollectionId};
-use crate::gfx::{Color, Fill, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::transport::play_glyph;
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Reorder, Ui};
-use crate::widgets::{bounce, hover};
+use crate::gfx::{Color, Rect};
+use crate::shell::moth;
+use crate::theme::{bold, font, title, ACCENT, LIFT, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Reorder, Ui};
+use crate::widgets::{go_with, hover, icon_button, page_top};
 
-// unified 48px track table row (40px thumb + 4px vertical padding each side) with 2px gap => stride 50
-const THUMB: f32 = 40.0;
-const ROW_PAD: f32 = 4.0;
-const NAME_GAP: f32 = 10.0;
-const INDEX_W: f32 = 26.0;
-const TIME_W: f32 = 52.0;
-const MORE_W: f32 = 28.0;
-const GRIP_W: f32 = 28.0;
-
-const STRIDE: f32 = THUMB + ROW_PAD * 2.0 + 2.0;
+const INDEX_W: f32 = 28.0;
+// how tall a song's row is
+const STRIDE: f32 = 64.0;
 const LIFTED: Color = Color::hex(0x2a2a2e);
-const PILL_H: f32 = 34.0;
-const THEME_SAMPLE: f32 = 56.0;
 
 pub struct CollectionPage {
     pub opened: Opened,
@@ -35,6 +26,10 @@ pub enum Action {
     Play(usize),
     Shuffle,
     Download,
+    // the whole list mixed by the dj, its own menu, and its name and picture changed
+    Dj,
+    More,
+    Edit,
     Back,
     Retry,
     // a song's menu, from its ••• (anchored there) or a right click (at the pointer)
@@ -73,24 +68,6 @@ impl CollectionPage {
         self.collection().map_or(&[], |c| c.songs.as_slice())
     }
 
-    // subtle linear theme wash at the top of the collection view (0 backdrop blurs)
-    pub fn backdrop(&self, scene: &mut Scene, covers: &mut Covers<'_>, area: Rect, theme: Color) {
-        if let Some(u) = self.cover() {
-            let _ = covers.get(u, THEME_SAMPLE, THEME_SAMPLE);
-        }
-        let wash = Rect::new(area.x, area.y, area.w, area.h.min(240.0));
-        scene.fill(
-            wash,
-            0.0,
-            Fill::Linear {
-                from: (wash.x, wash.y),
-                to: (wash.x, wash.bottom()),
-                start: theme.with_alpha(0.20),
-                end: Color::TRANSPARENT,
-            },
-        );
-    }
-
     // playing is the song playing now, if any, so its row and the play pill can show it
     #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, area: Rect, playing: Option<&str>, sounding: bool, drag: &Reorder) -> (El<'a>, Action) {
@@ -101,123 +78,130 @@ impl CollectionPage {
         if ui.clicked(id("collection-play")) {
             action = Action::Play(0);
         }
-        if ui.clicked(id("collection-shuffle")) {
-            action = Action::Shuffle;
-        }
         if ui.clicked(id("collection-retry")) {
             action = Action::Retry;
         }
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-        let cover_size = if usable < 560.0 { 116.0 } else { 172.0 };
-        let show_album = usable >= 720.0;
-        let album_w = (usable * 0.22).clamp(130.0, 210.0);
-
-        let (title, subtitle) = match self.collection() {
+        let wide = usable >= 560.0;
+        let show_album = usable >= 720.0 && matches!(self.opened.id, CollectionId::Playlist(_));
+        let album_w = (usable * 0.24).clamp(130.0, 230.0);
+        let (name, subtitle) = match self.collection() {
             Some(c) => (c.title.as_str(), c.subtitle.as_str()),
             None => (self.opened.title.as_str(), ""),
-        };
-        let eyebrow = match &self.opened.id {
-            CollectionId::Album(_) => "Album",
-            CollectionId::Playlist(_) => "Playlist",
         };
         let mine = self.songs().iter().any(|s| Some(s.id.as_str()) == playing);
         let sounding_here = mine && sounding;
 
-        let back_id = id("collection-back");
-        let back_lit = hover(ui, back_id);
-        let back_btn = row()
-            .id(back_id)
-            .self_start()
-            .h(32.0)
-            .px(12.0)
-            .gap(6.0)
-            .radius(16.0)
-            .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, back_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("arrowLeft", 13.0, TEXT))
-            .child(text("Back", bold(13.0, TEXT)));
-
-        let play_id = id("collection-play");
-        let play_lit = hover(ui, play_id);
-        let play_press = bounce(ui, play_id, 1.0, 0.95);
-        let glyph = play_glyph(ui, play_id, sounding_here, (12.0, 14.0), ACCENT_INK);
-        let play = row()
-            .id(play_id)
-            .h(PILL_H)
-            .px(16.0)
-            .gap(7.0)
-            .align_center()
-            .radius(PILL_H * 0.5)
-            .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
-            .scale(play_press)
-            .child(glyph)
-            .child(text(if sounding_here { "Pause" } else { "Play" }, bold(13.0, ACCENT_INK)));
-
-        let shuffle_id = id("collection-shuffle");
-        let shuffle_lit = hover(ui, shuffle_id);
-        let shuffle_press = bounce(ui, shuffle_id, 1.0, 0.94);
-        let shuffle = row()
-            .id(shuffle_id)
-            .h(PILL_H)
-            .px(14.0)
-            .gap(6.0)
-            .radius(PILL_H * 0.5)
-            .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, shuffle_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .scale(shuffle_press)
-            .child(icon("shuffle", 14.0, TEXT))
-            .child(text("Shuffle", bold(13.0, TEXT)));
-        let download_id = id("collection-download");
-        let can_download = matches!(self.opened.id, CollectionId::Playlist(_)) && self.collection().is_some_and(|collection| {
-            !collection.songs.is_empty() || collection.continuation.is_some()
-        });
-        if can_download && ui.clicked(download_id) {
-            action = Action::Download;
+        let mut buttons = row().w_full().gap(4.0).margin(18.0, 0.0, 0.0, 0.0)
+            .child(go_with(ui, id("collection-play"), Some(if sounding_here { "pause" } else { "play" }), if sounding_here { "Pause" } else { "Play" }, true));
+        if !wide {
+            buttons = buttons.child(div().grow(1.0));
+        }
+        let can_download = matches!(self.opened.id, CollectionId::Playlist(_)) && self.collection().is_some_and(|c| !c.songs.is_empty() || c.continuation.is_some());
+        let does = [
+            ("collection-shuffle", "shuffle", Action::Shuffle),
+            ("collection-download", "download", Action::Download),
+            ("collection-dj", "dj", Action::Dj),
+            ("collection-sheet", "more", Action::More),
+        ];
+        for (me, glyph, act) in does {
+            if me == "collection-download" && !can_download {
+                continue;
+            }
+            if ui.clicked(id(me)) {
+                action = act;
+            }
+            buttons = buttons.child(icon_button(ui, id(me), glyph, (23.0, 23.0), 48.0, 1.0));
         }
 
-        let cover_img = self.cover().and_then(|u| covers.get(u, cover_size, cover_size));
-        let cover_box = match cover_img {
-            Some(tex) => image(tex).size(cover_size, cover_size).no_shrink().radius(crate::theme::cover_corner(12.0)).stroke(1.0, BORDER_SUBTLE),
-            None => row()
-                .size(cover_size, cover_size)
-                .no_shrink()
-                .radius(crate::theme::cover_corner(12.0))
-                .center()
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(icon("music", 32.0, TEXT_SECONDARY)),
-        };
-
-        let meta_col = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(6.0)
-            .child(text(eyebrow, font(12.0, TEXT_SECONDARY)))
-            .child(text_raw(title, bold(28.0, TEXT).line_height(1.1).lines(2)))
-            .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(13.0, TEXT_SECONDARY).lines(1)))
-            .child(row().gap(8.0).align_center().margin(6.0, 0.0, 0.0, 0.0).child(play).child(shuffle)
-                .child_if(can_download, || super::downloads::button(ui, download_id, "Download playlist")));
-
-        let hero_block_h = 32.0 + 16.0 + cover_size + 16.0;
-        let hero_block = col()
+        let words = col()
             .w_full()
-            .h(hero_block_h)
-            .no_shrink()
-            .child(back_btn.margin(0.0, 0.0, 16.0, 0.0))
-            .child(row().w_full().h(cover_size).gap(20.0).align_center().child(cover_box).child(meta_col));
+            .min_w(0.0)
+            .child(text_raw(name, title(if wide { 36.0 } else { 29.0 }, TEXT).lines(3)))
+            .child_if(!subtitle.is_empty(), || text_raw(subtitle, font(15.5, TEXT_SECONDARY).lines(2)).margin(8.0, 0.0, 0.0, 0.0))
+            .child(buttons);
+        let mut right = Vec::new();
+        if self.editable {
+            if ui.clicked(id("collection-edit")) {
+                action = Action::Edit;
+            }
+            right.push(icon_button(ui, id("collection-edit"), "edit", (22.0, 22.0), 44.0, 1.0));
+        }
+        let top = page_top(ui, id("collection-back"), right);
+        let (art, art_h) = match &self.opened.id {
+            CollectionId::Album(_) => self.sleeve(ui, covers, if wide { 270.0 } else { usable.min(300.0) }, sounding_here),
+            CollectionId::Playlist(_) => self.fan(covers, if wide { 150.0 } else { 104.0 }),
+        };
+        let hero = if wide {
+            row().w_full().gap(36.0).child(art).child(words.w(0.0).grow(1.0))
+        } else {
+            col().w_full().gap(22.0).align_start().child(art).child(words)
+        };
+        let hero_block = col().id(id("collection-hero")).w_full().no_shrink().pad(0.0, 0.0, 18.0, 0.0).child(top).child(hero);
+        // the rows start under it, however many lines the name took last frame
+        let measured = ui.rect(id("collection-hero")).map_or(art_h + if wide { 62.0 } else { 250.0 }, |r| r.h);
 
-        let head_h = frame.top + hero_block_h + 2.0 + 30.0 + 2.0;
-        let view = self.rows(ui, covers, frame, hero_block, head_h, area.h, show_album, album_w, playing, drag, &mut action);
+        let view = self.rows(ui, covers, frame, hero_block, frame.top + measured, area.h, show_album, album_w, playing, drag, &mut action);
         (view, action)
+    }
+
+    // an album's sleeve with its record slid half out, turning while it plays
+    fn sleeve<'a>(&self, ui: &mut Ui, covers: &mut Covers<'_>, w: f32, playing: bool) -> (El<'a>, f32) {
+        let side = w * 0.74;
+        let cover = self.cover().and_then(|u| covers.get(u, side, side));
+        if playing {
+            ui.keep_moving();
+        }
+        let turn = if playing { ui.time() * 0.7 } else { 0.0 };
+        let out = ui.anim(id("collection-record"), 1.0, 0.7, crate::ui::Curve::Ios);
+        let record = paint(move |p, r| {
+            let radius = side * 0.46;
+            let center = (r.x + side * 0.5 + (r.w - radius - side * 0.5) * out, r.y + side * 0.5);
+            let disc = Rect::new(center.0 - radius, center.1 - radius, radius * 2.0, radius * 2.0);
+            p.scene.soft(disc.translate(0.0, 10.0), radius, 16.0, Color::BLACK.with_alpha(0.4));
+            p.scene.fill(disc, radius, Color::hex(0x0d0a14));
+            for k in 0..15 {
+                let groove = radius * (0.42 + k as f32 * 0.038);
+                p.scene.stroke(Rect::new(center.0 - groove, center.1 - groove, groove * 2.0, groove * 2.0), groove, 0.8, Color::rgba(1.0, 1.0, 1.0, if k % 5 == 0 { 0.13 } else { 0.06 }));
+            }
+            moth::disc(p.scene, &[cover.map(|c| (c, 1.0))], center, radius * 0.36, turn);
+            p.scene.soft(Rect::new(r.x, r.y + 14.0, side, side), 4.0, 20.0, Color::BLACK.with_alpha(0.45));
+        })
+        .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        let front = match cover {
+            Some(tex) => image(tex).size(side, side).radius(crate::theme::cover_corner(6.0)),
+            None => row().size(side, side).radius(crate::theme::cover_corner(6.0)).center().bg(LIFT).child(icon("album", 40.0, TEXT_SECONDARY)),
+        };
+        (div().size(w, side).no_shrink().child(record).child(front), side)
+    }
+
+    // a playlist's covers dealt out in a row, its own first
+    fn fan<'a>(&self, covers: &mut Covers<'_>, size: f32) -> (El<'a>, f32) {
+        let mut urls: Vec<&str> = Vec::new();
+        for url in self.cover().into_iter().chain(self.songs().iter().map(|s| s.thumbnail.as_str())) {
+            if !url.is_empty() && !urls.contains(&url) {
+                urls.push(url);
+            }
+            if urls.len() == 4 {
+                break;
+            }
+        }
+        let pictures: Vec<_> = urls.into_iter().map(|u| covers.get(u, size, size)).collect();
+        let step = size * 0.67;
+        let w = size + step * pictures.len().saturating_sub(1) as f32;
+        let fan = paint(move |p, r| {
+            for (i, picture) in pictures.iter().enumerate() {
+                moth::disc(p.scene, &[picture.map(|tex| (tex, 1.0))], (r.x + size * 0.5 + step * i as f32, r.y + size * 0.5), size * 0.5, 0.0);
+            }
+        });
+        (fan.size(w, size).no_shrink(), size)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn rows<'a>(
         &'a self,
         ui: &mut Ui,
-        covers: &mut Covers<'_>,
+        _covers: &mut Covers<'_>,
         frame: &Frame,
         hero_block: El<'a>,
         head_h: f32,
@@ -233,28 +217,17 @@ impl CollectionPage {
             .scroll_y(list_id)
             .w_full()
             .h_full()
-            .gap(2.0)
+            .no_scrollbar()
             .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
-            .child(hero_block)
-            .child(header(show_album, album_w, self.editable));
+            .child(hero_block);
         match &self.loaded {
             None => {
-                let block = |w: f32| div().h(12.0).w(w).radius(6.0).bg(SURFACE);
-                let skeleton = move |_| {
-                    row()
-                        .h(THUMB + ROW_PAD * 2.0)
-                        .px(6.0)
-                        .gap(NAME_GAP)
-                        .align_center()
-                        .child(div().w(INDEX_W).no_shrink())
-                        .child(div().size(THUMB, THUMB).radius(crate::theme::cover_corner(8.0)).bg(SURFACE))
-                        .child(block(180.0))
-                };
-                list.children((0..10).map(skeleton))
+                let block = |w: f32| div().h(12.0).w(w).radius(6.0).bg(LIFT);
+                list.children((0..10).map(|i| row().h(STRIDE).gap(20.0).no_shrink().opacity(1.0 - i as f32 * 0.09).child(block(14.0)).child(block(180.0))))
             }
             Some(Err(message)) => list
-                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(14.0, TEXT_SECONDARY)).margin(12.0, 0.0, 0.0, 0.0))
-                .child(row().id(id("collection-retry")).self_start().h(34.0).px(16.0).radius(17.0).margin(10.0, 0.0, 0.0, 0.0).bg(ACCENT).child(text("Try again", bold(13.0, ACCENT_INK)))),
+                .child(text_raw(crate::i18n::tr(message.as_str().into()), font(16.0, TEXT_SECONDARY)).margin(12.0, 0.0, 16.0, 0.0))
+                .child(row().child(go_with(ui, id("collection-retry"), None, "Try again", true))),
             Some(Ok(collection)) => {
                 let count = collection.songs.len();
                 let stride = STRIDE;
@@ -263,7 +236,7 @@ impl CollectionPage {
                 let end = (((scroll_y - head_h + viewport_h) / stride).ceil() as isize + 3).clamp(start as isize, count as isize) as usize;
                 let mut list = list;
                 if start > 0 {
-                    list = list.child(div().h((start as f32 * stride - 2.0).max(0.0)).no_shrink());
+                    list = list.child(div().h(start as f32 * stride).no_shrink());
                 }
                 for (i, song) in collection.songs[start..end].iter().enumerate().map(|(k, s)| (start + k, s)) {
                     let me = id_at("collection-row", i);
@@ -277,88 +250,47 @@ impl CollectionPage {
                     if ui.context_clicked(me) || ui.context_clicked(more) {
                         *action = Action::Menu(i, true);
                     }
-                    let lit = hover(ui, me).max(hover(ui, more));
-                    let more_lit = hover(ui, more);
+                    let lit = hover(ui, me);
                     let current = Some(song.id.as_str()) == playing;
-                    let thumb = covers.get(&song.thumbnail, THUMB, THUMB);
-                    let art = div()
-                        .size(THUMB, THUMB)
-                        .no_shrink()
-                        .radius(crate::theme::cover_corner(8.0))
-                        .bg(SURFACE)
-                        .clip()
-                        .child_opt(thumb.map(|t| image(t).size(THUMB, THUMB)))
-                        .child_if(current, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.55)).child(icon("volume", 15.0, TEXT)));
-                    let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
-                    let more_button = row()
-                        .id(more)
-                        .w(MORE_W)
-                        .h(28.0)
-                        .no_shrink()
-                        .radius(8.0)
-                        .center()
-                        .opacity(if lit > 0.01 { lit } else { 0.35 })
-                        .bg(SURFACE_HOVER.with_alpha(more_lit))
-                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, lit.max(more_lit))));
+                    let (ink, quiet) = if current { (ACCENT, ACCENT) } else { (TEXT, TEXT_SECONDARY) };
+                    let album = song.album.as_ref().map(|a| a.name.as_str()).unwrap_or("").to_string();
                     let mut line = row()
                         .id(me)
                         .w_full()
-                        .h(THUMB + ROW_PAD * 2.0)
-                        .px(6.0)
-                        .gap(NAME_GAP)
-                        .radius(10.0)
-                        .align_center()
-                        .bg(if current { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(lit) })
-                        .child(row().w(INDEX_W).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, TEXT_TERTIARY))))
-                        .child(art)
+                        .h(STRIDE)
+                        .gap(12.0)
+                        .no_shrink()
+                        .child(div().absolute(Some(2.0), Some(-10.0), Some(2.0), Some(-10.0)).radius(12.0).bg(Color::WHITE.with_alpha(0.04 * lit)))
+                        .child(text((i + 1).to_string(), font(16.0, quiet)).w(INDEX_W).no_shrink())
                         .child(
                             col()
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .gap(2.0)
-                                .child(text_raw(song.title.as_str(), font(13.5, TEXT).lines(1)))
-                                .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))),
+                                .child(text_raw(song.title.as_str(), bold(16.5, ink).lines(1)))
+                                .child(text_raw(song.artist_names(), font(14.5, TEXT_SECONDARY).lines(1))),
                         )
-                        .child_if(show_album, || text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
-                        .child(text(song.duration.map(clock).unwrap_or_default(), font(11.0, TEXT_TERTIARY).lines(1)).w(TIME_W).no_shrink())
-                        .child(more_button);
+                        .child_if(show_album, || text_raw(album, font(14.5, TEXT_SECONDARY).lines(1)).w(album_w).no_shrink())
+                        .child(text(song.duration.map(clock).unwrap_or_default(), font(15.0, quiet).lines(1)).no_shrink())
+                        .child(icon_button(ui, more, "more", (20.0, 20.0), 40.0, 0.76).margin(0.0, -10.0, 0.0, -6.0));
                     if self.editable {
                         let grip = id_at("collection-grip", i);
                         let grip_lit = hover(ui, grip);
-                        line = line.child(row().id(grip).w(GRIP_W).h(28.0).no_shrink().radius(8.0).center().bg(SURFACE_HOVER.with_alpha(grip_lit)).child(icon("list", 14.0, TEXT_TERTIARY.lerp(TEXT, lit.max(grip_lit)))));
+                        line = line.child(row().id(grip).w(34.0).h(STRIDE).no_shrink().center().child(icon("list", 20.0, TEXT_SECONDARY.lerp(TEXT, grip_lit))));
                         let shift = ui.reorder_shift(drag, i, id(&song.id), STRIDE);
                         if drag.lifts(i) {
-                            line = line.bg(LIFTED).shadow(10.0, 24.0, Color::BLACK.with_alpha(0.45));
+                            line = line.radius(12.0).bg(LIFTED).shadow(10.0, 24.0, Color::BLACK.with_alpha(0.45));
                         }
                         line = line.offset(0.0, shift);
                     }
-                    list = list.child(line);
+                    list = list.child(line.child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(LINE)));
                 }
                 if end < count {
-                    list = list.child(div().h(((count - end) as f32 * stride - 2.0).max(0.0)).no_shrink());
+                    list = list.child(div().h((count - end) as f32 * stride).no_shrink());
                 }
                 list
             }
         }
     }
-}
-
-// column titles aligned with the full-width track table rows
-fn header<'a>(show_album: bool, album_w: f32, editable: bool) -> El<'a> {
-    let label = |words: &'static str| text(words, font(11.5, TEXT_TERTIARY));
-    row()
-        .h(30.0)
-        .no_shrink()
-        .px(6.0)
-        .gap(NAME_GAP)
-        .align_center()
-        .child(row().w(INDEX_W).no_shrink().justify_center().child(label("#")))
-        .child(div().w(THUMB).no_shrink())
-        .child(row().grow(1.0).min_w(0.0).child(label("Title")))
-        .child_if(show_album, || row().w(album_w).no_shrink().child(label("Album")))
-        .child(row().w(TIME_W).no_shrink().child(label("Time")))
-        .child(div().w(MORE_W).no_shrink())
-        .child_if(editable, || div().w(GRIP_W).no_shrink())
 }
 
 fn clock(seconds: i64) -> String {

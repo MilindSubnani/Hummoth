@@ -2,16 +2,18 @@
 
 use super::settings_prefs::animations_enabled;
 use super::share::Share;
-use super::Shell;
-use crate::gfx::{Align, Color, Fill, Rect, Scene, TextStyle, TextSystem};
+use super::{moth, Shell};
+use crate::gfx::{Align, Color, Rect, Scene, TextStyle, TextSystem};
 use crate::i18n::{tr, tr_str};
 use crate::pages::local::count_label;
 use crate::pages::Covers;
-use crate::theme::{bold, cover_corner, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+use crate::pages::library::columns;
+use crate::theme::{bold, cover_corner, font, title, ACCENT, LIFT, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Painter, Ui};
+use crate::widgets::{filter_capsule, go_with, heading, hover, icon_button};
 use mochy_core::library::stats::{Span, Stats, Top};
 use mochy_core::youtube::models::SongItem;
+use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 const SPANS: [(Span, &str); 4] = [(Span::Week, "Week"), (Span::Month, "Month"), (Span::Year, "Year"), (Span::All, "All time")];
@@ -36,6 +38,17 @@ impl Default for StatsUi {
 impl StatsUi {
     pub fn ask(&mut self, backend: &crate::backend::Backend) {
         backend.stats(self.span, self.back);
+        if self.span != Span::All {
+            // your own moth goes by everything you've ever played
+            backend.stats(Span::All, 0);
+        }
+    }
+
+    // an answer, kept when it's for the span that's showing
+    pub fn take(&mut self, found: Stats) {
+        if found.label.is_empty() == (self.span == Span::All) {
+            self.found = Some(Arc::new(found));
+        }
     }
 }
 
@@ -67,19 +80,15 @@ fn highest(values: &[f64]) -> usize {
     values.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i)
 }
 
-fn card<'a>(title: &'static str) -> El<'a> {
-    col().grow(1.0).min_w(300.0).p(18.0).gap(12.0).radius(18.0).bg(SURFACE).stroke(1.0, BORDER_SUBTLE).child(text(title, bold(14.0, TEXT_SECONDARY)))
-}
-
 // bars with the tallest one lit, their names under them where there's room
 fn bars<'a>(values: Vec<(String, f64)>, height: f32, width: f32) -> El<'a> {
     let most = values.iter().map(|v| v.1).fold(0.0, f64::max).max(1.0);
     let count = values.len();
     let every = (count * 34).div_ceil(width.max(100.0) as usize).max(1);
-    row().w_full().h(height).gap(if count > 14 { 2.0 } else { 6.0 }).align_end().children(values.into_iter().enumerate().map(|(i, (name, value))| {
+    row().w_full().h(height).gap(if count > 14 { 3.0 } else { 10.0 }).align_end().children(values.into_iter().enumerate().map(|(i, (name, value))| {
         let share = (value / most) as f32;
-        let tall = ((height - 18.0) * share).max(3.0);
-        let color = if share >= 1.0 { ACCENT } else { Color::WHITE.with_alpha(0.16 + 0.3 * share) };
+        let tall = ((height - 28.0) * share).max(2.0);
+        let color = if share >= 1.0 { ACCENT } else { TEXT.with_alpha(0.24) };
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -87,32 +96,60 @@ fn bars<'a>(values: Vec<(String, f64)>, height: f32, width: f32) -> El<'a> {
             .h_full()
             .justify_end()
             .align_center()
-            .gap(4.0)
-            .child(div().w_full().max_w(44.0).h(tall).radius(4.0).bg(color))
-            .child(text_raw(if i % every == 0 { name } else { String::new() }, font(10.0, TEXT_TERTIARY).lines(1).align(Align::Center)).size(40.0, 12.0).no_shrink())
+            .gap(9.0)
+            .child(div().w_full().h(tall).radius(3.0).bg(color))
+            .child(text_raw(if i % every == 0 { name } else { String::new() }, font(14.0, TEXT_SECONDARY).lines(1).align(Align::Center)).size(44.0, 18.0).no_shrink())
     }))
 }
 
-fn song_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, me: Id, at: usize, name: &str, under: &str, cover: &str, side: String, round: bool) -> El<'a> {
+// the day as a clock, more arcs standing on an hour the more was heard in it
+fn day_ring<'a>(hours: [f64; 24]) -> El<'a> {
+    let best = highest(&hours);
+    let most = hours[best].max(1.0);
+    paint(move |p, r| {
+        let look = moth::colours(p.scene);
+        let c = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        for (hour, minutes) in hours.iter().enumerate() {
+            let at = hour as f32 / 24.0 * TAU - PI * 0.5;
+            let arcs = (minutes / most * 10.0).ceil() as usize;
+            p.scene.arc(c, 40.0, at, 0.08, 1.0, look.ink.with_alpha(0.2));
+            for k in 0..arcs {
+                let ink = if hour == best { look.second } else { look.figure };
+                p.scene.arc(c, 46.0 + k as f32 * 6.5, at, 0.1, 2.0, ink.with_alpha(0.95 - k as f32 * 0.05));
+            }
+        }
+        for (name, x, y) in [("midnight", 0.0, -128.0), ("6 am", 142.0, 0.0), ("noon", 0.0, 128.0), ("6 pm", -142.0, 0.0)] {
+            middle(p, tr_str(name), (c.0 + x, c.1 + y), &font(14.0, TEXT_SECONDARY));
+        }
+        middle(p, &hour_name(best), c, &title(17.0, TEXT));
+    })
+    .w_full()
+    .h(290.0)
+}
+
+fn middle(p: &mut Painter<'_>, words: &str, at: (f32, f32), style: &TextStyle) {
+    let (w, h) = p.text.measure(words, style);
+    p.scene.text(p.text, words, at.0 - w * 0.5, at.1 - h * 0.5, style);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn song_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, me: Id, name: &str, under: &str, cover: &str, side: String, round: bool) -> El<'a> {
     let lit = hover(ui, me);
-    let corner = if round { 22.0 } else { cover_corner(8.0) };
-    let art = match covers.get(cover, 44.0, 44.0) {
-        Some(picture) => image(picture).size(44.0, 44.0).radius(corner).no_shrink(),
-        None => div().size(44.0, 44.0).radius(corner).bg(SURFACE_HOVER).no_shrink(),
+    let corner = if round { 26.0 } else { cover_corner(8.0) };
+    let art = match covers.get(cover, 52.0, 52.0) {
+        Some(picture) => image(picture).size(52.0, 52.0).radius(corner).no_shrink(),
+        None => div().size(52.0, 52.0).radius(corner).bg(LIFT).no_shrink(),
     };
     row()
         .id(me)
         .w_full()
-        .px(6.0)
-        .py(5.0)
-        .gap(12.0)
-        .radius(10.0)
-        .align_center()
-        .bg(SURFACE_HOVER.with_alpha(lit))
-        .child(text(format!("{at}"), bold(13.0, TEXT_TERTIARY)).w(20.0).no_shrink())
+        .h(68.0)
+        .gap(15.0)
+        .no_shrink()
+        .child(div().absolute(Some(2.0), Some(-10.0), Some(2.0), Some(-10.0)).radius(12.0).bg(TEXT.with_alpha(0.04 * lit)))
         .child(art)
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(name.to_string(), bold(14.0, TEXT).lines(1))).child(text_raw(under.to_string(), font(12.0, TEXT_SECONDARY).lines(1))))
-        .child(text_raw(side, font(12.0, TEXT_SECONDARY)).no_shrink())
+        .child(col().grow(1.0).min_w(0.0).child(text_raw(name.to_string(), bold(16.0, TEXT).lines(1))).child(text_raw(under.to_string(), font(14.5, TEXT_SECONDARY).lines(1))))
+        .child(text_raw(side, font(14.5, TEXT_SECONDARY)).no_shrink())
 }
 
 fn plays(n: usize) -> String {
@@ -120,25 +157,7 @@ fn plays(n: usize) -> String {
 }
 
 fn fact<'a>(value: String, label: impl crate::ui::IntoText<'a>) -> El<'a> {
-    col().gap(3.0).min_w(120.0).grow(1.0).child(text_raw(value, bold(24.0, TEXT).tracking(-0.03).lines(1))).child(text(label, font(12.0, TEXT_SECONDARY)))
-}
-
-fn button<'a>(ui: &mut Ui, me: Id, glyph: Option<&'static str>, label: impl crate::ui::IntoText<'a>, strong: bool) -> El<'a> {
-    let (lit, press) = (hover(ui, me), bounce(ui, me, 1.0, 0.96));
-    let ink = if strong { ACCENT_INK } else { TEXT };
-    row()
-        .id(me)
-        .h(38.0)
-        .px(16.0)
-        .gap(8.0)
-        .radius(19.0)
-        .align_center()
-        .no_shrink()
-        .scale(press)
-        .bg(if strong { ACCENT } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-        .stroke(1.0, BORDER_SUBTLE)
-        .child_opt(glyph.map(|g| icon(g, 13.0, ink)))
-        .child(text(label, bold(13.0, ink)))
+    col().w(0.0).grow(1.0).min_w(130.0).child(text_raw(value, title(27.0, TEXT).lines(1))).child(text(label, font(15.0, TEXT_SECONDARY)))
 }
 
 pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, pad: (f32, f32, f32, f32), width: f32) -> El<'a> {
@@ -157,72 +176,68 @@ pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, pad: (f32, f3
         shell.stats.back -= 1;
         shell.stats.ask(&shell.backend);
     }
-    let Some(s) = shell.stats.found.clone() else {
-        return col().w_full().h_full().pad(pad.0, pad.1, pad.2, pad.3).child(text("Stats", bold(26.0, TEXT)));
-    };
+    let wide = width > 560.0;
+    let at = SPANS.iter().position(|x| x.0 == shell.stats.span).unwrap_or(0);
+    let name = text(["Your week", "Your month", "Your year", "All your music"][at], title(if wide { 38.0 } else { 31.0 }, TEXT).lines(1)).grow(1.0).min_w(0.0);
+    let head = row().w_full().h(48.0).no_shrink().child(name).child(icon_button(ui, id("open-settings"), "settings", (24.0, 24.0), 44.0, 1.0).margin(0.0, -10.0, 0.0, 0.0));
+    let page = col().scroll_y(id("stats-page")).no_scrollbar().w_full().h_full().pad(pad.0, pad.1, pad.2, pad.3).child(head);
+    let Some(s) = shell.stats.found.clone() else { return page };
     if ui.clicked(id("stats-story")) && s.plays >= STORY_PLAYS {
         shell.stats.story = Some((0, 0.0));
     }
 
-    let mut spans = row().gap(6.0).wrap();
-    for (i, (span, name)) in SPANS.iter().enumerate() {
-        let me = id_at("stats-span", i);
-        let on = shell.stats.span == *span;
-        let lit = hover(ui, me);
-        spans = spans.child(row().id(me).h(34.0).px(15.0).radius(17.0).align_center().bg(if on { ACCENT } else { SURFACE.lerp(SURFACE_HOVER, lit) }).child(text(*name, bold(13.0, if on { ACCENT_INK } else { TEXT }))));
-    }
-    let arrow = |ui: &mut Ui, me: Id, glyph: &'static str, on: bool| {
-        let lit = hover(ui, me);
-        row().id(me).size(34.0, 34.0).radius(17.0).center().bg(SURFACE_HOVER.with_alpha(lit)).opacity(if on { 1.0 } else { 0.3 }).child(icon(glyph, 14.0, TEXT))
-    };
-    let mut head = row().w_full().wrap().gap(12.0).align_center().justify_between().child(spans);
+    let spans = filter_capsule(ui, "stats-span", &SPANS.map(|(_, name)| name), at).margin(12.0, 0.0, 0.0, 0.0);
+    let mut page = page.child(spans);
     if shell.stats.span != Span::All {
-        let (a, b) = (arrow(ui, id("stats-earlier"), "arrowLeft", earlier), arrow(ui, id("stats-later"), "arrowRight", shell.stats.back > 0));
-        head = head.child(row().gap(8.0).align_center().child(a).child(text_raw(s.label.clone(), bold(15.0, TEXT))).child(b));
+        let step = |ui: &mut Ui, me: &str, glyph: &'static str, on: bool| icon_button(ui, id(me), glyph, (20.0, 20.0), 44.0, 1.0).opacity(if on { 1.0 } else { 0.25 });
+        page = page.child(row().w_full().h(48.0).no_shrink().margin(8.0, 0.0, 0.0, 0.0)
+            .child(step(ui, "stats-earlier", "arrowLeft", earlier).margin(0.0, 0.0, 0.0, -12.0))
+            .child(text_raw(s.label.clone(), bold(16.0, TEXT)))
+            .child(step(ui, "stats-later", "arrowRight", shell.stats.back > 0)));
     }
-    let page = col().scroll_y(id("stats-page")).w_full().h_full().pad(pad.0, pad.1, pad.2, pad.3).gap(16.0).child(text("Stats", bold(26.0, TEXT))).child(head);
     if s.plays == 0 {
-        return page.child(col().w_full().p(28.0).radius(18.0).bg(SURFACE).gap(6.0).child(text("Nothing here yet", bold(18.0, TEXT))).child(text("Play some music and your stats show up here.", font(13.5, TEXT_SECONDARY))));
+        return page.child(text("Nothing here yet", title(22.0, TEXT)).margin(26.0, 0.0, 6.0, 0.0)).child(text("Play some music and your numbers show up here.", font(16.0, TEXT_SECONDARY)));
     }
 
+    let day = tr_str(DAYS[highest(&s.weekdays)]);
     let change = match s.before {
         Some(before) if before >= 1.0 => {
             let by = ((s.minutes / before - 1.0) * 100.0).round() as i64;
-            let than = ["the week before", "the month before", "the year before"][SPANS.iter().position(|x| x.0 == shell.stats.span).unwrap_or(0).min(2)];
-            tr(format!("{}% {} than {than}", by.abs(), if by < 0 { "less" } else { "more" }).into()).into_owned()
+            tr(format!("{}% {} than {}", by.abs(), if by < 0 { "less" } else { "more" }, ["the week before", "the month before", "the year before"][at.min(2)]).into()).into_owned() + ". "
         }
         _ => String::new(),
     };
-    let total = card("Time listened")
+    let (big, unit) = if s.minutes >= 90.0 { (grouped((s.minutes / 60.0).round() as i64), "hours of music") } else { (grouped(s.minutes.round() as i64), "minutes of music") };
+    let loud = tr(format!("{day} was your day.").into()).into_owned();
+    page = page
+        .child(text_raw(big, title(76.0, TEXT)).margin(12.0, 0.0, 0.0, 0.0))
+        .child(text(unit, bold(17.0, TEXT)))
+        .child(text_raw(change + &loud, font(16.0, TEXT_SECONDARY)).margin(3.0, 0.0, 0.0, 0.0))
+        .child(bars(s.bars.clone(), 172.0, width).margin(22.0, 0.0, 24.0, 0.0))
+        .child_if(s.plays >= STORY_PLAYS, || row().w_full().child(go_with(ui, id("stats-story"), Some("play"), "Play your recap", true).grow(if wide { 0.0 } else { 1.0 })))
         .child(
-            row().w_full().wrap().gap(14.0).align_end().justify_between()
-                .child(col().gap(2.0).child(text_raw(time_heard(s.minutes), bold(46.0, TEXT).tracking(-0.05))).child(text_raw(change, font(13.0, TEXT_SECONDARY))))
-                .child_if(s.plays >= STORY_PLAYS, || button(ui, id("stats-story"), Some("play"), "Play your recap", true)),
-        )
-        .child(bars(s.bars.clone(), 120.0, width - 36.0));
-    let facts = card("In numbers").child(
-        row().w_full().wrap().gap(18.0)
-            .child(fact(grouped(s.plays as i64), "plays"))
-            .child(fact(grouped(s.songs as i64), "different songs"))
-            .child(fact(grouped(s.artists as i64), "artists"))
-            .child(fact(grouped(s.new_songs as i64), "new songs found"))
-            .child(fact(count_label(s.streak, "day", "days"), "longest streak"))
-            .child_opt(s.busiest.as_ref().map(|(day, minutes)| fact(day.clone(), format!("{} · {}", tr_str("busiest day"), time_heard(*minutes))))),
-    );
+            row().w_full().wrap().gap(22.0).margin(34.0, 0.0, 0.0, 0.0)
+                .child(fact(grouped(s.plays as i64), "plays"))
+                .child(fact(grouped(s.songs as i64), "different songs"))
+                .child(fact(grouped(s.artists as i64), "artists"))
+                .child(fact(grouped(s.new_songs as i64), "new songs found"))
+                .child(fact(count_label(s.streak, "day", "days"), "longest streak"))
+                .child_opt(s.busiest.as_ref().map(|(day, minutes)| fact(day.clone(), format!("{} · {}", tr_str("busiest day"), time_heard(*minutes))))),
+        );
 
     let songs: Vec<SongItem> = s.top_songs.iter().map(|t| t.0.clone()).collect();
     let mut started = None;
     let mut covers = Covers::new(&mut shell.images, &shell.backend, scale);
-    let mut song_list = col().w_full().gap(2.0);
+    let mut song_list = Vec::new();
     for (i, (song, n, _)) in s.top_songs.iter().take(10).enumerate() {
         let me = id_at("stats-song", i);
         if ui.clicked(me) {
             started = Some(i);
         }
-        song_list = song_list.child(song_row(ui, &mut covers, me, i + 1, &song.title, &song.artist_names(), &song.thumbnail, plays(*n), false));
+        song_list.push(song_row(ui, &mut covers, me, &song.title, &song.artist_names(), &song.thumbnail, plays(*n), false));
     }
-    let mut ranked = |ui: &mut Ui, name: &str, tops: &[Top], round: bool| {
-        tops.iter().take(10).enumerate().fold(col().w_full().gap(2.0), |list, (i, top)| list.child(song_row(ui, &mut covers, id_at(name, i), i + 1, &top.name, &plays(top.plays), &top.cover, time_heard(top.minutes), round)))
+    let mut ranked = |ui: &mut Ui, name: &str, tops: &[Top], round: bool| -> Vec<El<'a>> {
+        tops.iter().take(10).enumerate().map(|(i, top)| song_row(ui, &mut covers, id_at(name, i), &top.name, &plays(top.plays), &top.cover, time_heard(top.minutes), round)).collect()
     };
     let artists = ranked(ui, "stats-artist", &s.top_artists, true);
     let albums = ranked(ui, "stats-album", &s.top_albums, false);
@@ -230,22 +245,24 @@ pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, pad: (f32, f3
         shell.play_list(songs, i);
     }
 
+    let favourite = s.top_songs.first().and_then(|(song, ..)| Covers::new(&mut shell.images, &shell.backend, scale).get(&song.thumbnail, 130.0, 130.0));
+    page = page.child(super::own::section(shell, ui, favourite));
+    let across = if wide { 2 } else { 1 };
+    let part = |name: &'static str| heading(name).margin(34.0, 0.0, 6.0, 0.0);
     let weekdays = DAYS.iter().zip(s.weekdays).map(|(d, m)| (tr_str(d).chars().take(3).collect(), m)).collect();
-    let hours = (0..24).map(|h| (if h % 6 == 0 { hour_name(h) } else { String::new() }, s.hours[h])).collect();
-    let pair = |a: El<'a>, b: El<'a>| if width > 700.0 { row().w_full().align_start().gap(16.0).child(a.w(0.0)).child(b.w(0.0)) } else { col().w_full().gap(16.0).child(a.w_full()).child(b.w_full()) };
-    let mut out = page
-        .child(total.w_full())
-        .child(facts.w_full())
-        .child(pair(card("Top songs").child(song_list), card("Top artists").child(artists)))
-        .child(pair(card("Days of the week").child(bars(weekdays, 110.0, 280.0)), card("Time of day").child(bars(hours, 110.0, 24.0 * 34.0))));
-    if !s.top_albums.is_empty() {
-        out = out.child(card("Top albums").w_full().child(albums));
+    page = page
+        .child(part("Most loved")).child(columns(song_list, across))
+        .child(part("Top artists")).child(columns(artists, across))
+        .child(part("Time of day")).child(day_ring(s.hours))
+        .child(part("Days of the week")).child(bars(weekdays, 150.0, 280.0).margin(12.0, 0.0, 0.0, 0.0));
+    if !albums.is_empty() {
+        page = page.child(part("Top albums")).child(columns(albums, across));
     }
     if let Some((song, day, n)) = &s.on_loop {
         let line = tr(format!("You played {} {n} times on {day}.", song.title).into()).into_owned();
-        out = out.child(card("On loop").w_full().child(text_raw(line, bold(18.0, TEXT))));
+        page = page.child(part("On loop")).child(text_raw(line, font(17.0, TEXT_SECONDARY)));
     }
-    out
+    page
 }
 
 // the story
@@ -290,15 +307,6 @@ pub(crate) fn chapters(s: &Stats) -> Vec<Chapter> {
     all.push(Chapter::Summary);
     all
 }
-
-const PAPER: [(Color, Color); 6] = [
-    (Color::hex(0xff7a45), Color::hex(0x5b1a5e)),
-    (Color::hex(0x2dd4a7), Color::hex(0x0b3b5a)),
-    (Color::hex(0x8b7bff), Color::hex(0x2a1259)),
-    (Color::hex(0xffc24b), Color::hex(0xb0364a)),
-    (Color::hex(0x4aa8ff), Color::hex(0x173a8a)),
-    (Color::hex(0xff6f91), Color::hex(0x5a1440)),
-];
 
 // the running story over the whole window, taps move it along and the picture button saves the page
 pub(super) fn story(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
@@ -372,7 +380,9 @@ impl Page<'_, '_> {
     // one block of words in the middle column, rising into place, and how far down it ends
     fn say(&mut self, words: &str, y: f32, size: f32, alpha: f32, after: f32) -> f32 {
         let wide = (self.unit * 0.86).min(self.area.w * 0.9);
-        let mut style: TextStyle = bold(self.unit * size, Color::WHITE.with_alpha(alpha)).tracking(-0.04).align(Align::Center).wrap(wide);
+        // the number or name the page is about is in the song's own colour
+        let ink = if size >= 0.17 { ACCENT } else { TEXT.with_alpha(alpha) };
+        let mut style: TextStyle = title(self.unit * size * 0.86, ink).align(Align::Center).wrap(wide);
         style.line_height = 1.08;
         // a long word gets smaller letters rather than breaking in two
         let longest = words.split_whitespace().map(|word| self.text.measure(word, &style.clone().wrap(f32::MAX)).0).fold(0.0, f32::max);
@@ -385,18 +395,18 @@ impl Page<'_, '_> {
         y + tall
     }
 
-    fn picture(&mut self, picture: Option<crate::gfx::ImageId>, y: f32, side: f32, round: bool, after: f32) -> f32 {
+    fn picture(&mut self, picture: Option<crate::gfx::ImageId>, y: f32, side: f32, after: f32) -> f32 {
         let side = self.unit * side;
         let e = seg(self.t, after, after + 0.8);
         let k = 0.8 + 0.2 * e;
-        let at = Rect::new(self.area.x + (self.area.w - side * k) * 0.5, y + side * (1.0 - k) * 0.5, side * k, side * k);
-        let corner = if round { at.w * 0.5 } else { self.unit * 0.035 };
+        let (center, r) = ((self.area.x + self.area.w * 0.5, y + side * 0.5), side * 0.5 * k);
+        let figure = moth::colours(self.scene).figure;
         self.scene.push_opacity(e);
-        self.scene.soft(at.translate(0.0, self.unit * 0.03), corner, self.unit * 0.08, Color::BLACK.with_alpha(0.35));
-        match picture {
-            Some(p) => self.scene.image(p, at, corner, 1.0),
-            None => self.scene.fill(at, corner, Color::WHITE.with_alpha(0.15)),
+        for i in 0..9 {
+            let ring = r + (8.0 + i as f32 * 11.0) * self.unit / 393.0 * e;
+            self.scene.stroke(Rect::new(center.0 - ring, center.1 - ring, ring * 2.0, ring * 2.0), ring, 1.0, figure.with_alpha(0.36 - i as f32 * 0.04));
         }
+        moth::disc(self.scene, &[picture.map(|p| (p, 1.0))], center, r, 0.0);
         self.scene.pop_opacity();
         y + side
     }
@@ -428,16 +438,15 @@ impl Page<'_, '_> {
 
 // one page of the story t seconds in, drawn the same for the window and for a saved picture
 pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut TextSystem, area: Rect, s: &Stats, chapter: Chapter, t: f32) -> bool {
-    let (light, deep) = PAPER[chapter as usize % PAPER.len()];
-    scene.fill(area, 0.0, Fill::Linear { from: (area.x, area.y), to: (area.right(), area.bottom()), start: light, end: deep });
-    let unit = area.w.min(area.h * 0.62);
-    // two slow lights drifting over the paper
-    for (i, (x, y)) in [(0.2, 0.25), (0.85, 0.7)].into_iter().enumerate() {
-        let sway = (t.min(30.0) * 0.4 + i as f32 * 2.0).sin() * unit * 0.08;
-        let r = unit * 0.42;
-        scene.soft(Rect::new(area.x + area.w * x - r + sway, area.y + area.h * y - r - sway, r * 2.0, r * 2.0), r, unit * 0.5, if i == 0 { Color::WHITE.with_alpha(0.13) } else { Color::BLACK.with_alpha(0.16) });
-    }
+    // every page is lit by another of the songs
+    let lit = s.top_songs.get(chapter as usize % s.top_songs.len().max(1)).map(|t| t.0.thumbnail.clone()).unwrap_or_default();
     let scale = scene.scale();
+    let _ = shell.images.get(&shell.backend, &lit, 128.0, 128.0, scale);
+    let look = shell.images.look(&lit).unwrap_or(crate::look::HOUSE);
+    let worn = scene.look.replace(look);
+    let unit = area.w.min(area.h * 0.62);
+    let drift = (t.min(30.0) * 0.4).sin() * unit * 0.1;
+    moth::room(scene, area, &look, (area.x + area.w * 0.7 + drift, area.y + area.h * 0.14), (area.w.max(area.h) * 0.8, area.h * 0.9));
     // whether every cover on the page has arrived, which a saved picture waits for
     let mut whole = true;
     let mut cover = |shell: &mut Shell, url: &str, side: f32| {
@@ -477,7 +486,7 @@ pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut Te
             for (i, minutes) in s.hours.iter().enumerate() {
                 let share = (minutes / most) as f32 * seg(t, 1.0 + i as f32 * 0.03, 1.8 + i as f32 * 0.03);
                 let h = (tall * share).max(each * 0.5);
-                p.scene.fill(Rect::new(area.x + (area.w - wide) * 0.5 + i as f32 * each, y + tall - h, each * 0.62, h), each * 0.31, Color::WHITE.with_alpha(if i == hour { 1.0 } else { 0.4 }));
+                p.scene.fill(Rect::new(area.x + (area.w - wide) * 0.5 + i as f32 * each, y + tall - h, each * 0.62, h), each * 0.31, if i == hour { ACCENT } else { TEXT.with_alpha(0.35) });
             }
         }
         Chapter::Artist => {
@@ -485,7 +494,7 @@ pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut Te
                 let picture = cover(shell, &top.cover, 0.56);
                 let mut p = Page { scene, text: text_system, area, unit, t };
                 let y = p.say(tr_str("Your top artist"), mid - unit * 0.6, 0.06, 0.8, 0.0);
-                let y = p.picture(picture, y + unit * 0.05, 0.56, true, 0.3);
+                let y = p.picture(picture, y + unit * 0.05, 0.56, 0.3);
                 let y = p.say(&top.name, y + unit * 0.06, 0.12, 1.0, 0.8);
                 p.say(&format!("{} · {}", plays(top.plays), time_heard(top.minutes)), y + unit * 0.02, 0.05, 0.8, 1.3);
             }
@@ -501,7 +510,7 @@ pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut Te
                 let picture = cover(shell, &song.thumbnail, 0.6);
                 let mut p = Page { scene, text: text_system, area, unit, t };
                 let y = p.say(tr_str("Your song"), mid - unit * 0.62, 0.06, 0.8, 0.0);
-                let y = p.picture(picture, y + unit * 0.05, 0.6, false, 0.3);
+                let y = p.picture(picture, y + unit * 0.05, 0.6, 0.3);
                 let y = p.say(&song.title, y + unit * 0.06, 0.1, 1.0, 0.8);
                 p.say(&format!("{} · {}", song.artist_names(), plays(*n)), y + unit * 0.02, 0.048, 0.8, 1.2);
             }
@@ -518,7 +527,7 @@ pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut Te
                 let mut p = Page { scene, text: text_system, area, unit, t };
                 let y = p.say(day, mid - unit * 0.6, 0.06, 0.8, 0.0);
                 let y = p.say(&tr(format!("{n} times in one day").into()), y + unit * 0.01, 0.12, 1.0, 0.3);
-                let y = p.picture(picture, y + unit * 0.06, 0.4, false, 0.8);
+                let y = p.picture(picture, y + unit * 0.06, 0.4, 0.8);
                 p.say(&song.title, y + unit * 0.05, 0.075, 1.0, 1.2);
             }
         }
@@ -542,7 +551,7 @@ pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut Te
             let art = top_song.and_then(|(song, ..)| cover(shell, &song.thumbnail, 0.42));
             let mut p = Page { scene, text: text_system, area, unit, t };
             let y = p.say(&span, mid - unit * 0.72, 0.1, 1.0, 0.0);
-            let y = p.picture(art, y + unit * 0.05, 0.42, false, 0.2) + unit * 0.07;
+            let y = p.picture(art, y + unit * 0.05, 0.42, 0.2) + unit * 0.07;
             let mut lines = vec![(tr_str("Listened"), time_heard(s.minutes)), (tr_str("Songs"), grouped(s.songs as i64))];
             lines.extend(s.top_artists.first().map(|a| (tr_str("Top artist"), a.name.clone())));
             lines.extend(top_song.map(|(song, ..)| (tr_str("Top song"), song.title.clone())));
@@ -559,6 +568,7 @@ pub(super) fn chapter(shell: &mut Shell, scene: &mut Scene, text_system: &mut Te
             }
         }
     }
+    scene.look = worn;
     whole
 }
 

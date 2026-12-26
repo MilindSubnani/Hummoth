@@ -1,20 +1,18 @@
 // the integrations page in settings, discord's status with a live preview of what friends see, plus last.fm and listenbrainz scrobbling
 
 use super::integrations::{accounts, activity, scrobbling_on};
-use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, slider_row, toggle_row};
+use super::settings::{action_pill, back_button, card_group, choice_row, page_title, section_title, slider_row, toggle_row};
 use super::settings_prefs::{pref_bool, pref_f32, pref_str, set_pref};
 use super::Shell;
 use crate::backend::Backend;
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, El, Painter, Ui};
-use crate::widgets::{hover, text_field, TextFieldOpts};
+use crate::theme::{bold, font, TEXT_SECONDARY};
+use crate::ui::{col, icon, id, id_at, image, paint, row, text, text_raw, El, Painter, Ui};
+use crate::widgets::{go, hover, list_row, named, text_field, TextFieldOpts};
 use mochy_core::integrations::discord::DiscordStatus;
 use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
 use serde_json::json;
 
-const GREEN: Color = Color::hex(0x4ade80);
-const HUB_BG: Color = Color::hex(0x1f1f1f);
 // discord's own dark popout colours, so the preview reads like the real thing
 const DC_CARD: Color = Color::hex(0x111214);
 const DC_TEXT: Color = Color::hex(0xdbdee1);
@@ -81,32 +79,32 @@ fn load_fields(shell: &mut Shell) {
 fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let s = &shell.settings;
     let discord_on = pref_bool(s, &["integrations", "discord", "enabled"], true);
-    let (discord_line, discord_live) = match (discord_on, shell.backend.discord_status()) {
-        (false, _) => ("Off".to_string(), false),
-        (true, DiscordStatus::Connected) => ("Showing on your profile".to_string(), true),
-        (true, _) if discord_client_missing(shell) => ("Needs an application ID".to_string(), false),
-        (true, _) => ("Waiting for the Discord app".to_string(), false),
-    };
+    let discord_line = match (discord_on, shell.backend.discord_status()) {
+        (false, _) => "Off",
+        (true, DiscordStatus::Connected) => "Showing on your profile",
+        (true, _) if discord_client_missing(shell) => "Needs an application ID",
+        (true, _) => "Waiting for the Discord app",
+    }
+    .to_string();
     let lfm_user = pref_str(s, &["integrations", "lastfm", "user"], "").to_string();
     let lb_user = pref_str(s, &["integrations", "listenbrainz", "user"], "").to_string();
     let signed = |user: &str| if user.is_empty() { "Not connected".to_string() } else { format!("Signed in as {user}") };
     let mcp_on = pref_bool(s, &["integrations", "mcp", "enabled"], false);
-    let (mcp_line, mcp_live) = if !mcp_on {
-        ("Off".to_string(), false)
+    let mcp_line = if !mcp_on {
+        "Off".to_string()
     } else if !shell.mcp_status.failure.is_empty() {
-        ("Listener error".to_string(), false)
+        "Listener error".to_string()
     } else if shell.mcp_status.listening {
         let n = shell.mcp_status.clients;
-        let noun = if n == 1 { "client" } else { "clients" };
-        (format!("Listening \u{b7} {n} connected {noun}"), true)
+        format!("Listening \u{b7} {n} connected {}", if n == 1 { "client" } else { "clients" })
     } else {
-        ("Starting...".to_string(), false)
+        "Starting...".to_string()
     };
 
     let scrobble = scrobbling_on(s);
     let at = pref_f32(s, &["integrations", "scrobbleAt"], 0.5).clamp(0.3, 1.0);
-    let (r_scrob, f_scrob) = toggle_row(ui, id("int-scrobble"), Some("chart"), "Scrobble", scrobble);
-    let (r_at, at_changed) = slider_row(ui, id("int-scrobble-at"), "Scrobble after", format!("{}%", (at * 100.0).round() as i32), at, 0.3, 1.0, 0.05);
+    let (r_scrob, f_scrob) = toggle_row(ui, id("int-scrobble"), Some("chart"), "Send what I play to them", scrobble);
+    let (r_at, at_changed) = slider_row(ui, id("int-scrobble-at"), "Count a song after", format!("{}%", (at * 100.0).round() as i32), at, 0.3, 1.0, 0.05);
     if f_scrob {
         set_pref(&mut shell.settings, &["integrations", "scrobble"], json!(!scrobble));
         *dirty = true;
@@ -117,43 +115,22 @@ fn hub<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
     let mut note = None;
     if let Some(err) = shell.integrations.last_error.clone() {
-        note = Some(text(crate::i18n::tr(format!("{err} didn't take the last scrobble. It'll keep trying with the next song.").into()), font(12.5, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 8.0));
+        note = Some(text(crate::i18n::tr(format!("{err} didn't take the last scrobble. It'll keep trying with the next song.").into()), font(15.0, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0));
     }
 
+    let app = |ui: &mut Ui, me: &str, glyph: &'static str, name: &'static str, line: String| list_row(ui, id(me), Some(glyph), name, Some(crate::i18n::tr(line.into()).into_owned().into()), None);
     col()
         .w_full()
-        .gap(12.0)
-        .child(page_title("Integrations"))
+        .child(page_title("Other apps"))
         // both talk to other apps on the same computer, which an iphone never lets an app do
-        .child_if(!cfg!(target_os = "ios"), || hub_card(ui, "int-open-discord", "share", "Discord", discord_line, discord_live))
-        .child(hub_card(ui, "int-open-lastfm", "chart", "Last.fm", signed(&lfm_user), !lfm_user.is_empty()))
-        .child(hub_card(ui, "int-open-lb", "music", "ListenBrainz", signed(&lb_user), !lb_user.is_empty()))
-        .child_if(!crate::system::MOBILE, || hub_card(ui, "int-open-mcp", "link", "Local MCP server", mcp_line, mcp_live))
-        .child(section_title("Scrobbling"))
-        .child(card_group().child(r_scrob).child(row_divider()).child(r_at))
+        .child_if(!cfg!(target_os = "ios"), || app(ui, "int-open-discord", "headphones", "Discord", discord_line))
+        .child(app(ui, "int-open-lastfm", "radio", "Last.fm", signed(&lfm_user)))
+        .child(app(ui, "int-open-lb", "chart", "ListenBrainz", signed(&lb_user)))
+        .child_if(!crate::system::MOBILE, || app(ui, "int-open-mcp", "sparkles", "AI helpers", mcp_line))
+        .child(section_title("Your listening history"))
+        .child(r_scrob)
+        .child(r_at)
         .child_opt(note)
-}
-
-fn hub_card<'a>(ui: &mut Ui, me: &'static str, glyph: &'static str, title: &'static str, line: String, live: bool) -> El<'a> {
-    let me = id(me);
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .w_full()
-        .pad(16.0, 18.0, 16.0, 18.0)
-        .gap(14.0)
-        .radius(26.0)
-        .bg(HUB_BG.lerp(Color::hex(0x2a2a2a), h))
-        .child(light_badge(glyph))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(row().gap(7.0).align_center().child(text(title, bold(15.5, TEXT))).child_if(live, || div().size(7.0, 7.0).radius(3.5).bg(GREEN)))
-                .child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(1))),
-        )
-        .child(icon("chevron", 15.0, TEXT_SECONDARY))
 }
 
 fn discord_client_missing(shell: &Shell) -> bool {
@@ -175,20 +152,18 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             *dirty = true;
         }
     }
-    for (i, kind) in ["listening", "playing"].iter().enumerate() {
-        if ui.clicked(id_at("dc-kind", i)) {
-            set_pref(&mut shell.settings, &["integrations", "discord", "kind"], json!(kind));
-            *dirty = true;
-        }
+    let (kinds, picked) = choice_row(ui, "dc-kind", "It says", None, &["Listening", "Playing"], Some(usize::from(!listening)));
+    if let Some(i) = picked {
+        set_pref(&mut shell.settings, &["integrations", "discord", "kind"], json!(["listening", "playing"][i]));
+        *dirty = true;
     }
-    let kinds = ["Listening", "Playing"].iter().enumerate().fold(row().gap(7.0), |r, (i, label)| r.child(chip(ui, id_at("dc-kind", i), label, (i == 0) == listening)));
 
     let fields = [
         ("dc-details", "Top line", "details", 0usize),
         ("dc-state", "Second line", "state", 1),
         ("dc-large", "Cover hover text", "largeText", 2),
     ];
-    let mut lines = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(12.0);
+    let mut lines = card_group();
     for (me, label, key, slot) in fields {
         let value = match slot {
             0 => &mut shell.settings_ui.integrations.details,
@@ -201,12 +176,9 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
             set_pref(&mut shell.settings, &["integrations", "discord", key], json!(v));
             *dirty = true;
         }
-        lines = lines.child(col().gap(6.0).child(text(label, bold(12.5, TEXT_SECONDARY)).margin(0.0, 0.0, 0.0, 4.0)).child(field));
+        lines = lines.child(named(label, field));
     }
-    let tokens = ["{name}", "{artist}", "{album}", "{app}"].iter().fold(row().gap(6.0).wrap(), |r, t| {
-        r.child(row().px(9.0).py(4.0).radius(999.0).bg(Color::WHITE.with_alpha(0.08)).child(text(*t, font(11.5, TEXT_SECONDARY))))
-    });
-    lines = lines.child(tokens);
+    lines = lines.child(text("You can write {name}, {artist}, {album} and {app}, and the song fills them in.", font(15.0, TEXT_SECONDARY)).margin(12.0, 0.0, 0.0, 0.0));
 
     let (id_field, id_changed, _) = text_field(
         ui,
@@ -223,27 +195,15 @@ fn discord_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     let preview = discord_preview(shell, ui);
     col()
         .w_full()
-        .child(back_button(ui, id("int-back"), "Integrations"))
+        .child(back_button(ui, id("int-back")))
         .child(page_title("Discord"))
         .child(preview)
-        .child(card_group().margin(14.0, 0.0, 0.0, 0.0).child(r_on).child(row_divider()).child(r_hide).child(row_divider()).child(r_btn))
-        .child(section_title("Activity"))
-        .child(kinds.margin(0.0, 0.0, 0.0, 4.0))
-        .child(section_title("Lines"))
+        .child(r_on)
+        .child(r_hide)
+        .child(r_btn)
+        .child(kinds)
         .child(lines)
-        .child(section_title("Discord app"))
-        .child(card_group().pad(14.0, 14.0, 14.0, 14.0).child(id_field))
-}
-
-fn chip<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str, active: bool) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .px(14.0)
-        .py(8.0)
-        .radius(999.0)
-        .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.09 + 0.07 * h) })
-        .child(text(label, bold(13.0, if active { Color::BLACK } else { TEXT })))
+        .child(named("Application ID", id_field))
 }
 
 // what friends see in discord, the playing song or a stand-in, built from the same activity discord is sent
@@ -316,7 +276,7 @@ fn discord_preview<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         );
     }
     let caption = if shell.current.is_some() { "Live preview" } else { "Preview, with a stand-in song" };
-    col().w_full().gap(8.0).child(card).child(text(caption, font(12.0, TEXT_TERTIARY)).margin(0.0, 0.0, 0.0, 6.0))
+    col().w_full().gap(8.0).child(card).child(text(caption, font(14.0, TEXT_SECONDARY)).margin(0.0, 0.0, 6.0, 0.0))
 }
 
 fn clock(seconds: f64) -> String {
@@ -338,19 +298,12 @@ fn lastfm_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
     let account = if user.is_empty() {
         let label = if shell.settings_ui.integrations.lastfm_waiting { "Waiting for you in the browser..." } else { "Connect Last.fm" };
-        row().p(12.0).child(action_pill(ui, id("lfm-connect"), label, false, true))
+        row().margin(8.0, 0.0, 0.0, 0.0).child(go(ui, id("lfm-connect"), label, true))
     } else {
-        row()
-            .w_full()
-            .px(14.0)
-            .py(12.0)
-            .gap(12.0)
-            .align_center()
-            .child(light_badge("check"))
-            .child(text(crate::i18n::tr(format!("Signed in as {user}").into()), bold(14.0, TEXT)).grow(1.0).min_w(0.0))
-            .child(action_pill(ui, id("lfm-disconnect"), "Disconnect", true, false))
+        let out = action_pill(ui, id("lfm-disconnect"), "Disconnect", true, false);
+        list_row(ui, id("lfm-account"), Some("check"), crate::i18n::tr(format!("Signed in as {user}").into()).into_owned(), None, Some(out))
     };
-    let mut keys = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0);
+    let mut keys = card_group();
     let built_in = mochy_core::integrations::scrobble::LASTFM_KEY.is_some();
     for (me, slot, key, hint) in [("lfm-key", 0, "key", "API key"), ("lfm-secret", 1, "secret", "Shared secret")] {
         let value = if slot == 0 { &mut shell.settings_ui.integrations.lfm_key } else { &mut shell.settings_ui.integrations.lfm_secret };
@@ -361,13 +314,13 @@ fn lastfm_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             set_pref(&mut shell.settings, &["integrations", "lastfm", key], json!(v));
             *dirty = true;
         }
-        keys = keys.child(field);
+        keys = keys.child(named(hint, field));
     }
     col()
         .w_full()
-        .child(back_button(ui, id("int-back"), "Integrations"))
+        .child(back_button(ui, id("int-back")))
         .child(page_title("Last.fm"))
-        .child(card_group().child(account))
+        .child(account)
         .child(section_title("Your own API key"))
         .child(keys)
 }
@@ -390,27 +343,18 @@ fn listenbrainz_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
         *dirty = true;
     }
     let body = if user.is_empty() {
-        let (field, _, submitted) = text_field(ui, id("lb-token"), &mut shell.settings_ui.integrations.lb_token, TextFieldOpts { placeholder: "User token", max_len: 64, ..TextFieldOpts::default() });
+        let (field, _, submitted) = text_field(ui, id("lb-token"), &mut shell.settings_ui.integrations.lb_token, TextFieldOpts { placeholder: "Paste it here", max_len: 64, ..TextFieldOpts::default() });
         if submitted && !shell.settings_ui.integrations.lb_checking && !shell.settings_ui.integrations.lb_token.trim().is_empty() {
             shell.settings_ui.integrations.lb_checking = true;
             shell.backend.listenbrainz_check(shell.settings_ui.integrations.lb_token.trim().to_string());
         }
         let label = if shell.settings_ui.integrations.lb_checking { "Checking..." } else { "Connect" };
-        card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(field).child(row().child(action_pill(ui, id("lb-connect"), label, false, true)))
+        card_group().child(named("User token", field)).child(row().margin(20.0, 0.0, 0.0, 0.0).child(go(ui, id("lb-connect"), label, true)))
     } else {
-        card_group().child(
-            row()
-                .w_full()
-                .px(14.0)
-                .py(12.0)
-                .gap(12.0)
-                .align_center()
-                .child(light_badge("check"))
-                .child(text(crate::i18n::tr(format!("Signed in as {user}").into()), bold(14.0, TEXT)).grow(1.0).min_w(0.0))
-                .child(action_pill(ui, id("lb-disconnect"), "Disconnect", true, false)),
-        )
+        let out = action_pill(ui, id("lb-disconnect"), "Disconnect", true, false);
+        list_row(ui, id("lb-account"), Some("check"), crate::i18n::tr(format!("Signed in as {user}").into()).into_owned(), None, Some(out))
     };
-    col().w_full().child(back_button(ui, id("int-back"), "Integrations")).child(page_title("ListenBrainz")).child(body)
+    col().w_full().child(back_button(ui, id("int-back"))).child(page_title("ListenBrainz")).child(body)
 }
 
 fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -443,74 +387,42 @@ fn mcp_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         }
     }
 
+    let quiet = |words: String| text_raw(words, font(15.5, TEXT_SECONDARY).line_height(1.4)).margin(8.0, 0.0, 0.0, 0.0);
     let mut page = col()
         .w_full()
-        .gap(10.0)
-        .child(back_button(ui, id("int-back"), "Integrations"))
-        .child(page_title("Local MCP server"))
-        .child(
-            text(
-                "Expose a local Model Context Protocol (MCP) endpoint so AI assistants like Claude, Cursor, or Antigravity can search, manage your queue, and control playback.",
-                font(13.0, TEXT_SECONDARY).line_height(1.45),
-            )
-            .margin(0.0, 0.0, 6.0, 4.0),
-        )
-        .child(card_group().child(r_on));
-
-    if on {
-        let st = &shell.mcp_status;
-        let status_line = if !st.failure.is_empty() {
-            format!("Could not listen for MCP clients: {}", st.failure)
-        } else if st.listening {
-            let noun = if st.clients == 1 { "client" } else { "clients" };
-            format!("Listening \u{b7} {} connected {}", st.clients, noun)
-        } else {
-            "Starting local MCP listener...".to_string()
-        };
-        let mut status_card = card_group()
-            .pad(14.0, 14.0, 14.0, 14.0)
-            .gap(8.0)
-            .child(text(crate::i18n::tr((status_line).into()), bold(13.5, TEXT)));
-
-        if !st.failure.is_empty() {
-            status_card = status_card.child(row().child(action_pill(ui, id("mcp-retry"), "Retry", false, false)));
-        }
-        if !st.last_tool.is_empty() {
-            let suffix = if st.last_failed { crate::i18n::tr_str(" (failed)") } else { "" };
-            status_card = status_card.child(text(
-                crate::i18n::tr((format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms)).into()),
-                font(12.5, TEXT_SECONDARY),
-            ));
-        }
-
-        let adv_label = if shell.mcp_advanced { "Hide advanced" } else { "Advanced" };
-        let buttons = row()
-            .gap(8.0)
-            .child(action_pill(ui, id("mcp-prompt"), "Copy setup prompt", false, true))
-            .child(action_pill(ui, id("mcp-advanced"), adv_label, false, false));
-
-        let mut setup_card = card_group()
-            .pad(14.0, 14.0, 14.0, 14.0)
-            .gap(10.0)
-            .child(text(
-                "All requests stay local on your machine. Paste the setup prompt into your AI assistant and keep Hummoth open while connected.",
-                font(12.5, TEXT_SECONDARY).line_height(1.4),
-            ))
-            .child(buttons);
-
-        if shell.mcp_advanced {
-            let cfg = exe
-                .as_deref()
-                .map(mochy_core::mcp::mcp_config_json)
-                .unwrap_or_else(|| crate::i18n::tr_str("Could not find Hummoth's executable path.").into());
-            setup_card = setup_card
-                .child(text(cfg, font(12.0, TEXT).line_height(1.35)))
-                .child(row().child(action_pill(ui, id("mcp-json"), "Copy JSON config", false, false)));
-        }
-
-        page = page.child(status_card).child(setup_card);
+        .child(back_button(ui, id("int-back")))
+        .child(page_title("AI helpers"))
+        .child(text("Lets an AI app on this computer, like Claude or Cursor, search for music, change the queue and press play.", font(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 8.0, 0.0))
+        .child(r_on);
+    if !on {
+        return page;
     }
 
+    let st = &shell.mcp_status;
+    let status = if !st.failure.is_empty() {
+        format!("Could not listen for MCP clients: {}", st.failure)
+    } else if st.listening {
+        format!("Listening \u{b7} {} connected {}", st.clients, if st.clients == 1 { "client" } else { "clients" })
+    } else {
+        "Starting local MCP listener...".to_string()
+    };
+    page = page.child(quiet(crate::i18n::tr(status.into()).into_owned()).margin(16.0, 0.0, 0.0, 0.0));
+    if !st.failure.is_empty() {
+        page = page.child(row().margin(12.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("mcp-retry"), "Retry", false, false)));
+    }
+    if !st.last_tool.is_empty() {
+        let suffix = if st.last_failed { crate::i18n::tr_str(" (failed)") } else { "" };
+        page = page.child(quiet(crate::i18n::tr(format!("Last agent action \u{b7} {}{} \u{b7} {}", st.last_tool, suffix, st.last_at_hms).into()).into_owned()));
+    }
+    page = page
+        .child(quiet(crate::i18n::tr_str("Nothing leaves this computer. Paste the setup text into your AI app and keep Hummoth open while it's connected.").into()))
+        .child(row().wrap().gap(8.0).margin(18.0, 0.0, 0.0, 0.0)
+            .child(action_pill(ui, id("mcp-prompt"), "Copy the setup text", false, true))
+            .child(action_pill(ui, id("mcp-advanced"), if shell.mcp_advanced { "Hide advanced" } else { "Advanced" }, false, false)));
+    if shell.mcp_advanced {
+        let config = exe.as_deref().map(mochy_core::mcp::mcp_config_json).unwrap_or_else(|| crate::i18n::tr_str("Could not find Hummoth's executable path.").into());
+        page = page.child(quiet(config)).child(row().margin(14.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("mcp-json"), "Copy JSON config", false, false)));
+    }
     page
 }
 

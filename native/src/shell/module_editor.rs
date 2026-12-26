@@ -1,7 +1,7 @@
 use super::settings::action_pill;
 use super::Shell;
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, title, ACCENT, LIFT, LINE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Ui};
 use mochy_core::modules::Module;
 use serde_json::Value;
@@ -122,25 +122,25 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui, module: &Module) -> El<
         editor.layout.save(&mut updated);
         shell.backend.module_save(updated);
     }
-    let mut preview = div().id(surface).w_full().h(300.0).radius(16.0).clip().bg(Color::hex(0x101015));
+    let mut preview = div().id(surface).w_full().h(300.0).radius(16.0).clip().stroke(1.0, LINE);
     for (index, (x, y, w, h)) in PREVIEW.into_iter().enumerate() {
         let bounds = editor.layout.0[index].apply(Rect::new(x * width, y * height, w * width, h * height), width, height);
         let (label, symbol) = LABELS[index];
         let selected = index == editor.selected;
-        let tint = if selected { Color::hex(0xafb9f5) } else { Color::WHITE.with_alpha(0.36) };
+        let tint = if selected { ACCENT } else { Color::WHITE.with_alpha(0.36) };
         preview = preview.child(col().id(id_at("theme-layout-block", index))
             .absolute(Some(bounds.y), None, None, Some(bounds.x))
-            .size(bounds.w, bounds.h).radius(11.0).stroke(1.0, tint).bg(Color::hex(0x212634))
+            .size(bounds.w, bounds.h).radius(11.0).stroke(1.0, tint).bg(LIFT)
             .center().gap(6.0)
             .child(icon(symbol, 17.0, tint))
-            .child(text(label, bold(11.0, TEXT).lines(1)))
+            .child(text(label, bold(14.0, TEXT).lines(1)))
             .child(div().id(id_at("theme-layout-resize", index)).absolute(None, Some(0.0), Some(0.0), None)
                 .size(18.0, 18.0).radius(4.0).bg(tint)));
     }
     shell.modules.editor = Some(editor);
     col().w_full().gap(12.0)
-        .child(text("Player layout", bold(25.0, TEXT)))
-        .child(text("Drag a block to move it. Drag its lower-right handle to resize it.", font(13.0, TEXT_SECONDARY)))
+        .child(text("Player layout", title(22.0, TEXT)))
+        .child(text("Drag a block to move it. Drag its lower-right handle to resize it.", font(16.0, TEXT_SECONDARY)))
         .child(preview)
         .child(row().gap(8.0).child(action_pill(ui, reset, "Reset layout", false, false))
             .child(action_pill(ui, save, "Save layout", false, dirty)))

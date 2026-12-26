@@ -1380,7 +1380,7 @@ mod tests {
         let render_lyrics = |renderer: &mut Renderer, text: &mut TextSystem, scene: &mut Scene| -> Vec<u8> {
             let shader = renderer.shader(&gpu, include_str!("../shaders/lyrics_bloom.agsl")).unwrap();
             let (w, h, scale) = (640.0, 220.0, 2.0);
-            let style = TextStyle::new(48.0, Weight::Bold, Color::WHITE).line_height(1.24).wrap(540.0);
+            let style = TextStyle::new(48.0, Weight::Strong, Color::WHITE).line_height(1.24).wrap(540.0);
             let rect = Rect::new(40.0, 30.0, 540.0, 140.0);
             let row_scale = 1.06;
             scene.begin(w, h, scale);
@@ -1414,9 +1414,9 @@ mod tests {
         let mut reused_renderer = Renderer::new(&gpu, &reused_text);
         let mut reused_scene = Scene::new();
         reused_scene.begin(640.0, 220.0, 2.0);
-        let st1 = TextStyle::new(48.0, Weight::Bold, Color::WHITE).wrap(540.0);
+        let st1 = TextStyle::new(48.0, Weight::Strong, Color::WHITE).wrap(540.0);
         reused_scene.text(&mut reused_text, "MMMMMMMMMMMMM HHHHHHHHHHH BBBBBBBBBBB IIIIIIIIII WWWWWWWWW", 10.0, 10.0, &st1);
-        let st2 = TextStyle::new(24.0, Weight::Bold, Color::WHITE).wrap(540.0);
+        let st2 = TextStyle::new(24.0, Weight::Strong, Color::WHITE).wrap(540.0);
         reused_scene.text(&mut reused_text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz", 10.0, 80.0, &st2);
         reused_renderer.render(&gpu, &mut reused_scene, &mut reused_text, 1280, 440, None);
         reused_renderer.trim_background(&gpu);

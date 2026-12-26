@@ -1,7 +1,7 @@
 // the playing song's cover fading in over the last one once it lands, so a skip never flashes an empty square
 
 use crate::gfx::{ImageId, Rect, Scene};
-use crate::ui::{div, image, Curve, El, Id, Ui};
+use crate::ui::{Curve, Id, Ui};
 
 // how long a new cover takes to fade in over the one before it
 const FADE_SECS: f32 = 0.5;
@@ -31,11 +31,6 @@ pub(super) struct Faded {
 }
 
 impl Faded {
-    // neither cover has a picture yet, so the caller's empty square shows
-    pub fn is_empty(&self) -> bool {
-        self.under.is_none() && self.over.is_none()
-    }
-
     // how much the empty square behind still shows, 1 with no picture and 0 once a cover fully covers it
     pub fn gap(&self) -> f32 {
         let cover = |c: Option<(ImageId, f32)>| c.map_or(0.0, |(_, a)| a);
@@ -50,19 +45,6 @@ impl Faded {
         for (id, alpha) in [self.under, self.over].into_iter().flatten() {
             scene.image_uv(id, rect, uv, radius, opacity * alpha);
         }
-    }
-
-    // both covers stacked in a w by h box over the placeholder, for covers laid out as elements
-    pub fn stack<'a>(&self, w: f32, h: f32, radius: f32, empty: El<'a>) -> El<'a> {
-        let fill = |id: ImageId, alpha: f32| image(id).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(radius).opacity(alpha);
-        let mut out = div().size(w, h).no_shrink().radius(radius).clip();
-        if self.gap() > 0.001 {
-            out = out.child(empty.absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
-        }
-        for (id, alpha) in [self.under, self.over].into_iter().flatten() {
-            out = out.child(fill(id, alpha));
-        }
-        out
     }
 }
 

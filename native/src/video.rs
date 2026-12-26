@@ -1135,102 +1135,6 @@ fn parse_fragment_samples(data: &[u8], init: &MoovInit) -> Vec<Sample> {
     samples
 }
 
-// average rgb colors sampled from a video frame's left, right and bottom edges inside any letterbox bars
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct VideoEdgeColors {
-    pub left: [f32; 3],
-    pub right: [f32; 3],
-    pub bottom: [f32; 3],
-}
-
-// how wide a strip at each edge of the video contributes to the ambient color
-const EDGE_BAND: f32 = 0.12;
-const EDGE_SAMPLE_INTERVAL: Duration = Duration::from_millis(300);
-
-// samples left, right and bottom edge colors from an rgba frame, skipping symmetric black letterbox or pillarbox bars
-pub(crate) fn sample_edge_colors(rgba: &[u8], width: u32, height: u32) -> VideoEdgeColors {
-    let fallback = VideoEdgeColors { left: [0.08; 3], right: [0.08; 3], bottom: [0.08; 3] };
-    if width < 8 || height < 8 || rgba.len() < (width * height * 4) as usize {
-        return fallback;
-    }
-    let step = (width.max(height) / 96).max(1);
-    let max_bar_y = (height as f32 * 0.30) as u32;
-    let max_bar_x = (width as f32 * 0.30) as u32;
-
-    let row_is_bar = |y: u32| -> bool {
-        let mut sum = 0u64;
-        let mut n = 0u64;
-        let mut x = 0u32;
-        while x < width {
-            let i = ((y * width + x) * 4) as usize;
-            let luma = (54 * rgba[i] as u64 + 183 * rgba[i + 1] as u64 + 19 * rgba[i + 2] as u64) >> 8;
-            sum += luma;
-            n += 1;
-            x += step;
-        }
-        n > 0 && (sum / n) <= 18
-    };
-    let col_is_bar = |x: u32, y0: u32, y1: u32| -> bool {
-        let mut sum = 0u64;
-        let mut n = 0u64;
-        let mut y = y0;
-        while y < y1 {
-            let i = ((y * width + x) * 4) as usize;
-            let luma = (54 * rgba[i] as u64 + 183 * rgba[i + 1] as u64 + 19 * rgba[i + 2] as u64) >> 8;
-            sum += luma;
-            n += 1;
-            y += step;
-        }
-        n > 0 && (sum / n) <= 18
-    };
-
-    // only crop bars when both opposite sides are dark so a naturally dark edge isn't mistaken for letterboxing
-    let top_bar = (0..max_bar_y).take_while(|&y| row_is_bar(y)).count() as u32;
-    let bot_bar = (0..max_bar_y).take_while(|&d| row_is_bar(height - 1 - d)).count() as u32;
-    let inset_y = if top_bar >= 2 && bot_bar >= 2 { top_bar.min(bot_bar) + 1 } else { 0 };
-    let y0 = inset_y.min(height / 3);
-    let y1 = height.saturating_sub(y0).max(y0 + 2);
-
-    let left_bar = (0..max_bar_x).take_while(|&x| col_is_bar(x, y0, y1)).count() as u32;
-    let right_bar = (0..max_bar_x).take_while(|&d| col_is_bar(width - 1 - d, y0, y1)).count() as u32;
-    let inset_x = if left_bar >= 2 && right_bar >= 2 { left_bar.min(right_bar) + 1 } else { 0 };
-    let x0 = inset_x.min(width / 3);
-    let x1 = width.saturating_sub(x0).max(x0 + 2);
-
-    let avg = |ax0: u32, ax1: u32, ay0: u32, ay1: u32| -> [f32; 3] {
-        let mut r = 0u64;
-        let mut g = 0u64;
-        let mut b = 0u64;
-        let mut n = 0u64;
-        let mut y = ay0;
-        while y < ay1 {
-            let mut x = ax0;
-            while x < ax1 {
-                let i = ((y * width + x) * 4) as usize;
-                r += rgba[i] as u64;
-                g += rgba[i + 1] as u64;
-                b += rgba[i + 2] as u64;
-                n += 1;
-                x += step;
-            }
-            y += step;
-        }
-        if n == 0 {
-            return [0.08; 3];
-        }
-        let denom = n as f32 * 255.0;
-        [r as f32 / denom, g as f32 / denom, b as f32 / denom]
-    };
-
-    let band_x = (((x1 - x0) as f32 * EDGE_BAND).round() as u32).clamp(2, (x1 - x0).max(2));
-    let band_y = (((y1 - y0) as f32 * 0.14).round() as u32).clamp(2, (y1 - y0).max(2));
-    VideoEdgeColors {
-        left: avg(x0, (x0 + band_x).min(x1), y0, y1),
-        right: avg(x1.saturating_sub(band_x).max(x0), x1, y0, y1),
-        bottom: avg(x0, x1, y1.saturating_sub(band_y).max(y0), y1),
-    }
-}
-
 // streams and decodes a youtube h.264 music video synced to the audio clock without writing to disk
 pub struct YoutubeVideoPlayer {
     song_id: String,
@@ -1242,7 +1146,6 @@ pub struct YoutubeVideoPlayer {
     paused: Arc<AtomicBool>,
     clock_ms: Arc<AtomicU64>,
     latest: Arc<Mutex<FrameSlot>>,
-    latest_edges: Arc<Mutex<Option<VideoEdgeColors>>>,
     texture: Option<ImageId>,
 }
 
@@ -1263,18 +1166,16 @@ impl YoutubeVideoPlayer {
         let paused = Arc::new(AtomicBool::new(false));
         let clock_ms = Arc::new(AtomicU64::new(0));
         let latest = Arc::new(Mutex::new(FrameSlot::default()));
-        let latest_edges: Arc<Mutex<Option<VideoEdgeColors>>> = Arc::new(Mutex::new(None));
-        let (stop_bg, vis_bg, hib_bg, paused_bg, clk_bg, frames, edges) = (
+        let (stop_bg, vis_bg, hib_bg, paused_bg, clk_bg, frames) = (
             stop.clone(),
             visible.clone(),
             hibernate_now.clone(),
             paused.clone(),
             clock_ms.clone(),
             latest.clone(),
-            latest_edges.clone(),
         );
         let _ = std::thread::Builder::new().name("mochy-yt-video".into()).spawn(move || {
-            run_yt_video(stream, width, height, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &edges, &wake);
+            run_yt_video(stream, width, height, &stop_bg, &vis_bg, &hib_bg, &paused_bg, &clk_bg, &frames, &wake);
         });
         Self {
             song_id,
@@ -1286,7 +1187,6 @@ impl YoutubeVideoPlayer {
             paused,
             clock_ms,
             latest,
-            latest_edges,
             texture: None,
         }
     }
@@ -1326,10 +1226,6 @@ impl YoutubeVideoPlayer {
             }
         }
         self.texture
-    }
-
-    pub fn take_edges(&self) -> Option<VideoEdgeColors> {
-        self.latest_edges.lock().ok().and_then(|mut s| s.take())
     }
 
     // drops the video texture and cpu frame buffers right away when going to the background
@@ -1381,7 +1277,6 @@ fn run_yt_video(
     paused: &AtomicBool,
     clock_ms: &AtomicU64,
     frames: &Mutex<FrameSlot>,
-    edges: &Mutex<Option<VideoEdgeColors>>,
     wake: &Wake,
 ) {
     let (Some(init_r), Some(idx_r)) = (stream.init_range, stream.index_range) else { return };
@@ -1412,7 +1307,6 @@ fn run_yt_video(
     let mut scaler = YuvScaler::default();
     let mut buf = vec![0u8; frame_bytes];
     let mut last_seg: Option<usize> = None;
-    let mut last_edge_sample: Option<Instant> = None;
     let mut hidden_since: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
@@ -1517,12 +1411,6 @@ fn run_yt_video(
                         buf.resize(frame_bytes, 0);
                     }
                     scaler.convert(&frame, width, height, &mut buf);
-                    if last_edge_sample.is_none_or(|t| t.elapsed() >= EDGE_SAMPLE_INTERVAL) {
-                        last_edge_sample = Some(Instant::now());
-                        if let Ok(mut slot) = edges.lock() {
-                            *slot = Some(sample_edge_colors(&buf, width, height));
-                        }
-                    }
                     if let Ok(mut slot) = frames.lock() {
                         slot.publish(&mut buf);
                     }
@@ -1663,30 +1551,6 @@ mod tests {
         assert_eq!((segs[1].byte_start, segs[1].byte_end), (1500, 2199));
         assert!((segs[1].pts_secs - 5.0).abs() < 1e-6);
         assert_eq!(find_segment(&segs, 6.2), 1);
-    }
-
-    #[test]
-    fn samples_video_edge_colors_skipping_letterbox_bars() {
-        let (w, h) = (32u32, 32u32);
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        for y in 0..h {
-            for x in 0..w {
-                let i = ((y * w + x) * 4) as usize;
-                // top and bottom 6 rows are black letterbox bars
-                let px = if y < 6 || y >= h - 6 {
-                    [0, 0, 0, 255]
-                } else if x < w / 2 {
-                    [200, 40, 40, 255]
-                } else {
-                    [40, 80, 220, 255]
-                };
-                rgba[i..i + 4].copy_from_slice(&px);
-            }
-        }
-        let edges = sample_edge_colors(&rgba, w, h);
-        assert!(edges.left[0] > 0.7 && edges.left[2] < 0.25);
-        assert!(edges.right[2] > 0.75 && edges.right[0] < 0.25);
-        assert!(edges.bottom[0] > 0.3 && edges.bottom[2] > 0.3);
     }
 
     #[test]

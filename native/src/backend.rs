@@ -49,7 +49,6 @@ pub struct Pixels {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub grid: Vec<f32>,
-    pub glare: Option<f32>,
     pub theme: Option<[f32; 3]>,
     pub look: Option<crate::look::Look>,
 }
@@ -99,7 +98,6 @@ pub enum CollectionId {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StorageStats {
     pub library_bytes: u64,
-    pub local_tracks: usize,
     pub local_bytes: u64,
     pub covers_bytes: u64,
 }
@@ -1462,7 +1460,7 @@ impl Backend {
                                 }
                                 Request::LinkTakeOver(id) => {
                                     let result = match link.take_over(&id).await {
-                                        Ok(_) => LinkReply::Toast("Back to playing on this computer.".into()),
+                                        Ok(_) => LinkReply::Toast("Playing here again.".into()),
                                         Err(error) => LinkReply::RemoteError(error),
                                     };
                                     let _ = link_outgoing.send(result);
@@ -2454,7 +2452,6 @@ async fn compute_storage(library: &Library, local: &LocalMusic) -> StorageStats 
     let covers_bytes = dir_bytes(&library.covers_dir());
     StorageStats {
         library_bytes: library.store_size_bytes(),
-        local_tracks: tracks.len(),
         local_bytes,
         covers_bytes,
     }
@@ -2644,11 +2641,11 @@ async fn linked_or_local(link: &Arc<LinkHub>, local: &LocalMusic, song: &SongIte
         return None;
     }
     let Some(track) = local.get(&song.id).await else {
-        return Some(Err("Couldn't find this song's file on this computer any more.".into()));
+        return Some(Err("Couldn't find this song's file on this device any more.".into()));
     };
     let ext = Path::new(&track.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
     let Some(buffer) = StreamBuffer::from_file(PathBuf::from(&track.path)) else {
-        return Some(Err("Couldn't find this song's file on this computer any more.".into()));
+        return Some(Err("Couldn't find this song's file on this device any more.".into()));
     };
     let file_size = Some(buffer.len());
     let meta = StreamMeta {
@@ -3169,7 +3166,6 @@ fn cover_pixels(bytes: &[u8], width: u32, height: u32, blur: f32, trim: bool, fi
     let mut rgba = filled.into_raw();
     let sharp = blur <= 0.0;
     let grid = if fit { Vec::new() } else { crate::images::compute_grid(w, h, &rgba) };
-    let glare = (sharp && !fit).then(|| crate::images::compute_glare(w, h, &rgba));
     let theme = (sharp && !fit && w == h).then(|| crate::images::compute_theme_rgb(w, h, &rgba));
     let look = (sharp && !fit && w == h).then(|| crate::look::Look::from_cover(w, h, &rgba));
     // premultiply in place on this worker thread so the main thread only calls write_texture
@@ -3181,7 +3177,7 @@ fn cover_pixels(bytes: &[u8], width: u32, height: u32, blur: f32, trim: bool, fi
             p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
         }
     }
-    Some(Pixels { width: w, height: h, rgba, grid, glare, theme, look })
+    Some(Pixels { width: w, height: h, rgba, grid, theme, look })
 }
 
 // video stills come 4 by 3 with black bars over and under the picture, cut off so a crop never shows them

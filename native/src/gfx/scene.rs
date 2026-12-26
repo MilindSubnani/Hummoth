@@ -17,6 +17,7 @@ pub(crate) const KIND_GLYPH_SWEEP: f32 = 7.0;
 pub(crate) const KIND_IMAGE_RAMP: f32 = 8.0;
 pub(crate) const KIND_ARC: f32 = 9.0;
 pub(crate) const KIND_STRING: f32 = 10.0;
+pub(crate) const KIND_STRAND: f32 = 11.0;
 
 // far enough out that no clip never cuts anything, near enough that f32 keeps its precision
 const NO_CLIP: [f32; 4] = [-1.0e6, -1.0e6, 1.0e6, 1.0e6];
@@ -248,6 +249,26 @@ pub struct Backdrop {
     pub shader: Option<ShaderEffect>,
     // the clip it was recorded under, in physical pixels, so it never shows past what's around it
     pub(crate) clip: [f32; 4],
+}
+
+// a line between two points that may bow out and ripple on the way, from and to being how much of it is drawn
+#[derive(Clone, Copy, Debug)]
+pub struct Strand {
+    pub a: (f32, f32),
+    pub b: (f32, f32),
+    pub bow: f32,
+    pub wave: f32,
+    pub ripples: f32,
+    pub phase: f32,
+    pub from: f32,
+    pub to: f32,
+    pub glow: f32,
+}
+
+impl Strand {
+    pub fn straight(a: (f32, f32), b: (f32, f32)) -> Self {
+        Self { a, b, bow: 0.0, wave: 0.0, ripples: 0.0, phase: 0.0, from: 0.0, to: 1.0, glow: 0.0 }
+    }
 }
 
 // a string held at both ends that ripples up to at, and is pulled aside there by a finger
@@ -501,6 +522,11 @@ impl Scene {
 
     pub fn image_rotated(&mut self, image: ImageId, rect: Rect, rotation: f32, opacity: f32) {
         self.picture(image, rect, [0.0, 0.0, 1.0, 1.0], 0.0, opacity, rotation);
+    }
+
+    // a round picture, turned like a record
+    pub fn disc(&mut self, image: ImageId, center: (f32, f32), radius: f32, turn: f32, opacity: f32) {
+        self.picture(image, Rect::new(center.0 - radius, center.1 - radius, radius * 2.0, radius * 2.0), [0.0, 0.0, 1.0, 1.0], radius, opacity, turn);
     }
 
     fn picture(&mut self, image: ImageId, rect: Rect, uv: [f32; 4], radius: f32, opacity: f32, rotation: f32) {
@@ -780,6 +806,32 @@ impl Scene {
         self.push_quad(quad, QuadTex::None);
     }
 
+    pub fn strand(&mut self, k: &Strand, width: f32, color: Color) {
+        let (s, half) = (self.scale, width * 0.5);
+        let reach = half * if k.glow > 0.0 { 7.5 } else { 1.0 } + 1.5;
+        let tall = k.bow.abs() + k.wave.abs() + reach;
+        let rect = Rect::from_edges(k.a.0.min(k.b.0) - reach, k.a.1.min(k.b.1) - tall, k.a.0.max(k.b.0) + reach, k.a.1.max(k.b.1) + tall);
+        let (clip, clip_radius) = self.clip();
+        let quad = Quad {
+            rect: rect.scaled(s).xywh(),
+            radii: [0.0; 4],
+            color: self.ink(color),
+            color2: [half * s, k.from, k.to, k.glow],
+            grad: [k.a.0 * s, k.a.1 * s, k.b.0 * s, k.b.1 * s],
+            uv: [k.bow * s, k.wave * s, k.ripples, k.phase],
+            clip,
+            params: [KIND_STRAND, 0.0, clip_radius, 0.0],
+        };
+        self.push_quad(quad, QuadTex::None);
+    }
+
+    // a line through points, in a solid colour since the pieces overlap where they meet
+    pub fn path(&mut self, points: &[(f32, f32)], width: f32, color: Color) {
+        for pair in points.windows(2) {
+            self.strand(&Strand::straight(pair[0], pair[1]), width, color);
+        }
+    }
+
     fn shape_quad(&self, rect: Rect, radii: [f32; 4], fill: Fill, border: f32, feather: f32) -> Quad {
         let s = self.scale;
         let (clip, clip_radius) = self.clip();
@@ -833,6 +885,11 @@ impl Scene {
                 quad.color2 = [x0, xf.point(quad.color2[1], 0.0).0, quad.color2[2] * xf.s, y];
                 quad.grad = [xf.point(quad.grad[0], 0.0).0, xf.point(quad.grad[1], 0.0).0, quad.grad[2] * xf.s, quad.grad[3] * xf.s];
                 quad.uv = [quad.uv[0] * xf.s, quad.uv[1], quad.uv[2] / xf.s, 0.0];
+            } else if kind == KIND_STRAND {
+                let (a, b) = (xf.point(quad.grad[0], quad.grad[1]), xf.point(quad.grad[2], quad.grad[3]));
+                quad.grad = [a.0, a.1, b.0, b.1];
+                quad.uv = [quad.uv[0] * xf.s, quad.uv[1] * xf.s, quad.uv[2], quad.uv[3]];
+                quad.color2[0] *= xf.s;
             } else if kind == KIND_RADIAL || kind == KIND_RADIAL_EASED {
                 let c = xf.point(quad.grad[0], quad.grad[1]);
                 quad.grad = [c.0, c.1, quad.grad[2] * xf.s, quad.grad[3] * xf.s];
@@ -844,13 +901,13 @@ impl Scene {
         }
         if alpha < 1.0 {
             quad.color = quad.color.map(|c| c * alpha);
-            // a ramped image keeps its second ramp's points in color2 and a string its shape, which aren't colours to fade
-            if quad.params[0] != KIND_IMAGE_RAMP && quad.params[0] != KIND_STRING {
+            // a ramped image keeps its second ramp's points in color2, and strings and strands their shape, which aren't colours to fade
+            if ![KIND_IMAGE_RAMP, KIND_STRING, KIND_STRAND].contains(&quad.params[0]) {
                 quad.color2 = quad.color2.map(|c| c * alpha);
             }
         }
         // drop invisible or completely clipped quads before they break a texture batch or hit the gpu
-        if quad.color[3] <= 0.0005 && quad.color2[3] <= 0.0005 {
+        if quad.color[3] <= 0.0005 && (quad.color2[3] <= 0.0005 || quad.params[0] == KIND_STRAND) {
             return;
         }
         let pad = 1.0 + quad.params[3];

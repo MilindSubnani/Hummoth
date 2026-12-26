@@ -1,22 +1,16 @@
 // hummoth dj: songs from the queue, the library or youtube music loaded a few ahead, heard, put in the best order and mixed into one set, with a slider and four buttons to steer it
 
 use super::playback::REPEAT_OFF;
-use super::settings::{action_pill, toggle_row};
-use super::settings_prefs::{blur_enabled, high_quality_stream, pref_bool, pref_f32, pref_value, set_pref};
-use super::sheet::{centred, panel, scrim, TILE, TILE_LIT};
-use super::Shell;
+use super::settings_prefs::{high_quality_stream, pref_bool, pref_f32, pref_value, set_pref};
+use super::{Shell, Tab};
 use crate::audio::stream::StreamBuffer;
 use crate::audio::room::Room;
-use crate::backend::{CollectionId, Playable, LOCAL_LIKED_ID};
+use crate::backend::Playable;
 use crate::dj::extras::{self, Extra};
 use crate::dj::hear::Heard;
 use crate::dj::known::{self, Taste};
 use crate::dj::moves::Move;
 use crate::dj::plan::{self, Mix, Urge, Wish};
-use crate::gfx::{Color, Scene, TextSystem};
-use crate::theme::{bold, cover_corner, font, ACCENT, ACCENT_INK, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
-use crate::widgets::{hover, slider, text_field, TextFieldOpts};
 use mochy_core::youtube::models::SongItem;
 use serde_json::json;
 use std::collections::HashMap;
@@ -34,31 +28,28 @@ const SOONEST: f64 = 1300.0;
 // a plan has to be made this long before the hand-over, for a long blend and a tempo eased toward it unheard, and this long at the very latest
 const LAST_CALL: f64 = 55_000.0;
 const VERY_LAST_CALL: f64 = 35_000.0;
-// set lengths in minutes, 0 plays on until it's stopped
-const LENGTHS: [u32; 4] = [30, 60, 120, 0];
 
 // songs already played that are kept whole, so the music goes on when the internet doesn't
 const CRATE: usize = 5;
 // tries before a song that won't load is given up on, as long as others do
 const TRIES: u32 = 3;
 // how long after a hand-over it can still be called fire, in seconds of set
-const FIRE: f32 = 75.0;
+pub(super) const FIRE: f32 = 75.0;
 
-struct Next {
-    id: String,
-    mix: Mix,
+pub(super) struct Next {
+    pub(super) id: String,
+    pub(super) mix: Mix,
 }
 
 type Choice = Option<(String, Mix)>;
 
 #[derive(Default)]
 pub(crate) struct Dj {
-    open: bool,
     on: bool,
-    find: String,
-    finding: bool,
+    pub(super) find: String,
+    pub(super) finding: bool,
     // seconds of set played so far
-    played: f32,
+    pub(super) played: f32,
     // the song the numbers below belong to, and where in it the set came in, in milliseconds
     song: Option<String>,
     landed: f64,
@@ -66,27 +57,27 @@ pub(crate) struct Dj {
     keep: f64,
     // no mix may begin before this, while a build up runs
     hold: f64,
-    next: Option<Next>,
+    pub(super) next: Option<Next>,
     urge: Option<Urge>,
     planning: Option<Receiver<Choice>>,
     // songs loaded ahead, and what was heard in each, none for one that can't be read
-    shelf: HashMap<String, Playable>,
+    pub(super) shelf: HashMap<String, Playable>,
     heard: HashMap<String, Option<Arc<Heard>>>,
     asked: Vec<String>,
     listening: Vec<(String, Receiver<Option<Heard>>)>,
     moves: Vec<Move>,
-    set: Vec<SongItem>,
+    pub(super) set: Vec<SongItem>,
     // songs that wouldn't load, how often and when last, and when one last did
     trouble: HashMap<String, (u32, Instant)>,
     loaded: Option<Instant>,
     spare: Vec<(SongItem, Playable)>,
     // songs asked for, with how many have played since
-    wants: Vec<(String, u32)>,
-    ask: String,
-    asking: bool,
+    pub(super) wants: Vec<(String, u32)>,
+    pub(super) ask: String,
+    pub(super) asking: bool,
     taste: Taste,
     // the hand-over just heard and when, until it's been called fire
-    last_mix: Option<(Mix, f32)>,
+    pub(super) last_mix: Option<(Mix, f32)>,
     room: Room,
     // the songs a line was borrowed from tonight
     borrowed: Vec<String>,
@@ -95,14 +86,6 @@ pub(crate) struct Dj {
 impl Dj {
     pub fn on(&self) -> bool {
         self.on
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn close(&mut self) {
-        self.open = false;
     }
 
     // a song asked for early came in, false when it wasn't the dj who asked
@@ -149,12 +132,19 @@ impl Dj {
         }
     }
 
+    // how much of a build up has run, none when there isn't one
+    pub(super) fn building(&self, position: f64) -> Option<f32> {
+        let beat = self.song.as_ref().and_then(|s| self.of(s))?.grid(position)?.period;
+        let left = (self.hold - position) / (beat * 24.0);
+        (left > 0.0).then_some((1.0 - left as f32).clamp(0.0, 1.0))
+    }
+
     fn may_ask(&self, id: &str) -> bool {
         self.trouble.get(id).is_none_or(|(tries, at)| at.elapsed() > Duration::from_secs(4 * u64::from((*tries).min(5))))
     }
 
     // whole songs in hand that can be mixed in with no internet at all
-    fn in_hand(&self) -> usize {
+    pub(super) fn in_hand(&self) -> usize {
         self.shelf.keys().filter(|id| self.of(id).is_some()).count()
     }
 
@@ -179,7 +169,7 @@ impl Dj {
         }
     }
 
-    fn of(&self, id: &str) -> Option<&Arc<Heard>> {
+    pub(super) fn of(&self, id: &str) -> Option<&Arc<Heard>> {
         self.heard.get(id)?.as_ref()
     }
 
@@ -198,19 +188,31 @@ impl Dj {
 
 impl Shell {
     pub(super) fn show_dj(&mut self) {
-        self.dj.open = true;
+        self.tab = Tab::Dj;
+        self.full_open = false;
+        self.close_route();
+        self.close_artist();
+        self.sheet.close();
     }
 
-    fn dj_parts(&self) -> bool {
+    // an answer given on its own page or in the middle of a set, and what was planned was planned for another mood
+    pub(super) fn dj_set(&mut self, name: &str, value: serde_json::Value) {
+        save(self, name, value);
+        if self.dj.on && self.dj.urge.is_none() && !self.dj_locked() && name != "room" {
+            self.dj_rethink();
+        }
+    }
+
+    pub(super) fn dj_parts(&self) -> bool {
         pref_bool(&self.settings, &["dj", "bestParts"], true)
     }
 
     // moves meant to be heard, off unless they're asked for
-    fn dj_tricks(&self) -> bool {
+    pub(super) fn dj_tricks(&self) -> bool {
         pref_bool(&self.settings, &["dj", "tricks"], false)
     }
 
-    fn dj_wild(&self) -> f32 {
+    pub(super) fn dj_wild(&self) -> f32 {
         pref_f32(&self.settings, &["dj", "energy"], 0.6).clamp(0.0, 1.0)
     }
 
@@ -219,31 +221,31 @@ impl Shell {
         (self.dj_wild() + 0.3 * self.dj.room.lively()).min(1.0)
     }
 
-    fn dj_extras(&self) -> bool {
+    pub(super) fn dj_extras(&self) -> bool {
         pref_bool(&self.settings, &["dj", "extras"], true)
     }
 
-    fn dj_feels(&self) -> bool {
+    pub(super) fn dj_feels(&self) -> bool {
         pref_bool(&self.settings, &["dj", "room"], false)
     }
 
-    fn dj_minutes(&self) -> u32 {
+    pub(super) fn dj_minutes(&self) -> u32 {
         pref_f32(&self.settings, &["dj", "minutes"], 60.0) as u32
     }
 
     // the night as it was drawn, empty when nobody did
-    fn dj_night(&self) -> Vec<f32> {
+    pub(super) fn dj_night(&self) -> Vec<f32> {
         pref_value::<Vec<f32>>(&self.settings, &["dj", "night"]).into_iter().map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 }).collect()
     }
 
     // how far through the night it is, and one without an end comes in waves of three quarters of an hour
-    fn dj_through(&self) -> f32 {
+    pub(super) fn dj_through(&self) -> f32 {
         let minutes = self.dj_minutes();
         if minutes == 0 { (self.dj.played / 2700.0).fract() } else { (self.dj.played / (minutes as f32 * 60.0)).min(1.0) }
     }
 
     // a song someone asked for, played when it fits and within three songs
-    fn dj_ask(&mut self) {
+    pub(super) fn dj_ask(&mut self) {
         if self.dj.asking || self.dj.ask.trim().is_empty() {
             return;
         }
@@ -251,7 +253,7 @@ impl Shell {
         self.backend.dj_find(self.dj.ask.trim());
     }
 
-    fn dj_wants(&mut self, song: SongItem) {
+    pub(super) fn dj_wants(&mut self, song: SongItem) {
         self.dj.ask.clear();
         let said = crate::i18n::tr("is coming up when it fits".into());
         self.toast(format!("{} {said}", song.title));
@@ -270,7 +272,7 @@ impl Shell {
     }
 
     // the last hand-over was loved, and so are more like it
-    fn dj_fire(&mut self) {
+    pub(super) fn dj_fire(&mut self) {
         let Some((mix, _)) = self.dj.last_mix.take() else { return };
         self.dj.taste.blend(&mix, 1.0);
         self.dj_feel(0.5);
@@ -284,7 +286,7 @@ impl Shell {
         }
     }
 
-    fn dj_keeps_order(&self) -> bool {
+    pub(super) fn dj_keeps_order(&self) -> bool {
         pref_bool(&self.settings, &["dj", "keepOrder"], false)
     }
 
@@ -307,7 +309,7 @@ impl Shell {
             self.set_repeat(REPEAT_OFF);
         }
         let heard = std::mem::take(&mut self.dj.heard);
-        self.dj = Dj { open: self.dj.open, on: true, heard, taste: Taste::read(), ..Dj::default() };
+        self.dj = Dj { on: true, heard, taste: Taste::read(), ..Dj::default() };
         // a song that was waiting to follow on the usual way is chosen again by the dj
         self.player.unqueue();
         self.play.queued_id = None;
@@ -325,7 +327,7 @@ impl Shell {
             return self.toast("There are no songs to mix here.".into());
         }
         self.stop_dj();
-        self.dj.open = true;
+        self.show_dj();
         self.play_list(songs, 0);
         self.start_dj();
     }
@@ -399,7 +401,7 @@ impl Shell {
         true
     }
 
-    fn dj_locked(&self) -> bool {
+    pub(super) fn dj_locked(&self) -> bool {
         self.player.mixing() || self.dj.next.as_ref().is_some_and(|n| self.player.position() * 1000.0 > n.mix.out_start - SOONEST)
     }
 
@@ -417,7 +419,7 @@ impl Shell {
         }
     }
 
-    fn dj_keep(&mut self) {
+    pub(super) fn dj_keep(&mut self) {
         if self.dj_locked() {
             return self.toast("The next song is already coming in.".into());
         }
@@ -427,7 +429,7 @@ impl Shell {
         self.toast("Staying with this one a little longer.".into());
     }
 
-    fn dj_build_up(&mut self) {
+    pub(super) fn dj_build_up(&mut self) {
         let position = self.player.position() * 1000.0;
         let Some((at, beat, bar)) = self.current.as_ref().and_then(|s| self.dj.of(&s.id)).filter(|h| h.steady()).and_then(|h| {
             let bar = h.bar_starts().into_iter().find(|b| *b > position + SOONEST)?;
@@ -709,9 +711,9 @@ impl Shell {
 impl Shell {
     // the dj's sheet before a set or in the middle of one, for snapshots
     pub fn open_dj_sample(&mut self, on: bool) {
-        self.dj.open = true;
-        let songs: Vec<SongItem> = self.library.snapshot().map(|s| s.recent_songs.iter().take(2).cloned().collect()).unwrap_or_default();
-        let [now, next] = &songs[..] else { return };
+        self.show_dj();
+        let songs: Vec<SongItem> = self.library.snapshot().map(|s| s.recent_songs.iter().take(8).cloned().collect()).unwrap_or_default();
+        let [now, next, ..] = &songs[..] else { return };
         if !on {
             return;
         }
@@ -729,288 +731,9 @@ impl Shell {
     }
 }
 
-const WIDTH: f32 = 460.0;
-const PAD: f32 = 20.0;
-
-fn big_button<'a>(ui: &mut Ui, me: Id, label: &'static str, strong: bool, ready: bool) -> El<'a> {
-    let lit = hover(ui, me);
-    let press = crate::widgets::bounce(ui, me, 1.0, 0.95);
-    let (bg, ink) = if strong { (ACCENT, ACCENT_INK) } else { (TILE.lerp(TILE_LIT, lit), TEXT) };
-    row().id(me).grow(1.0).w(0.0).h(60.0).radius(18.0).center().bg(bg).scale(press).opacity(if ready { 1.0 } else { 0.45 }).child(text(label, bold(15.0, ink)))
-}
-
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
-    let showing = shell.dj.open;
-    let open = ui.flag(id("dj"), showing, if showing { 0.32 } else { 0.22 });
-    if open < 0.001 {
-        return;
-    }
-    if ui.clicked(id("dj-scrim")) || ui.clicked(id("dj-close")) {
-        shell.dj.open = false;
-        ui.blur();
-    }
-    let scale = scene.scale();
-    let width = WIDTH.min(w - 24.0);
-    let (body, height) = if shell.dj.on { decks(shell, ui, scale, width - PAD * 2.0) } else { door(shell, ui) };
-    scrim(ui, scene, text_system, id("dj-scrim"), open, w, h);
-    let close = id("dj-close");
-    let lit = hover(ui, close);
-    let head = row()
-        .w_full()
-        .align_center()
-        .justify_between()
-        .child(text("Hummoth DJ", bold(17.0, TEXT)))
-        .child(row().id(close).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("close", 13.0, TEXT)));
-    let rect = centred(shell, ui, w, h, width, height);
-    let height = rect.h;
-    let body = col().w_full().h_full().gap(14.0).child(head).child(body.scroll_y(id("dj-body")).no_scrollbar().grow(1.0).min_h(0.0).w_full());
-    ui.render(scene, text_system, panel(id("dj-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(body), rect);
-}
-
 fn save(shell: &mut Shell, name: &str, value: serde_json::Value) {
     set_pref(&mut shell.settings, &["dj", name], value);
     shell.backend.update_settings(shell.settings.clone());
-}
-
-fn choices<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    let minutes = shell.dj_minutes();
-    let mut lengths = row().w_full().gap(6.0).wrap().align_center().child(text("How long", bold(13.0, TEXT)).grow(1.0));
-    for (i, (length, name)) in LENGTHS.into_iter().zip(["30 min", "1 hour", "2 hours", "Non-stop"]).enumerate() {
-        let me = id_at("dj-length", i);
-        if ui.clicked(me) {
-            save(shell, "minutes", json!(length));
-        }
-        lengths = lengths.child(action_pill(ui, me, name, false, minutes == length));
-    }
-    let mut body = col().w_full().gap(10.0).child(night(shell, ui)).child(lengths);
-    for (i, (name, title, on)) in [("bestParts", "Play only the best parts", shell.dj_parts()), ("tricks", "Big DJ moves between songs", shell.dj_tricks()), ("extras", "Slip in bits of other songs", shell.dj_extras()), ("room", "Feel the room (uses the microphone)", shell.dj_feels()), ("keepOrder", "Keep my order", shell.dj_keeps_order())].into_iter().enumerate() {
-        let (el, flipped) = toggle_row(ui, id_at("dj-toggle", i), None, title, on);
-        if flipped {
-            save(shell, name, json!(!on));
-            if shell.dj.on && !shell.dj_locked() && name != "room" {
-                shell.dj_rethink();
-            }
-        }
-        body = body.child(el);
-    }
-    body
-}
-
-// the night as a line of bars to draw with a finger, lit up to where the set is
-fn night<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    const BARS: usize = 39;
-    const TALL: f32 = 76.0;
-    let (me, reset) = (id("dj-night"), id("dj-night-reset"));
-    let mut drawn = shell.dj_night();
-    let own = drawn.len() == plan::NIGHT.len();
-    if !own {
-        drawn = plan::NIGHT.to_vec();
-    }
-    if ui.dragging(me) || ui.clicked(me) {
-        if let (Some(r), Some((px, py))) = (ui.rect(me), ui.input.pointer) {
-            let x = ((px - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) * (drawn.len() - 1) as f32;
-            let to = (1.0 - (py - r.y - 4.0) / (r.h - 8.0).max(1.0)).clamp(0.0, 1.0);
-            let i = x.round() as usize;
-            if (drawn[i] - to).abs() > 0.02 {
-                drawn[i] = to;
-                save(shell, "night", json!(drawn));
-                if shell.dj.on && shell.dj.urge.is_none() && !shell.dj_locked() {
-                    shell.dj_rethink();
-                }
-            }
-        }
-    }
-    if own && ui.clicked(reset) {
-        save(shell, "night", json!([]));
-    }
-    let now = if shell.dj.on { shell.dj_through() } else { -1.0 };
-    let mut bars = row().id(me).w_full().h(TALL).justify_between().align_end();
-    for i in 0..BARS {
-        let p = i as f32 / (BARS - 1) as f32;
-        let color = if p <= now { ACCENT } else { Color::WHITE.with_alpha(if own { 0.6 } else { 0.3 }) };
-        bars = bars.child(div().w(4.0).h(4.0 + (TALL - 8.0) * plan::night_at(&drawn, p)).radius(2.0).bg(color));
-    }
-    col()
-        .w_full()
-        .gap(8.0)
-        .child(row().w_full().h(30.0).align_center().child(text("Draw the night", bold(13.0, TEXT)).grow(1.0)).child_if(own, || action_pill(ui, reset, "Reset", false, false)))
-        .child(bars)
-        .child(row().w_full().justify_between().child(text("Start", font(12.0, TEXT_SECONDARY))).child(text("End", font(12.0, TEXT_SECONDARY))))
-}
-
-fn energy<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
-    let wild = shell.dj_wild();
-    let (el, moved) = slider(ui, id("dj-energy"), wild, 0.0, 1.0, 0.05);
-    if let Some(to) = moved {
-        save(shell, "energy", json!(to));
-        // what's planned was planned for another mood
-        if shell.dj.on && shell.dj.urge.is_none() && !shell.dj_locked() {
-            shell.dj_rethink();
-        }
-    }
-    col().w_full().gap(4.0).child(el).child(row().w_full().justify_between().child(text("Chill", font(12.0, TEXT_SECONDARY))).child(text("Energy", bold(12.0, TEXT))).child(text("Wild", font(12.0, TEXT_SECONDARY))))
-}
-
-// what to play, before it starts
-fn door<'a>(shell: &mut Shell, ui: &mut Ui) -> (El<'a>, f32) {
-    let look = TextFieldOpts { placeholder: "A song, an artist or a mood", max_len: 100, height: 44.0, radius: 14.0, ..TextFieldOpts::default() };
-    let (field, _, entered) = text_field(ui, id("dj-find"), &mut shell.dj.find, look);
-    if (entered || ui.clicked(id("dj-go"))) && !shell.dj.finding && !shell.dj.find.trim().is_empty() {
-        shell.dj.finding = true;
-        ui.blur();
-        shell.backend.dj_find(shell.dj.find.trim());
-    }
-    let go = big_button(ui, id("dj-go"), if shell.dj.finding { "Finding…" } else { "Mix it" }, true, true).h(44.0).radius(22.0);
-    let mut sources: Vec<(String, Option<String>)> = Vec::new();
-    if shell.current.is_some() {
-        sources.push((crate::i18n::tr("What's in the queue".into()).to_string(), None));
-    }
-    if let Some(snap) = shell.library.snapshot() {
-        if !snap.liked_songs.is_empty() {
-            sources.push((crate::i18n::tr("Liked songs".into()).to_string(), Some(LOCAL_LIKED_ID.into())));
-        }
-        sources.extend(snap.playlists.iter().chain(snap.device_playlists.iter().filter(|p| p.in_my_playlists)).map(|p| (p.name.clone(), Some(p.id.clone()))));
-    }
-    sources.truncate(12);
-    let mut pills = row().w_full().gap(8.0).wrap();
-    let mut picked = None;
-    for (i, (name, source)) in sources.iter().enumerate() {
-        let me = id_at("dj-source", i);
-        if ui.clicked(me) {
-            picked = Some(source.clone());
-        }
-        let short: String = if name.chars().count() > 28 { name.chars().take(27).chain(['…']).collect() } else { name.clone() };
-        let lit = hover(ui, me);
-        pills = pills.child(row().id(me).h(36.0).px(14.0).radius(18.0).center().bg(TILE.lerp(TILE_LIT, lit)).child(text_raw(short, bold(13.0, TEXT))));
-    }
-    match picked {
-        Some(None) => drop(shell.start_dj()),
-        Some(Some(list)) => super::sheet::dj_with(shell, CollectionId::Playlist(list)),
-        None => {}
-    }
-    let rows = sources.len().div_ceil(2) as f32;
-    let body = col()
-        .gap(14.0)
-        .child(text("Pick some songs. The DJ finds the best parts, puts them in order and mixes them on the beat.", font(13.0, TEXT_SECONDARY).line_height(1.4)).w_full())
-        .child(row().w_full().gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(field)).child(row().w(120.0).child(go)))
-        .child_if(!sources.is_empty(), || text("Or start with", bold(13.0, TEXT)))
-        .child(pills)
-        .child(energy(shell, ui))
-        .child(choices(shell, ui));
-    (body, if shell.phone { 794.0 } else { 750.0 } + rows * 44.0)
-}
-
-// the song's energy as bars, lit up to where it is, with a mark where the next one comes in
-fn wave<'a>(heard: &Heard, position: f64, leaves: Option<f64>, width: f32) -> El<'a> {
-    let bars = (width / 5.0) as usize;
-    let mut wave = row().w_full().h(44.0).gap(2.0).align_center();
-    for i in 0..bars {
-        let at = |i: usize| heard.length_ms * i as f64 / bars as f64;
-        let level = heard.energy_around((at(i) + at(i + 1)) / 2.0, (at(1)).max(1000.0));
-        let marked = leaves.is_some_and(|l| (at(i)..at(i + 1)).contains(&l));
-        let color = if marked { ACCENT } else { Color::WHITE.with_alpha(if at(i) <= position { 0.85 } else { 0.22 }) };
-        wave = wave.child(div().w(3.0).h(if marked { 44.0 } else { 4.0 + 36.0 * level.powi(2) }).radius(1.5).bg(color));
-    }
-    wave
-}
-
-fn facts(heard: Option<&Arc<Heard>>) -> String {
-    let Some(h) = heard else { return String::new() };
-    let tempo = h.bpm.filter(|_| h.steady()).map(|b| format!("{b:.0} BPM"));
-    [tempo, h.key_name().filter(|_| h.key_sure > 0.3)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
-fn song_line<'a>(shell: &mut Shell, scale: f32, song: &SongItem, small: String, size: f32) -> El<'a> {
-    let art = match shell.covers(scale).get(&song.thumbnail, size, size) {
-        Some(picture) => image(picture).size(size, size).radius(cover_corner(size * 0.2)),
-        None => div().size(size, size).radius(cover_corner(size * 0.2)).bg(TILE),
-    };
-    row().w_full().gap(12.0).align_center().child(art).child(
-        col().grow(1.0).min_w(0.0).gap(2.0)
-            .child(text_raw(song.title.clone(), bold(size * 0.28, TEXT).lines(1)))
-            .child(text_raw(song.artist_names(), font(12.5, TEXT_SECONDARY).lines(1)))
-            .child_if(!small.is_empty(), || text_raw(small, font(12.0, TEXT_TERTIARY).lines(1))),
-    )
-}
-
-fn decks<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, width: f32) -> (El<'a>, f32) {
-    let ready = shell.current.as_ref().is_some_and(|s| shell.dj.of(&s.id).is_some()) && shell.dj.shelf.keys().any(|id| shell.dj.of(id).is_some());
-    for (name, urge) in [("dj-drop", Urge::Drop), ("dj-next", Urge::Next)] {
-        if ui.clicked(id(name)) && !shell.dj_urge(urge) {
-            shell.toast("Still getting the next song ready.".into());
-        }
-    }
-    if ui.clicked(id("dj-build")) {
-        shell.dj_build_up();
-    }
-    if ui.clicked(id("dj-keep")) {
-        shell.dj_keep();
-    }
-    if ui.clicked(id("dj-save")) {
-        let set = shell.dj.set.clone();
-        super::playlist_form::open_new(shell, set);
-        shell.dj.open = false;
-    }
-    if ui.clicked(id("dj-stop")) {
-        shell.stop_dj();
-        shell.toast("The DJ stopped. The song plays on.".into());
-        return (col(), 520.0);
-    }
-    if ui.clicked(id("dj-fire")) {
-        shell.dj_fire();
-    }
-    let look = TextFieldOpts { placeholder: "Ask for a song", max_len: 100, height: 44.0, radius: 14.0, ..TextFieldOpts::default() };
-    let (field, _, entered) = text_field(ui, id("dj-ask"), &mut shell.dj.ask, look);
-    if entered || ui.clicked(id("dj-ask-go")) {
-        ui.blur();
-        shell.dj_ask();
-    }
-    let Some(current) = shell.current.clone() else { return (col(), 300.0) };
-    let position = shell.player.position() * 1000.0;
-    let heard = shell.dj.of(&current.id).cloned();
-    let next = shell.dj.next.as_ref().map(|n| (n.id.clone(), n.mix.clone()));
-    let mixing = shell.player.mixing();
-    let leaves = next.as_ref().map(|(_, m)| m.swap_at());
-    let mut body = col().gap(14.0);
-    let small = facts(heard.as_ref());
-    body = body.child(song_line(shell, scale, &current, small, 60.0));
-    body = body.child(match &heard {
-        Some(h) => wave(h, position, leaves, width),
-        None => row().w_full().h(44.0).align_center().child(text("Listening to this song…", font(12.5, TEXT_TERTIARY))),
-    });
-
-    let coming = next.and_then(|(next, mix)| shell.queue.iter().find(|s| s.id == next).cloned().map(|s| (s, mix)));
-    let status = match &coming {
-        Some((_, mix)) => {
-            let left = ((mix.out_start - position) / 1000.0).max(0.0);
-            let when = if left < 1.0 { crate::i18n::tr("Mixing in now".into()).to_string() } else { format!("{} {}:{:02}", crate::i18n::tr("Mixing in".into()), left as u32 / 60, left as u32 % 60) };
-            format!("{when} · {}", crate::i18n::tr(mix.mv.name().into()))
-        }
-        None if shell.dj_done() => crate::i18n::tr("Last song of the set".into()).to_string(),
-        None if mixing => crate::i18n::tr("Mixing".into()).to_string(),
-        None => crate::i18n::tr("Choosing the next song…".into()).to_string(),
-    };
-    let mut up = col().w_full().p(12.0).gap(10.0).radius(16.0).bg(TILE).child(text_raw(status, bold(12.5, TEXT_SECONDARY)));
-    if let Some((song, _)) = &coming {
-        let small = facts(shell.dj.of(&song.id));
-        up = up.child(song_line(shell, scale, song, small, 48.0));
-    }
-    let hand = shell.dj.in_hand();
-    if hand > 0 {
-        let whole = if hand == 1 { crate::i18n::tr("1 song ready, even if the internet drops".into()).to_string() } else { format!("{hand} {}", crate::i18n::tr("songs ready, even if the internet drops".into())) };
-        up = up.child(text_raw(whole, font(12.0, TEXT_TERTIARY)));
-    }
-    if shell.dj.last_mix.as_ref().is_some_and(|(_, at)| !mixing && shell.dj.played - at < FIRE) {
-        up = up.child(row().child(action_pill(ui, id("dj-fire"), "That mix was fire", false, true)));
-    }
-    body = body.child(up).child(energy(shell, ui));
-    body = body
-        .child(row().w_full().gap(10.0).child(big_button(ui, id("dj-drop"), "Drop", true, ready)).child(big_button(ui, id("dj-build"), "Build up", false, heard.as_ref().is_some_and(|h| h.steady()))))
-        .child(row().w_full().gap(10.0).child(big_button(ui, id("dj-next"), "Next", false, ready)).child(big_button(ui, id("dj-keep"), "Keep this", false, true)))
-        .child(row().w_full().gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(field)).child(row().w(92.0).child(big_button(ui, id("dj-ask-go"), if shell.dj.asking { "Finding…" } else { "Ask" }, false, true).h(44.0).radius(22.0))))
-        .child(row().w_full().gap(8.0).align_center().child(action_pill(ui, id("dj-save"), "Save this set", false, false)).child(div().grow(1.0)).child(action_pill(ui, id("dj-stop"), "Stop the DJ", true, false)))
-        .child(choices(shell, ui));
-    (body, 1082.0)
 }
 
 #[cfg(test)]

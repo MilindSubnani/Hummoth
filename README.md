@@ -60,7 +60,8 @@ Hummoth is an independent, unofficial project for personal and educational use, 
 - **[Mochy Music](https://github.com/realidkroo/mochy-music)**, the Android app this one comes from. The design, the transport animations and the Mochy Link protocol all started there.
 - **[Mochy Desktop](https://github.com/ryukeicii/Mochy-Desktop)**, the app Hummoth is built on, by ryukeicii and its contributors.
 - **[AutoEq](https://github.com/jaakkopasanen/AutoEq)** ([Web](https://autoeq.app)), the headphone equalizer profiles.
-- **[Inter](https://github.com/rsms/inter)** by [rsms](https://github.com/rsms), the typeface.
+- **[Figtree](https://github.com/erikdkennedy/figtree)** by Erik Kennedy and **[Unbounded](https://github.com/googlefonts/unbounded)** by NaN and the Web3 Foundation, the typefaces. Both are under the SIL Open Font License, kept beside them in `native/assets/fonts`.
+- **[Inter](https://github.com/rsms/inter)** by [rsms](https://github.com/rsms), the typeface for add-ons and older looks.
 - **[wgpu](https://github.com/gfx-rs/wgpu)**, drawing on Metal, DirectX 12, Vulkan and OpenGL from one codebase.
 - **[winit](https://github.com/rust-windowing/winit)**, the window and input.
 - **[cosmic-text](https://github.com/pop-os/cosmic-text)**, text shaping and font fallback.

@@ -20,19 +20,46 @@ const MAX_CACHED_LAYOUTS: usize = 1024;
 // every word is set at -0.04em, which is where inter gets its tight apple look
 const TRACKING: f32 = -0.04;
 
-// inter, the same typeface the phone uses, whose static 24pt optical files register under this family name in fontdb
+// figtree for words, and unbounded, wide and thin, for headlines and song names
+static FIGTREE_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/figtree_medium.ttf");
+static FIGTREE_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/figtree_semibold.ttf");
+static UNBOUNDED_LIGHT: &[u8] = include_bytes!("../../assets/fonts/unbounded_light.ttf");
+static UNBOUNDED_REGULAR: &[u8] = include_bytes!("../../assets/fonts/unbounded_regular.ttf");
+const WORDS_FAMILY: &str = "Figtree";
+const HEADLINE_FAMILY: &str = "Unbounded";
+// inter stands in for the greek and cyrillic figtree doesn't have, its static 24pt optical files register under this family name in fontdb
 static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/inter_semibold.ttf");
 pub(crate) static INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/inter_bold.ttf");
 const INTER_FAMILY: &str = "Inter 24pt";
-// the wide one for headlines and song names, open like inter
-static UNBOUNDED_BOLD: &[u8] = include_bytes!("../../assets/fonts/unbounded_bold.ttf");
-const UNBOUNDED_FAMILY: &str = "Unbounded";
+
+const EMBEDDED: [&[u8]; 6] = [FIGTREE_MEDIUM, FIGTREE_SEMIBOLD, UNBOUNDED_LIGHT, UNBOUNDED_REGULAR, INTER_SEMIBOLD, INTER_BOLD];
+
+fn embedded() -> impl Iterator<Item = fontdb::Source> {
+    EMBEDDED.into_iter().map(|font| fontdb::Source::Binary(Arc::new(font)))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Weight {
-    SemiBold,
-    Bold,
-    Display,
+    Body,
+    Strong,
+    // the headline font, thin for what's big and a little heavier for what's small
+    Light,
+    Heading,
+}
+
+impl Weight {
+    // the family and weight to ask for, a font of someone's own taking the place of both of ours
+    fn face(self, own: Option<&str>) -> (&str, cosmic_text::Weight) {
+        use cosmic_text::Weight as W;
+        match (self, own) {
+            (Weight::Body | Weight::Light, Some(family)) => (family, W::NORMAL),
+            (_, Some(family)) => (family, W::BOLD),
+            (Weight::Body, _) => (WORDS_FAMILY, W::MEDIUM),
+            (Weight::Strong, _) => (WORDS_FAMILY, W::SEMIBOLD),
+            (Weight::Light, _) => (HEADLINE_FAMILY, W::LIGHT),
+            (Weight::Heading, _) => (HEADLINE_FAMILY, W::NORMAL),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -198,7 +225,7 @@ impl TextSystem {
     // opens immediately with only embedded inter while system fallback fonts (cjk, emoji) load on a background thread
     pub fn new_fast(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let mut db = fontdb::Database::new();
-        load_embedded_inter(&mut db);
+        load_embedded(&mut db);
         let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new().name("mochy-fonts".into()).spawn(move || {
@@ -510,12 +537,8 @@ impl TextSystem {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
         let family = self.module_font_family.as_deref().filter(|_| self.use_module_font);
-        let weight = match style.weight {
-            Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
-            Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
-            Weight::Bold | Weight::Display => cosmic_text::Weight::BOLD,
-        };
-        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(if style.weight == Weight::Display { UNBOUNDED_FAMILY } else { INTER_FAMILY }))).weight(weight).letter_spacing(style.tracking);
+        let (family, weight) = style.weight.face(family);
+        let attrs = Attrs::new().family(Family::Name(family)).weight(weight).letter_spacing(style.tracking);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -541,12 +564,8 @@ impl TextSystem {
             buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
         }
         let family = self.module_font_family.as_deref().filter(|_| self.use_module_font);
-        let weight = match style.weight {
-            Weight::SemiBold if family.is_some() => cosmic_text::Weight::NORMAL,
-            Weight::SemiBold => cosmic_text::Weight::SEMIBOLD,
-            Weight::Bold | Weight::Display => cosmic_text::Weight::BOLD,
-        };
-        let attrs = Attrs::new().family(Family::Name(family.unwrap_or(if style.weight == Weight::Display { UNBOUNDED_FAMILY } else { INTER_FAMILY }))).weight(weight).letter_spacing(style.tracking);
+        let (family, weight) = style.weight.face(family);
+        let attrs = Attrs::new().family(Family::Name(family)).weight(weight).letter_spacing(style.tracking);
         let align = match style.align {
             Align::Left => None,
             Align::Center => Some(cosmic_text::Align::Center),
@@ -680,20 +699,16 @@ fn layout_key(text: &str, style: &TextStyle, scale: f32) -> u64 {
 }
 
 // embeds inter straight from the binary with no heap copy and makes it the default sans family on every platform
-fn load_embedded_inter(db: &mut fontdb::Database) {
-    db.load_font_source(fontdb::Source::Binary(Arc::new(INTER_SEMIBOLD)));
-    db.load_font_source(fontdb::Source::Binary(Arc::new(INTER_BOLD)));
-    db.load_font_source(fontdb::Source::Binary(Arc::new(UNBOUNDED_BOLD)));
+fn load_embedded(db: &mut fontdb::Database) {
+    for font in embedded() {
+        db.load_font_source(font);
+    }
     db.set_sans_serif_family(INTER_FAMILY);
 }
 
 // scans system fallback fonts (including android's /system/fonts for cjk and emoji) while keeping bundled inter first
 fn load_full_fonts() -> FontSystem {
-    let mut fonts = FontSystem::new_with_fonts([
-        fontdb::Source::Binary(Arc::new(INTER_SEMIBOLD)),
-        fontdb::Source::Binary(Arc::new(INTER_BOLD)),
-        fontdb::Source::Binary(Arc::new(UNBOUNDED_BOLD)),
-    ]);
+    let mut fonts = FontSystem::new_with_fonts(embedded());
     #[cfg(target_os = "android")]
     fonts.db_mut().load_fonts_dir("/system/fonts");
     // the iphone keeps pingfang, hiragino and the emoji font here, and apps may read them
@@ -718,23 +733,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_inter_resolves_for_both_weights() {
-        let mut db = fontdb::Database::new();
-        load_embedded_inter(&mut db);
-        for w in [fontdb::Weight::SEMIBOLD, fontdb::Weight::BOLD] {
-            let query = fontdb::Query { families: &[fontdb::Family::Name(INTER_FAMILY)], weight: w, ..Default::default() };
-            let id = db.query(&query).expect("bundled inter should match its family and weight");
-            let face = db.face(id).expect("matched face should exist");
-            assert_eq!(face.weight, w);
-            assert!(face.families.iter().any(|(name, _)| name == INTER_FAMILY));
-        }
+    fn every_weight_finds_its_own_font() {
         let mut ts = TextSystem::new();
-        let laid = ts.layout("Hummoth", &TextStyle::new(16.0, Weight::Bold, Color::WHITE), 1.0);
-        assert!(!laid.glyphs.is_empty());
-        let font_id = laid.glyphs[0].key.font_id;
-        let face = ts.fonts.db().face(font_id).expect("shaped glyph should use a loaded face");
-        assert!(face.families.iter().any(|(name, _)| name == INTER_FAMILY), "expected Inter 24pt, got {:?}", face.families);
-        assert_eq!(face.weight, fontdb::Weight::BOLD);
+        for (weight, family, heavy) in [(Weight::Body, WORDS_FAMILY, 500), (Weight::Strong, WORDS_FAMILY, 600), (Weight::Light, HEADLINE_FAMILY, 300), (Weight::Heading, HEADLINE_FAMILY, 400)] {
+            let laid = ts.layout("Hummoth", &TextStyle::new(16.0, weight, Color::WHITE), 1.0);
+            let face = ts.fonts.db().face(laid.glyphs[0].key.font_id).expect("shaped glyph should use a loaded face");
+            assert!(face.families.iter().any(|(name, _)| name == family), "expected {family}, got {:?}", face.families);
+            assert_eq!(face.weight.0, heavy);
+        }
+        // figtree has no greek, and inter steps in for it
+        let laid = ts.layout("Ω", &TextStyle::new(16.0, Weight::Body, Color::WHITE), 1.0);
+        assert!(!laid.glyphs.is_empty() && laid.glyphs[0].key.glyph_id != 0);
     }
 
     #[test]

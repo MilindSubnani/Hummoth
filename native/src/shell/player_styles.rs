@@ -3,9 +3,9 @@
 use super::cover_fade;
 use super::player::{clock, seek_line, time_row, transport_row};
 use super::settings_prefs::{animations_enabled, element_blur_enabled, high_bloom_enabled, pref_f32, pref_str, romanize_enabled, set_pref, square_player};
-use super::{lyrics, LyricsState, Shell};
+use super::{lyrics, moth, LyricsState, Shell};
 use crate::gfx::{Align, Color, Fill, ImageId, Rect, Scene, TextStyle, TextSystem};
-use crate::theme::{bold, font, SURFACE, TEXT};
+use crate::theme::{bold, font, title, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::transport::{play_glyph, skip_glyph};
 use crate::ui::{col, div, icon, id, id_at, row, text, text_raw, El, Painter, Ui};
 use chrono::Timelike;
@@ -13,8 +13,8 @@ use mochy_core::library::AppSettings;
 use serde_json::json;
 use std::f32::consts::{PI, TAU};
 
-const INK: Color = Color::WHITE;
-const SOFT: Color = Color::rgba(1.0, 1.0, 1.0, 0.62);
+const INK: Color = TEXT;
+const SOFT: Color = TEXT_SECONDARY;
 // a record turns once every 1.8 seconds, 33 and a third a minute
 const TURN_SECS: f32 = 1.8;
 // how far round the ipod's wheel counts as one click
@@ -181,14 +181,14 @@ fn controls<'a>(shell: &mut Shell, ui: &mut Ui, align: Align, awake: f32) -> El<
     let (position, duration) = (shell.position(), shell.duration());
     col()
         .w_full()
-        .child(text(now.title, bold(24.0, TEXT).tracking(-0.03).lines(2).align(align)).w_full())
-        .child(text(now.artist, font(16.0, SOFT).lines(1).align(align)).w_full().margin(4.0, 0.0, 16.0, 0.0))
-        .child(seek_line(shell, ui, at))
+        .child(text_raw(now.title, title(27.0, TEXT).lines(2).align(align)).w_full())
+        .child(text_raw(now.artist, font(17.0, SOFT).lines(1).align(align)).w_full().margin(6.0, 0.0, 12.0, 0.0))
+        .child(seek_line(shell, ui, at, 40.0))
         .child(time_row(position, duration).margin(4.0, 0.0, 14.0, 0.0))
-        .child(transport_row(shell, ui).opacity(0.35 + 0.65 * awake))
+        .child(transport_row(shell, ui, 72.0).max_w(420.0).opacity(0.35 + 0.65 * awake))
 }
 
-const CONTROLS_H: f32 = 190.0;
+const CONTROLS_H: f32 = 224.0;
 
 fn lyric_line(shell: &Shell) -> Option<String> {
     lyrics::sung_text(shell.shown_lyrics(), shell.lyrics_clock()).map(str::to_string).filter(|l| !l.trim().is_empty())
@@ -222,12 +222,12 @@ fn words(shell: &mut Shell, c: &mut Canvas<'_, '_>, area: Rect, size: f32, follo
 }
 
 // one line of the song at a time, as big as its box allows, or the title until there are words
-fn big_line(shell: &mut Shell, c: &mut Canvas<'_, '_>, area: Rect, largest: f32) {
+fn big_line(shell: &mut Shell, c: &mut Canvas<'_, '_>, area: Rect, largest: f32, ink: Color) {
     let line = lyric_line(shell);
     let resting = line.is_none();
     let line = line.unwrap_or_else(|| song(shell).title);
-    let mut style = bold(largest, if resting { INK.with_alpha(0.6) } else { INK }).tracking(-0.045).wrap(area.w);
-    style.line_height = 1.02;
+    let mut style = title(largest, ink.with_alpha(if resting { 0.72 } else { 1.0 })).wrap(area.w);
+    style.line_height = 1.05;
     while style.size > 18.0 && c.text.measure(&line, &style).1 > area.h {
         style.size *= 0.92;
     }
@@ -288,12 +288,8 @@ fn turntable(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
         (Rect::new(left, a.y + (a.h - d) * 0.5, d, d), Rect::new(from, a.y + (a.h - CONTROLS_H) * 0.5 - 40.0, (a.right() - from - a.w * 0.07).min(520.0), CONTROLS_H))
     };
     let d = deck.w;
-    c.scene.soft(deck.translate(0.0, 22.0), 26.0, 60.0, Color::BLACK.with_alpha(0.5));
-    c.scene.fill(deck, 26.0, Fill::Linear { from: (deck.x, deck.y), to: (deck.right(), deck.bottom()), start: Color::hex(0x34343a), end: Color::hex(0x17171a) });
-    c.scene.stroke(deck, 26.0, 1.0, INK.with_alpha(0.09));
-
-    let center = (deck.x + d * 0.45, deck.y + d * 0.5);
-    let r = d * 0.41;
+    let center = (deck.x + d * 0.47, deck.y + d * 0.5);
+    let r = d * 0.46;
     let record = id("st-record");
     // a finger on the record holds it, and turning it moves the song: one time round is 1.8 seconds
     let ui = &mut *c.ui;
@@ -322,11 +318,12 @@ fn turntable(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
             ui.keep_moving();
         }
     }
-    disc(c.scene, center, r * 1.03, Color::hex(0x0a0a0b));
-    disc(c.scene, center, r, Color::hex(0x141415));
+    let platter = Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0);
+    c.scene.soft(platter.translate(0.0, 24.0), r, 50.0, Color::BLACK.with_alpha(0.5));
+    disc(c.scene, center, r, Color::hex(0x0d0a14));
     for i in 0..15 {
         let ring = r * (0.42 + i as f32 * 0.038);
-        c.scene.stroke(Rect::new(center.0 - ring, center.1 - ring, ring * 2.0, ring * 2.0), ring, 1.0, INK.with_alpha(if i % 5 == 0 { 0.075 } else { 0.03 }));
+        c.scene.stroke(Rect::new(center.0 - ring, center.1 - ring, ring * 2.0, ring * 2.0), ring, 1.0, INK.with_alpha(if i % 5 == 0 { 0.13 } else { 0.06 }));
     }
     // the light stays where it is while the record turns under it
     c.scene.push_clip(Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0), r);
@@ -352,9 +349,9 @@ fn turntable(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     c.put(div().id(record).w_full().h_full(), Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0));
 
     // the arm rests beside the record, and tracks from the rim to the label as the song goes on
-    let pivot = (deck.x + d * 0.905, deck.y + d * 0.13);
+    let pivot = (deck.x + d * 0.95, deck.y + d * 0.09);
     let on = c.ui.flag(id("st-arm"), shell.current.is_some() && shell.playing(), if animations_enabled(&shell.settings) { 0.6 } else { 0.0 });
-    let reach = d * 0.62;
+    let reach = d * 0.66;
     let aim = |radius: f32| {
         // where a circle round the pivot meets the groove at this radius, on the near side of the record
         let gap = (center.0 - pivot.0).hypot(center.1 - pivot.1);
@@ -368,11 +365,12 @@ fn turntable(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     c.scene.push_transform(1.0, (0.0, 0.0), (3.0, 7.0));
     stick(c.scene, pivot, tip, d * 0.009, Color::BLACK.with_alpha(0.12));
     c.scene.pop_transform();
-    disc(c.scene, pivot, d * 0.062, Color::hex(0x29292e));
-    stick(c.scene, back, tip, d * 0.0085, Color::hex(0xc9c9cf));
-    stick(c.scene, back, (pivot.0 - angle.cos() * d * 0.045, pivot.1 - angle.sin() * d * 0.045), d * 0.024, Color::hex(0x8d8d95));
-    stick(c.scene, (tip.0 - angle.cos() * d * 0.05, tip.1 - angle.sin() * d * 0.05), tip, d * 0.018, Color::hex(0xececf0));
-    disc(c.scene, pivot, d * 0.028, Color::hex(0x9a9aa2));
+    let arm = moth::colours(c.scene).second;
+    disc(c.scene, pivot, d * 0.05, moth::colours(c.scene).panel());
+    stick(c.scene, back, tip, d * 0.007, arm);
+    stick(c.scene, back, (pivot.0 - angle.cos() * d * 0.045, pivot.1 - angle.sin() * d * 0.045), d * 0.02, arm);
+    stick(c.scene, (tip.0 - angle.cos() * d * 0.05, tip.1 - angle.sin() * d * 0.05), tip, d * 0.014, INK);
+    disc(c.scene, pivot, d * 0.022, arm);
 
     let (align, awake) = (if c.upright() { Align::Center } else { Align::Left }, c.awake);
     let el = controls(shell, c.ui, align, awake);
@@ -480,10 +478,10 @@ fn ipod(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let label = bold(w * 0.045, mark).align(Align::Center).tracking(0.02);
     let (ring, half) = ((outer + inner) * 0.5, w * 0.1);
     c.put(row().w_full().h_full().center().child(text("MENU", label)), Rect::new(center.0 - half, center.1 - ring - half * 0.5, half * 2.0, half));
-    let (g, playing) = ((w * 0.075, w * 0.05), shell.playing());
-    let next = skip_glyph(c.ui, id("st-ipod-next"), false, false, g, mark);
-    let back = skip_glyph(c.ui, id("st-ipod-back"), true, false, g, mark);
-    let play = play_glyph(c.ui, id("st-ipod-play"), playing, (w * 0.042, w * 0.048), mark);
+    let playing = shell.playing();
+    let next = skip_glyph(c.ui, id("st-ipod-next"), false, false, w * 0.085, mark);
+    let back = skip_glyph(c.ui, id("st-ipod-back"), true, false, w * 0.085, mark);
+    let play = play_glyph(c.ui, id("st-ipod-play"), playing, w * 0.07, mark);
     c.put(row().w_full().h_full().center().child(next), Rect::new(center.0 + ring - half * 0.5, center.1 - half * 0.5, half, half));
     c.put(row().w_full().h_full().center().child(back), Rect::new(center.0 - ring - half * 0.5, center.1 - half * 0.5, half, half));
     c.put(row().w_full().h_full().center().child(play), Rect::new(center.0 - half * 0.5, center.1 + ring - half * 0.5, half, half));
@@ -562,36 +560,34 @@ fn ipod_screen(shell: &mut Shell, c: &mut Canvas<'_, '_>, s: Rect) {
 
 // poster
 
+// printed in one colour of the song: the line being sung as large as it goes, the cover bleeding off the page and the buttons over its foot
 fn poster(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let a = c.area;
-    // a great circle of the cover swung in from the corner, with the words beside it or under it
-    let (center, r, line, side) = if c.upright() {
-        let unit = a.w.min((a.h - CONTROLS_H - 130.0) / 1.2);
-        let top = a.y + unit * 1.2;
-        ((a.x + unit * 0.13, a.y + unit * 0.02), unit * 1.14, Rect::new(a.x + 28.0, top, a.w - 56.0, (a.bottom() - CONTROLS_H - top - 12.0).max(60.0)), Rect::new(a.x + 28.0, a.bottom() - CONTROLS_H, a.w - 56.0, CONTROLS_H))
+    let page = Rect::new(0.0, 0.0, a.right(), c.scene.height());
+    let look = moth::colours(c.scene);
+    c.scene.fill(page, 0.0, look.figure);
+    let (art, line) = if c.upright() {
+        let top = page.h * 0.44;
+        (Rect::new(0.0, top, page.w, page.h - top), Rect::new(a.x + 26.0, a.y + 18.0, a.w - 52.0, top - a.y - 36.0))
     } else {
-        let from = a.x + (a.h * 1.06).max(a.w * 0.5);
-        let width = (a.right() - from - a.w * 0.05).max(240.0);
-        ((a.x + a.h * 0.04, a.y + a.h * 0.3), a.h * 0.953, Rect::new(from, a.y + a.h * 0.13, width, a.h - CONTROLS_H - a.h * 0.13 - 96.0), Rect::new(from, a.bottom() - CONTROLS_H - 74.0, width.min(a.right() - from - 100.0).min(480.0), CONTROLS_H))
+        let x = page.w * 0.46;
+        (Rect::new(x, 0.0, page.w - x, page.h), Rect::new(a.x + 48.0, a.y + 84.0, x - 96.0, a.h - 150.0))
     };
-    let circle = Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0);
-    let seen = Rect::new(a.x.min(0.0), 0.0, center.0 + r - a.x.min(0.0), center.1 + r);
-    c.scene.soft(circle, r, 70.0, Color::BLACK.with_alpha(0.35));
-    // only the part of the circle on the screen gets the picture, so the cover's middle is what shows
-    c.scene.push_clip(circle, r);
-    let square = seen.w.max(seen.h);
-    cover(shell, c, "st-poster-cover", Rect::new(seen.x + (seen.w - square) * 0.5, seen.y + (seen.h - square) * 0.5, square, square), 0.0, 1.0);
+    cover(shell, c, "st-poster-cover", art, 0.0, 1.0);
     if let Some(live) = shell.canvas_image {
-        c.scene.image(live, Rect::new(seen.x + (seen.w - square) * 0.5, seen.y + (seen.h - square) * 0.5, square, square), 0.0, 1.0);
+        let side = art.w.max(art.h);
+        c.scene.push_clip(art, 0.0);
+        c.scene.image(live, Rect::new(art.x + (art.w - side) * 0.5, art.y + (art.h - side) * 0.5, side, side), 0.0, 1.0);
+        c.scene.pop_clip();
     }
-    c.scene.pop_clip();
-    c.scene.stroke(circle, r, 1.0, INK.with_alpha(0.14));
-
-    let largest = if c.upright() { (a.w * 0.12).clamp(30.0, 56.0) } else { (a.h * 0.105).clamp(34.0, 92.0) };
-    big_line(shell, c, line, largest);
+    let foot = Rect::new(art.x, art.bottom() - CONTROLS_H - 190.0, art.w, CONTROLS_H + 190.0);
+    c.scene.fill(foot, 0.0, Fill::Linear { from: (0.0, foot.y), to: (0.0, foot.bottom() - 90.0), start: look.deep.with_alpha(0.0), end: look.deep.with_alpha(0.92) });
+    let largest = if c.upright() { (a.w * 0.135).clamp(34.0, 60.0) } else { (a.h * 0.115).clamp(38.0, 96.0) };
+    big_line(shell, c, line, largest, look.deep);
     let awake = c.awake;
     let el = controls(shell, c.ui, Align::Left, awake);
-    c.put(el, side);
+    let width = (art.w - 56.0).min(480.0);
+    c.put(el, Rect::new(art.x + 28.0, a.bottom() - CONTROLS_H - 8.0, width, CONTROLS_H));
 }
 
 // timeline and full lyrics
@@ -602,7 +598,7 @@ fn timeline(shell: &mut Shell, c: &mut Canvas<'_, '_>, lyrics: bool) {
     let upright = c.upright();
     let along = c.ui.scrub_fraction(id("fp-seek")).unwrap_or(progress(shell));
     let size = (a.w.min(a.h) * if upright { 0.2 } else { 0.15 }).clamp(48.0, 120.0);
-    let style = bold(size, INK).tracking(-0.06);
+    let style = title(size * 0.86, INK);
     let (played, total) = (clock(f64::from(along) * shell.duration()), clock(shell.duration()));
     let wide = c.text.measure(&total, &style).0.max(c.text.measure(&played, &style).0);
     let tall = size * 1.2;
@@ -614,11 +610,14 @@ fn timeline(shell: &mut Shell, c: &mut Canvas<'_, '_>, lyrics: bool) {
     } else {
         Rect::new(a.x + wide + 40.0, a.y, (a.w - wide * 2.0 - 80.0).max(40.0), a.h)
     };
-    let shade = INK.with_alpha(0.13);
+    let shade = moth::colours(c.scene).figure.with_alpha(if lyrics { 0.1 } else { 0.0 });
+    if !lyrics {
+        ruler(shell, c, track, along);
+    }
     if upright {
         let y = track.y + track.h * along;
         c.scene.fill(Rect::new(a.x, 0.0, a.w, y), 0.0, shade);
-        c.scene.fill(Rect::new(a.x, y - 1.0, a.w, 2.0), 0.0, INK.with_alpha(0.8));
+        c.scene.fill(Rect::new(a.x, y - 1.0, a.w, 2.0), 0.0, moth::colours(c.scene).figure);
         c.say(&played, a.x + 24.0, y - tall, &style);
         c.say(&total, a.x + 24.0, y + 2.0, &TextStyle { color: INK.with_alpha(0.55), ..style.clone() });
         // up and down isn't the way the shared seek bar scrubs, so this one is read here
@@ -632,7 +631,7 @@ fn timeline(shell: &mut Shell, c: &mut Canvas<'_, '_>, lyrics: bool) {
     } else {
         let x = track.x + track.w * along;
         c.scene.fill(Rect::new(0.0, 0.0, x, a.bottom()), 0.0, shade);
-        c.scene.fill(Rect::new(x - 1.0, 0.0, 2.0, a.bottom()), 0.0, INK.with_alpha(0.8));
+        c.scene.fill(Rect::new(x - 1.0, 0.0, 2.0, a.bottom()), 0.0, moth::colours(c.scene).figure);
         let y = a.bottom() - tall - 16.0;
         let w = c.text.measure(&played, &style).0;
         c.say(&played, x - w - 14.0, y, &style);
@@ -646,12 +645,12 @@ fn timeline(shell: &mut Shell, c: &mut Canvas<'_, '_>, lyrics: bool) {
         let area = Rect::new(left, a.y + if upright { 4.0 } else { 70.0 }, a.w - if upright { 40.0 } else { 120.0 }, head - if upright { 10.0 } else { 40.0 });
         match shell.shown_lyrics() {
             LyricsState::Found(_) => words(shell, c, area, if upright { 38.0 } else { (a.w * 0.052).clamp(40.0, 84.0) }, 0.2),
-            _ => big_line(shell, c, area, if upright { 44.0 } else { 78.0 }),
+            _ => big_line(shell, c, area, if upright { 44.0 } else { 78.0 }, INK),
         }
     } else {
-        cover(shell, c, "st-time-cover", Rect::new(left, top, 62.0, 62.0), 16.0, 1.0);
+        cover(shell, c, "st-time-cover", Rect::new(left, top, 62.0, 62.0), crate::theme::cover_corner(8.0), 1.0);
         let now = song(shell);
-        let names = col().w_full().h_full().justify_center().gap(2.0).child(text_raw(now.title, bold(19.0, INK).lines(1))).child(text_raw(now.artist, font(15.0, SOFT).lines(1)));
+        let names = col().w_full().h_full().justify_center().gap(2.0).child(text_raw(now.title, title(19.0, INK).lines(1))).child(text_raw(now.artist, font(15.0, SOFT).lines(1)));
         c.put(names, Rect::new(left + 76.0, top, (a.w * if upright { 0.62 } else { 0.4 }).max(160.0), 62.0));
         if !upright {
             if let Some(line) = lyric_line(shell) {
@@ -660,9 +659,29 @@ fn timeline(shell: &mut Shell, c: &mut Canvas<'_, '_>, lyrics: bool) {
         }
     }
     let awake = c.awake;
-    let buttons = transport_row(shell, c.ui).opacity(0.4 + 0.6 * awake);
+    let buttons = transport_row(shell, c.ui, 58.0).opacity(0.4 + 0.6 * awake);
     let at = if upright { Rect::new(a.x + 30.0, a.bottom() - 64.0, a.w - 60.0, 60.0) } else { Rect::new(a.x + (a.w - 340.0) * 0.5, a.y + 24.0, 340.0, 60.0) };
     c.put(buttons, at);
+}
+
+// the whole song as marks along the line, a longer one every ten seconds, lit as far as it's been played and lifting with the music where it is
+fn ruler(shell: &Shell, c: &mut Canvas<'_, '_>, track: Rect, along: f32) {
+    let upright = c.upright();
+    let look = moth::colours(c.scene);
+    let length = if upright { track.h } else { track.w };
+    let secs = shell.duration().max(1.0) as f32;
+    // as many marks as leave them apart, always a round number of seconds
+    let every = [1.0, 2.0, 5.0, 10.0].into_iter().find(|e| length / (secs / e) >= 7.0).unwrap_or(10.0);
+    let hit = moth::beat(shell, c.time, 0.0);
+    for i in 0..=(secs / every) as usize {
+        let u = (i as f32 * every / secs).min(1.0);
+        let near = (-((u - along) * length / 34.0).powi(2)).exp();
+        let long = (i as f32 * every) % 10.0 == 0.0;
+        let reach = if long { 34.0 } else { 16.0 } + near * (54.0 + 40.0 * hit);
+        let ink = if u <= along { look.figure } else { look.ink.with_alpha(0.26) };
+        let mark = if upright { Rect::new(track.right() - 26.0 - reach * 0.9, track.y + length * u, reach * 0.9, 2.0) } else { Rect::new(track.x + length * u, track.y + track.h * 0.52 - reach, 2.0, reach * 2.0) };
+        c.scene.fill(mark, 1.0, ink);
+    }
 }
 
 // full video
@@ -695,7 +714,7 @@ fn video(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let width = (a.w - 56.0).min(620.0);
     if let Some(line) = lyric_line(shell) {
         let y = a.bottom() - 90.0 - (CONTROLS_H - 40.0) * shown;
-        let words = row().w_full().h_full().justify_center().align_end().child(row().px(16.0).py(8.0).radius(12.0).bg(Color::BLACK.with_alpha(0.45)).child(text_raw(line, bold(22.0, INK).lines(2).align(Align::Center))));
+        let words = row().w_full().h_full().justify_center().align_end().child(row().px(16.0).py(8.0).radius(12.0).bg(Color::BLACK.with_alpha(0.45)).child(text_raw(line, title(22.0, INK).lines(2).align(Align::Center))));
         c.put(words, Rect::new(a.x + a.w * 0.1, y - 70.0, a.w * 0.8, 80.0));
     }
     let el = controls(shell, c.ui, Align::Center, 1.0).opacity(shown);
@@ -734,14 +753,15 @@ fn dial(scene: &mut Scene, center: (f32, f32), r: f32, now: &Now, ink: Color) {
     }
     stick(scene, center, at(now.hands.0, 0.5), (r * 0.026).max(2.0), ink);
     stick(scene, center, at(now.hands.1, 0.78), (r * 0.018).max(1.5), ink);
-    disc(scene, center, r * 0.045, Color::hex(0xff9f5a).with_alpha(ink.a));
+    let hub = moth::colours(scene).second;
+    disc(scene, center, r * 0.045, hub.with_alpha(ink.a));
 }
 
 // the time in one of three faces: straight across, hours over minutes, or a dial
 fn clock_face(c: &mut Canvas<'_, '_>, area: Rect, face: usize, now: &Now, ink: Color) {
     let mid = (area.x + area.w * 0.5, area.y + area.h * 0.5);
     let fit = |c: &mut Canvas<'_, '_>, words: &str, w: f32, h: f32| {
-        let mut style = bold(200.0, ink).tracking(-0.07);
+        let mut style = title(200.0, ink);
         style.line_height = 1.0;
         let (a, b) = c.text.measure(words, &style);
         style.size *= (w / a.max(1.0)).min(h / b.max(1.0) * 1.15);
@@ -778,7 +798,7 @@ fn bedside(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
         shell.backend.update_settings(shell.settings.clone());
     }
     // left alone it settles into a dimmer night look
-    let ink = Color::hex(0xffe9d6).with_alpha(0.5 + 0.5 * c.awake);
+    let ink = moth::colours(c.scene).figure.with_alpha(0.5 + 0.5 * c.awake);
     let now = now(&shell.settings);
     let foot = 150.0;
     let box_ = Rect::new(a.x + a.w * 0.08, a.y + if c.upright() { 60.0 } else { 80.0 }, a.w * 0.84, (a.h - foot - 130.0).max(120.0));
@@ -794,10 +814,10 @@ fn bedside(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let line = progress(shell);
     let el = col()
         .w_full()
-        .child(text_raw(playing.title, bold(17.0, ink).lines(1).align(Align::Center)).w_full())
+        .child(text_raw(playing.title, title(19.0, ink).lines(1).align(Align::Center)).w_full())
         .child(text_raw(playing.artist, font(14.5, ink.with_alpha(ink.a * 0.62)).lines(1).align(Align::Center)).w_full().margin(3.0, 0.0, 10.0, 0.0))
-        .child(seek_line(shell, c.ui, line).opacity(0.35 + 0.65 * awake))
-        .child(transport_row(shell, c.ui).margin(10.0, 0.0, 0.0, 0.0).opacity(awake * awake));
+        .child(seek_line(shell, c.ui, line, 36.0).opacity(0.35 + 0.65 * awake))
+        .child(transport_row(shell, c.ui, 60.0).margin(10.0, 0.0, 0.0, 0.0).opacity(awake * awake));
     c.put(el, at);
     // the minute turns over on its own
     shell.wake_by = Some(shell.wake_by.unwrap_or(f32::MAX).min(c.time + 60.0 - chrono::Local::now().second() as f32 + 0.05));
@@ -822,7 +842,8 @@ fn tiles(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let el = controls(shell, c.ui, Align::Left, awake).opacity(lit);
     c.put(el, Rect::new(music.x + 26.0, music.bottom() - CONTROLS_H - 16.0, music.w - 52.0, CONTROLS_H));
 
-    c.scene.fill(info, 34.0, Color::hex(0x131315));
+    let look = moth::colours(c.scene);
+    c.scene.fill(info, 34.0, look.ground);
     let page_id = id("st-tile-page");
     let mut page = pref_f32(&shell.settings, &["nowPlaying", "bedsideTile"], 0.0) as usize % 4;
     let inside = Rect::new(info.x + 26.0, info.y + 26.0, info.w - 52.0, info.h - 52.0 - 30.0);
@@ -830,7 +851,7 @@ fn tiles(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
     let now = now(&shell.settings);
     match page {
         0 => {
-            c.say(&format!("{}:{}", now.hour, now.minute), inside.x, inside.y - 6.0, &bold(30.0, ink));
+            c.say(&format!("{}:{}", now.hour, now.minute), inside.x, inside.y - 6.0, &title(28.0, ink));
             words(shell, c, Rect::new(inside.x, inside.y + 44.0, inside.w, inside.h - 44.0), 27.0, 0.24);
         }
         1 | 2 => {
@@ -838,7 +859,7 @@ fn tiles(shell: &mut Shell, c: &mut Canvas<'_, '_>) {
             clock_face(c, Rect::new(inside.x, inside.y + 30.0, inside.w, inside.h - 34.0), page, &now, ink);
         }
         _ => {
-            c.say(&format!("{}:{}", now.hour, now.minute), inside.x, inside.y - 6.0, &bold(54.0, ink));
+            c.say(&format!("{}:{}", now.hour, now.minute), inside.x, inside.y - 6.0, &title(50.0, ink));
             bars(shell, c, Rect::new(inside.x, inside.y + inside.h * 0.35, inside.w, inside.h * 0.65), ink);
         }
     }
@@ -888,100 +909,144 @@ fn bars(shell: &mut Shell, c: &mut Canvas<'_, '_>, area: Rect, ink: Color) {
     }
 }
 
-// each look as a small picture for the settings, drawn with the playing song's cover
-pub(super) fn preview(p: &mut Painter<'_>, r: Rect, style: Style, cover: Option<ImageId>) {
-    let wash = Color::hex(0x1c1c1f);
-    p.scene.push_clip(r, 12.0);
-    p.scene.fill(r, 0.0, if style.is_dark() { Color::BLACK } else { wash });
-    let mid = (r.x + r.w * 0.5, r.y + r.h * 0.5);
-    let art = |p: &mut Painter<'_>, at: Rect, radius: f32| match cover {
-        Some(image) => p.scene.image(image, at, radius, 1.0),
-        None => p.scene.fill(at, radius, Color::hex(0x55555c)),
-    };
-    let square = |x: f32, y: f32, half: f32| Rect::new(x - half, y - half, half * 2.0, half * 2.0);
-    let bar = |p: &mut Painter<'_>, x: f32, y: f32, w: f32, h: f32, alpha: f32| p.scene.fill(Rect::new(x, y, w, h), h * 0.5, INK.with_alpha(alpha));
-    match style {
-        Style::Moth => {
-            let look = super::moth::colours(p.scene);
-            let r0 = r.h * 0.2;
-            for i in 0..5 {
-                let ring = r0 + 5.0 + i as f32 * 5.0;
-                let half = (r.h * 0.42 / ring).min(0.95).asin().min(0.9);
-                let color = if i % 3 == 1 { look.second } else { look.figure }.with_alpha(1.0 - i as f32 * 0.13);
-                p.scene.arc((mid.0 + 2.0, mid.1), ring, 0.0, half, 2.6, color);
-                p.scene.arc((mid.0 - 2.0, mid.1), ring, PI, half, 2.6, color);
-            }
-            art(p, square(mid.0, mid.1, r0), r0);
+// each look as a small picture for the settings, in a phone's shape or a window's, drawn with the playing song's cover
+pub(super) fn preview(p: &mut Painter<'_>, r: Rect, style: Style, cover: Option<ImageId>, phone: bool) {
+    let look = moth::colours(p.scene);
+    let night = Color::hex(0x050304);
+    if style.is_dark() {
+        p.scene.fill(r, 0.0, night);
+    } else {
+        moth::room(p.scene, r, &look, (r.x + r.w * 0.5, r.y + r.h * 0.2), (r.w * 0.9, r.h * 0.8));
+    }
+    let at = |x: f32, y: f32| (r.x + r.w * x, r.y + r.h * y);
+    let square = |c: (f32, f32), half: f32| Rect::new(c.0 - half, c.1 - half, half * 2.0, half * 2.0);
+    // the cover cropped from its middle into any box
+    let art = |p: &mut Painter<'_>, to: Rect, radius: f32| match cover {
+        Some(image) => {
+            let shape = to.w / to.h.max(1.0);
+            let uv = if shape >= 1.0 { [0.0, 0.5 - 0.5 / shape, 1.0, 0.5 + 0.5 / shape] } else { [0.5 - 0.5 * shape, 0.0, 0.5 + 0.5 * shape, 1.0] };
+            p.scene.image_uv(image, to, uv, radius, 1.0);
         }
-        Style::Turntable => {
-            let c = (r.x + r.w * 0.34, mid.1);
-            disc(p.scene, c, r.h * 0.4, Color::hex(0x050506));
-            p.scene.stroke(square(c.0, c.1, r.h * 0.3), r.h * 0.3, 1.0, INK.with_alpha(0.12));
-            art(p, square(c.0, c.1, r.h * 0.16), r.h * 0.16);
-            stick(p.scene, (c.0 + r.h * 0.5, r.y + r.h * 0.14), (c.0 + r.h * 0.26, r.y + r.h * 0.68), 1.4, Color::hex(0xd0d0d6));
-            bar(p, r.x + r.w * 0.68, mid.1 - 9.0, r.w * 0.24, 6.0, 0.9);
-            bar(p, r.x + r.w * 0.68, mid.1 + 4.0, r.w * 0.16, 4.0, 0.4);
+        None => p.scene.fill(to, radius, look.panel()),
+    };
+    let bar = |p: &mut Painter<'_>, x: f32, y: f32, w: f32, h: f32, color: Color| p.scene.fill(Rect::new(x, y, w, h), h * 0.5, color);
+    // the song's name, its line and its button, along the foot of a phone or down a window's right side
+    let base = |p: &mut Painter<'_>| {
+        let (x, y, w) = if phone { (r.x + r.w * 0.1, r.y + r.h * 0.68, r.w * 0.8) } else { (r.x + r.w * 0.58, r.y + r.h * 0.38, r.w * 0.34) };
+        bar(p, x, y, w * 0.66, 6.0, look.ink);
+        bar(p, x, y + 11.0, w * 0.4, 4.0, look.ink.with_alpha(0.5));
+        let line = y + r.h * if phone { 0.1 } else { 0.2 };
+        p.scene.fill(Rect::new(x, line, w, 1.0), 0.0, look.ink.with_alpha(0.3));
+        p.scene.fill(Rect::new(x, line - 0.5, w * 0.38, 2.0), 1.0, look.figure);
+        disc(p.scene, if phone { at(0.5, 0.89) } else { (x + 9.0, line + r.h * 0.16) }, 9.0, look.figure);
+    };
+    let clock = |p: &mut Painter<'_>, to: Rect, ink: Color| {
+        let mut words = title(60.0, ink);
+        let (w, h) = p.text.measure("9:41", &words);
+        words.size *= (to.w / w).min(to.h / h);
+        let (w, h) = p.text.measure("9:41", &words);
+        p.scene.text(p.text, "9:41", to.x + (to.w - w) * 0.5, to.y + (to.h - h) * 0.5, &words);
+    };
+    match style {
+        Style::Moth | Style::Square | Style::Edge | Style::Turntable => {
+            let c = if phone { at(0.5, 0.35) } else { at(0.28, 0.5) };
+            let half = if phone { r.w * 0.21 } else { r.h * 0.2 };
+            match style {
+                Style::Moth => {
+                    for i in 0..9 {
+                        let ring = half + 3.0 + i as f32 * half * 0.11;
+                        let color = if i % 3 == 1 { look.second } else { look.figure }.with_alpha(0.95 - i as f32 * 0.09);
+                        p.scene.arc((c.0 + 1.5, c.1), ring, 0.0, 1.15 - i as f32 * 0.05, 1.0, color);
+                        p.scene.arc((c.0 - 1.5, c.1), ring, PI, 1.15 - i as f32 * 0.05, 1.0, color);
+                    }
+                    art(p, square(c, half), half);
+                }
+                Style::Square => art(p, square(c, half * 1.85), 6.0),
+                Style::Edge => {
+                    let to = if phone { Rect::new(r.x, r.y, r.w, r.h * 0.64) } else { Rect::new(r.x, r.y, r.w * 0.56, r.h) };
+                    art(p, to, 0.0);
+                    let (from, end) = if phone { ((0.0, r.y + r.h * 0.34), (0.0, to.bottom())) } else { ((r.x + r.w * 0.26, 0.0), (to.right(), 0.0)) };
+                    p.scene.fill(Rect::new(to.x, to.y, to.w + 1.0, to.h + 1.0), 0.0, Fill::Linear { from, to: end, start: look.deep.with_alpha(0.0), end: look.deep });
+                }
+                _ => {
+                    let far = half * 1.95;
+                    disc(p.scene, c, far, Color::hex(0x0d0a14));
+                    for i in 0..5 {
+                        let ring = far * (0.5 + i as f32 * 0.11);
+                        p.scene.stroke(square(c, ring), ring, 1.0, look.ink.with_alpha(0.14));
+                    }
+                    art(p, square(c, far * 0.38), far * 0.38);
+                    stick(p.scene, (c.0 + far * 1.02, c.1 - far * 0.95), (c.0 + far * 0.56, c.1 + far * 0.42), 1.3, look.second);
+                }
+            }
+            base(p);
         }
         Style::Ipod => {
-            let body = Rect::new(mid.0 - r.h * 0.27, r.y + 5.0, r.h * 0.54, r.h - 10.0);
-            p.scene.fill(body, 6.0, Color::hex(0xe6e6ea));
-            let screen = Rect::new(body.x + 4.0, body.y + 4.0, body.w - 8.0, body.h * 0.4);
-            p.scene.fill(screen, 2.0, INK);
-            art(p, Rect::new(screen.x + 3.0, screen.y + 4.0, screen.h - 10.0, screen.h - 10.0), 1.0);
-            let c = (mid.0, body.bottom() - body.w * 0.46);
-            disc(p.scene, c, body.w * 0.36, INK);
+            let h = (r.h * 0.84).min(r.w * 1.32);
+            let body = Rect::new(r.x + (r.w - h * 0.6) * 0.5, r.y + (r.h - h) * 0.5, h * 0.6, h);
+            p.scene.fill(body, 7.0, Color::hex(0xe6e6ea));
+            let screen = Rect::new(body.x + 5.0, body.y + 5.0, body.w - 10.0, body.h * 0.4);
+            p.scene.fill(screen, 2.0, Color::hex(0xfdfdfe));
+            art(p, Rect::new(screen.x + 4.0, screen.y + 5.0, screen.h - 14.0, screen.h - 14.0), 1.0);
+            let c = (body.x + body.w * 0.5, body.bottom() - body.w * 0.47);
+            disc(p.scene, c, body.w * 0.36, Color::hex(0xfdfdfe));
             disc(p.scene, c, body.w * 0.13, Color::hex(0xd0d1d6));
         }
         Style::Poster => {
-            let half = r.h * 0.85;
-            p.scene.push_clip(square(r.x + 4.0, r.y + r.h * 0.3, half), half);
-            art(p, Rect::new(r.x, r.y - r.h * 0.05, r.h * 1.1, r.h * 1.1), 0.0);
-            p.scene.pop_clip();
-            for (i, w) in [0.34, 0.4, 0.26].into_iter().enumerate() {
-                bar(p, r.x + r.w * 0.55, r.y + r.h * 0.24 + i as f32 * 16.0, r.w * w, 10.0, 0.95);
+            p.scene.fill(r, 0.0, look.figure);
+            let to = if phone { Rect::new(r.x, r.y + r.h * 0.46, r.w, r.h * 0.54) } else { Rect::new(r.x + r.w * 0.46, r.y, r.w * 0.54, r.h) };
+            art(p, to, 0.0);
+            let (x, y) = at(if phone { 0.1 } else { 0.06 }, if phone { 0.1 } else { 0.16 });
+            for (i, w) in [0.92, 0.74, 0.84].into_iter().enumerate() {
+                let step = if phone { 21.0 } else { 19.0 };
+                bar(p, x, y + i as f32 * step, r.w * w * if phone { 0.8 } else { 0.34 }, step * 0.62, look.deep);
             }
         }
-        Style::Timeline | Style::Lyrics => {
-            let x = r.x + r.w * 0.42;
-            p.scene.fill(Rect::new(r.x, r.y, x - r.x, r.h), 0.0, INK.with_alpha(0.16));
-            p.scene.fill(Rect::new(x, r.y, 1.5, r.h), 0.0, INK);
-            if style == Style::Timeline {
-                art(p, Rect::new(r.x + 10.0, r.y + 10.0, 20.0, 20.0), 5.0);
-            } else {
-                bar(p, r.x + 10.0, r.y + 12.0, r.w * 0.7, 9.0, 0.95);
-                bar(p, r.x + 10.0, r.y + 27.0, r.w * 0.5, 9.0, 0.45);
+        Style::Timeline => {
+            art(p, Rect::new(at(0.08, 0.0).0, at(0.0, 0.1).1, 24.0, 24.0), 3.0);
+            bar(p, at(0.08, 0.0).0 + 32.0, at(0.0, 0.1).1 + 5.0, r.w * 0.34, 5.0, look.ink);
+            bar(p, at(0.08, 0.0).0 + 32.0, at(0.0, 0.1).1 + 15.0, r.w * 0.22, 4.0, look.ink.with_alpha(0.5));
+            let count = (r.w * 0.84 / 5.0) as usize;
+            for i in 0..count {
+                let u = i as f32 / (count - 1).max(1) as f32;
+                let near = (-((u - 0.4) * 9.0).powi(2)).exp();
+                let reach = if i % 5 == 0 { 9.0 } else { 5.0 } + near * r.h * 0.12;
+                p.scene.fill(Rect::new(r.x + r.w * 0.08 + r.w * 0.84 * u, at(0.0, 0.56).1 - reach, 1.5, reach * 2.0), 0.7, if u <= 0.4 { look.figure } else { look.ink.with_alpha(0.3) });
             }
-            bar(p, x - r.w * 0.24 - 6.0, r.bottom() - 24.0, r.w * 0.24, 13.0, 0.95);
-            bar(p, x + 7.0, r.bottom() - 24.0, r.w * 0.24, 13.0, 0.45);
+        }
+        Style::Lyrics => {
+            let step = r.h * if phone { 0.085 } else { 0.17 };
+            for (i, w) in [0.78, 0.6, 0.84, 0.5, 0.7].into_iter().enumerate() {
+                bar(p, at(0.09, 0.0).0, at(0.0, 0.13).1 + i as f32 * step, r.w * w * if phone { 1.0 } else { 0.8 }, step * 0.5, look.ink.with_alpha(if i == 1 { 1.0 } else { 0.32 }));
+            }
         }
         Style::Video => {
-            let w = r.w.min(r.h * 16.0 / 9.0);
-            let at = Rect::new(mid.0 - w * 0.5, r.y, w, r.h);
-            art(p, Rect::new(at.x, at.y - (w - r.h) * 0.5, w, w), 0.0);
-            p.scene.fill(r, 0.0, Color::BLACK.with_alpha(0.3));
-            disc(p.scene, mid, 13.0, INK.with_alpha(0.92));
-            for i in 0..7 {
-                let t = i as f32;
-                p.scene.fill(Rect::new(mid.0 - 4.0 + t * 1.3, mid.1 - 6.0 + t * 0.85, 1.6, 12.0 - t * 1.7), 0.0, Color::BLACK);
+            p.scene.fill(r, 0.0, night);
+            let to = if phone { Rect::new(r.x, r.y + r.h * 0.28, r.w, r.w * 9.0 / 16.0) } else { r };
+            art(p, to, 0.0);
+            if !phone {
+                p.scene.fill(Rect::new(r.x, r.y + r.h * 0.5, r.w, r.h * 0.5), 0.0, Fill::Linear { from: (0.0, r.y + r.h * 0.5), to: (0.0, r.bottom()), start: night.with_alpha(0.0), end: night.with_alpha(0.8) });
             }
+            let y = at(0.0, 0.8).1;
+            bar(p, at(0.08, 0.0).0, y, r.w * 0.4, 6.0, look.ink);
+            p.scene.fill(Rect::new(at(0.08, 0.0).0, y + 14.0, r.w * 0.84, 1.0), 0.0, look.ink.with_alpha(0.4));
+            p.scene.fill(Rect::new(at(0.08, 0.0).0, y + 13.5, r.w * 0.32, 2.0), 1.0, look.figure);
         }
         Style::Bedside => {
-            let hands = Now { hour: String::new(), minute: String::new(), date: String::new(), hands: (-1.0, 1.05) };
-            dial(p.scene, mid, r.h * 0.42, &hands, Color::hex(0xffe9d6));
+            clock(p, Rect::new(at(0.12, 0.0).0, at(0.0, 0.26).1, r.w * 0.76, r.h * 0.36), look.figure);
+            bar(p, at(0.36, 0.0).0, at(0.0, 0.8).1, r.w * 0.28, 5.0, look.ink.with_alpha(0.6));
         }
         Style::Tiles => {
-            let w = (r.w - 21.0) * 0.55;
-            let tile = Rect::new(r.x + 7.0, r.y + 7.0, w, r.h - 14.0);
-            p.scene.push_clip(tile, 9.0);
-            art(p, Rect::new(tile.x, tile.y - (w - tile.h) * 0.5, w, w), 0.0);
-            p.scene.pop_clip();
-            let other = Rect::new(tile.right() + 7.0, tile.y, r.right() - tile.right() - 14.0, tile.h);
-            p.scene.fill(other, 9.0, Color::hex(0x202024));
-            for i in 0..3 {
-                bar(p, other.x + 9.0, other.y + 14.0 + i as f32 * 12.0, other.w * [0.7, 0.55, 0.62][i], 5.0, [0.9, 0.45, 0.25][i]);
-            }
+            let gap = 6.0;
+            let inner = Rect::new(r.x + gap * 1.4, r.y + gap * 1.4, r.w - gap * 2.8, r.h - gap * 2.8);
+            let (music, info) = if phone {
+                (Rect::new(inner.x, inner.y, inner.w, inner.h * 0.55), Rect::new(inner.x, inner.y + inner.h * 0.55 + gap, inner.w, inner.h * 0.45 - gap))
+            } else {
+                (Rect::new(inner.x, inner.y, inner.w * 0.54, inner.h), Rect::new(inner.x + inner.w * 0.54 + gap, inner.y, inner.w * 0.46 - gap, inner.h))
+            };
+            art(p, music, 8.0);
+            p.scene.fill(info, 8.0, look.ground);
+            clock(p, Rect::new(info.x + info.w * 0.14, info.y + info.h * 0.2, info.w * 0.72, info.h * 0.6), look.ink);
         }
-        Style::Square | Style::Edge => {}
     }
-    p.scene.pop_clip();
 }

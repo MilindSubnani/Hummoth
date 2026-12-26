@@ -1,14 +1,13 @@
 // a small centred card that says what happened and offers what to do next, for playback errors, updates and anything that shouldn't just be a toast
 
+use super::sheet::{centred, fit, panel, PAD};
 use super::Shell;
-use crate::gfx::{Color, Rect, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, icon, id, id_at, row, text, El, Ui};
-use crate::widgets::{bounce, hover};
+use crate::gfx::{Color, Scene, TextSystem};
+use crate::theme::{font, title, ACCENT, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, icon, id, id_at, row, text, Ui};
+use crate::widgets::go;
 
-const CARD: Color = Color::hex(0x1c1c1e);
-const RED: Color = Color::hex(0xff453a);
-const WIDTH: f32 = 380.0;
+const RED: Color = Color::hex(0xff8a80);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum AlertAction {
@@ -42,7 +41,7 @@ pub(crate) struct Alert {
     pub title: String,
     pub message: String,
     pub tone: Tone,
-    // the last one is the main button, drawn white
+    // the last one is the main button, filled with the song's colour
     pub actions: Vec<AlertAction>,
 }
 
@@ -76,50 +75,30 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.alert_shown = Some(alert.clone());
     }
     let Some(alert) = shell.alert_shown.clone() else { return };
-    let full = Rect::new(0.0, 0.0, w, h);
-    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.5 * open));
-    ui.render(scene, text_system, div().id(id("alert-scrim")).w_full().h_full(), full);
-
-    let badge_bg = if alert.tone == Tone::Problem { RED } else { Color::WHITE };
-    let badge_ink = if alert.tone == Tone::Problem { Color::WHITE } else { Color::BLACK };
-    let glyph = if alert.tone == Tone::Problem { "close" } else { "download" };
-    let badge = row()
-        .size(44.0, 44.0)
-        .radius(22.0)
-        .center()
-        .bg(badge_bg)
-        .scale(0.7 + 0.3 * open)
-        .child(icon(glyph, 18.0, badge_ink));
-
+    super::sheet::scrim(ui, scene, text_system, id("alert-scrim"), open, w, h);
+    let problem = alert.tone == Tone::Problem;
+    let glyph = icon(if problem { "info" } else { "sparkles" }, 34.0, if problem { RED } else { ACCENT });
     let count = alert.actions.len();
-    let mut buttons = row().w_full().gap(8.0).margin(18.0, 0.0, 0.0, 0.0);
+    let mut buttons = row().w_full().gap(10.0).margin(22.0, 0.0, 0.0, 0.0);
     for (i, action) in alert.actions.iter().enumerate() {
-        buttons = buttons.child(button(ui, i, action.label(), i + 1 == count));
+        buttons = buttons.child(go(ui, id_at("alert-btn", i), action.label(), i + 1 == count).w(0.0).grow(1.0));
     }
-    let card = col()
-        .id(id("alert-card"))
-        .w(WIDTH.min(w - 32.0))
-        .p(22.0)
-        .gap(6.0)
-        .radius(30.0)
-        .bg(CARD)
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .shadow(24.0, 70.0, Color::BLACK.with_alpha(0.5 * open))
-        .opacity(open)
-        .scale(0.92 + 0.08 * open)
-        .offset(0.0, 14.0 * (1.0 - open))
-        .child(badge.margin(0.0, 0.0, 10.0, 0.0))
-        .child(text(crate::i18n::tr(alert.title.as_str().into()), bold(19.0, TEXT).tracking(-0.02)))
-        .child(text(crate::i18n::tr(alert.message.as_str().into()), font(14.0, TEXT_SECONDARY).line_height(1.38)))
+    let body = col()
+        .id(id("alert-body"))
+        .w_full()
+        .no_shrink()
+        .child(glyph)
+        .child(text(crate::i18n::tr(alert.title.into()), title(22.0, TEXT)).margin(16.0, 0.0, 8.0, 0.0))
+        .child(text(crate::i18n::tr(alert.message.into()), font(16.5, TEXT_SECONDARY)))
         .child(buttons);
-    let layer = row().w_full().h_full().center().child(card);
-    ui.render(scene, text_system, layer, full);
+    let tall = fit(ui, id("alert-body"), open, 220.0) + PAD * 2.0;
+    let rect = centred(shell, ui, w, h, 420.0, tall);
+    ui.render(scene, text_system, panel(shell, id("alert-card"), open, rect, PAD).child(body), rect);
 }
 
-fn button<'a>(ui: &mut Ui, index: usize, label: &'static str, main: bool) -> El<'a> {
-    let me = id_at("alert-btn", index);
-    let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.02, 0.95);
-    let (bg, fg) = if main { (Color::WHITE.with_alpha(0.9 + 0.1 * lit), Color::BLACK) } else { (Color::WHITE.with_alpha(0.09 + 0.07 * lit), TEXT) };
-    row().id(me).grow(1.0).h(42.0).radius(21.0).center().bg(bg).scale(press).child(text(label, bold(14.0, fg)))
+impl Shell {
+    // one for a snapshot
+    pub fn show_alert_sample(&mut self) {
+        self.alert = Some(Alert::problem("This song won't play", "YouTube Music didn't send it. It may be blocked where you are.", vec![AlertAction::Skip, AlertAction::Retry]));
+    }
 }

@@ -270,10 +270,6 @@ impl Theme {
         Color::WHITE
     }
 
-    pub fn cover_corner(&self, default: f32, max: f32) -> f32 {
-        number(&self.manifest()["look"]["thumbnailCornerRadius"]).unwrap_or(default).clamp(0.0, max)
-    }
-
     pub fn mini_tint(&self, cover: Color, default: Color) -> Color {
         self.manifest().pointer("/mini/background/color").and_then(Value::as_str)
             .and_then(|color| self.color(color, cover)).unwrap_or(default)
@@ -298,17 +294,17 @@ impl Theme {
         })
     }
 
-    pub fn bar(&self, selected: usize, nav_top: f32) -> Option<El<'static>> {
-        let bar = &self.manifest()["bar"];
-        let effect = self.effect(bar)?;
+    // the rail's own shader, told where the open page's name is
+    pub fn bar(&self, rail: Rect, spot: impl Fn(f32) -> f32, at: f32, tall: f32) -> Option<El<'static>> {
+        let effect = self.effect(&self.manifest()["bar"])?;
+        let top = spot(at) - rail.y;
         Some(paint(move |p, rect| {
             let scale = p.scene.scale();
-            let top = (nav_top + 40.0 * selected as f32) * scale;
             let effect = size(effect, p.scene, rect)
-                .float4("pill", 8.0 * scale, top, (rect.w - 8.0) * scale, top + 36.0 * scale)
+                .float4("pill", 8.0 * scale, top * scale, (rect.w - 8.0) * scale, (top + tall) * scale)
                 .float("pillShown", 1.0);
             p.scene.shader(rect, effect);
-        }).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        }).w_full().h_full())
     }
 
     fn effect(&self, node: &Value) -> Option<ShaderEffect> {

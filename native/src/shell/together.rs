@@ -1,14 +1,14 @@
 // listen together: the room's sheet, and keeping this player in step with it, the host's player leading and everyone else's following the room's clock (the phone's Together.kt and TogetherPlayback.kt)
 
 use super::settings::{action_pill, toggle_row};
-use super::settings_prefs::{blur_enabled, pref_str, set_pref};
-use super::sheet::{centred, panel, scrim, TILE, TILE_LIT};
-use super::Shell;
+use super::settings_prefs::{pref_str, set_pref};
+use super::sheet::{centred, fit, panel, scrim, PAD, WIDTH};
+use super::{moth, Shell};
 use crate::backend::{RoomAsk, RoomWay};
-use crate::gfx::{Color, Scene, TextSystem};
-use crate::theme::{bold, cover_corner, font, ACCENT, ACCENT_INK, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Id, Ui};
-use crate::widgets::{hover, text_field, TextFieldOpts};
+use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
+use crate::theme::{bold, cover_corner, font, title, ACCENT, ACCENT_INK, LIFT, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, id, id_at, image, paint, row, text, text_raw, El, Painter, Ui};
+use crate::widgets::{bounce, go, heading, hover, icon_button, line, named, text_field, word_button, TextFieldOpts};
 use mochy_core::together::{refusal, Event, Line};
 use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem};
 use serde_json::{json, Value};
@@ -523,17 +523,21 @@ impl Shell {
     }
 }
 
-const WIDTH: f32 = 420.0;
-const PAD: f32 = 20.0;
-
 fn note<'a>(words: &'static str) -> El<'a> {
-    text(words, font(12.5, TEXT_SECONDARY).line_height(1.4)).w_full()
+    text(words, font(16.0, TEXT_SECONDARY)).w_full().no_shrink()
 }
 
-fn wide_button<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoText<'a>, strong: bool) -> El<'a> {
-    let lit = hover(ui, me);
-    let (bg, ink) = if strong { (ACCENT, ACCENT_INK) } else { (TILE.lerp(TILE_LIT, lit), TEXT) };
-    row().id(me).grow(1.0).h(44.0).radius(22.0).center().bg(bg).child(text(label, bold(14.0, ink)))
+// a room with a few people in it, for a picture of the sheet
+pub(super) fn sample(shell: &mut Shell) {
+    let (tell, heard) = std::sync::mpsc::channel();
+    std::mem::forget(tell);
+    shell.accept_room(Ok(RoomWay { line: Line::silent(), heard, code: "482913".into(), local: true }));
+    let song = shell.queue.get(shell.index + 1).cloned();
+    let Some(room) = &mut shell.together.room else { return };
+    (room.connected, room.size, room.seats, room.me) = (true, 5, true, Some("a".into()));
+    let who = |id: &str, name: &str, seat| Member { id: id.into(), name: name.into(), host: id == "a", away: false, seat };
+    room.members = vec![who("a", "Milind", Some(2)), who("b", "Asha", Some(1)), who("c", "Dev", Some(4)), who("d", "Zoya", None)];
+    room.suggestions = song.map(|s| ("x".into(), "Zoya".into(), s)).into_iter().collect();
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
@@ -547,58 +551,87 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         ui.blur();
     }
     let scale = scene.scale();
-    let (body, height) = if shell.together.in_room() { inside(shell, ui, scale) } else { door(shell, ui) };
+    let code = shell.together.room.as_ref().map(|r| r.code.clone());
+    let body = if code.is_some() { inside(shell, ui, scale) } else { door(shell, ui) };
     scrim(ui, scene, text_system, id("tg-scrim"), open, w, h);
-    let close = id("tg-close");
-    let lit = hover(ui, close);
-    let head = row()
-        .w_full()
-        .align_center()
-        .justify_between()
-        .child(text("Listen together", bold(17.0, TEXT)))
-        .child(row().id(close).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("close", 13.0, TEXT)));
-    let rect = centred(shell, ui, w, h, WIDTH, height);
-    let (width, height) = (rect.w, rect.h);
-    let body = col().w_full().h_full().gap(14.0).child(head).child(body.scroll_y(id("tg-body")).no_scrollbar().grow(1.0).min_h(0.0).w_full());
-    ui.render(scene, text_system, panel(id("tg-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(body), rect);
+    let name = code.map_or(crate::i18n::tr_str("Listen together").to_string(), |code| crate::i18n::tr(format!("Room {code}").into()).into_owned());
+    let head = row().h(44.0).justify_between().no_shrink().margin(-8.0, -10.0, 0.0, 0.0).child(text_raw(name, title(19.0, TEXT))).child(icon_button(ui, id("tg-close"), "close", (20.0, 20.0), 44.0, 1.0));
+    let tall = fit(ui, id("tg-inside"), open, 560.0) + PAD * 2.0;
+    let rect = centred(shell, ui, w, h, WIDTH, tall);
+    let inside = col().id(id("tg-inside")).w_full().no_shrink().gap(12.0).child(head).child(body);
+    let body = col().scroll_y(id("tg-body")).no_scrollbar().w_full().grow(1.0).min_h(0.0).child(inside);
+    ui.render(scene, text_system, panel(shell, id("tg-panel"), open, rect, PAD).child(body), rect);
+}
+
+// the same record in two places with the song running between them
+fn pair<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let cover = super::sound::cover(shell, 92.0);
+    let moving = shell.playing();
+    if moving {
+        ui.keep_moving();
+    }
+    let (time, turn) = (if moving { ui.time() } else { 0.0 }, moth::turned(shell));
+    paint(move |p: &mut Painter<'_>, r: Rect| {
+        let look = moth::colours(p.scene);
+        let (a, b, y) = (r.x + r.w * 0.24, r.x + r.w * 0.76, r.y + r.h * 0.5);
+        let points: Vec<(f32, f32)> = (0..=80)
+            .map(|k| {
+                let u = k as f32 / 80.0;
+                (a + 48.0 + (b - a - 96.0) * u, y + (std::f32::consts::PI * u).sin() * (u * 22.0 - time * 6.0).sin() * 9.0)
+            })
+            .collect();
+        p.scene.path(&points, 2.0, look.figure);
+        for x in [a, b] {
+            moth::disc(p.scene, &[cover.map(|c| (c, 1.0))], (x, y), 44.0, turn);
+        }
+    })
+    .w_full()
+    .h(118.0)
+    .no_shrink()
 }
 
 // making a room or finding one
-fn door<'a>(shell: &mut Shell, ui: &mut Ui) -> (El<'a>, f32) {
-    for (i, online) in [false, true].into_iter().enumerate() {
-        if ui.clicked(id_at("tg-where", i)) {
-            shell.together.online = online;
-            shell.together.trouble = None;
-        }
-    }
+fn door<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let picture = pair(shell, ui);
     let t = &mut shell.together;
     let online = t.online;
-    let mut tabs = row().w_full().gap(8.0);
+    let mut tabs = row().w_full().gap(20.0).no_shrink();
     for (i, name) in ["On this Wi-Fi", "Over the internet"].into_iter().enumerate() {
-        tabs = tabs.child(action_pill(ui, id_at("tg-where", i), name, false, (i == 1) == online));
+        let me = id_at("tg-where", i);
+        if ui.clicked(me) {
+            t.online = i == 1;
+            t.trouble = None;
+        }
+        tabs = tabs.child(word_button(ui, me, name, (i == 1) == online));
     }
-    let look = |placeholder| TextFieldOpts { placeholder, max_len: 200, height: 42.0, radius: 14.0, ..TextFieldOpts::default() };
-    let mut body = col().gap(12.0).child(tabs);
+    let look = |placeholder| TextFieldOpts { placeholder, max_len: 200, ..TextFieldOpts::default() };
+    let mut body = col().w_full().no_shrink().gap(10.0).child(note("The same song, at the same second, in different rooms.")).child(picture).child(tabs);
     if online {
-        let (server, ..) = text_field(ui, id("tg-server"), &mut t.server, look("Server address"));
-        let (password, ..) = text_field(ui, id("tg-pass"), &mut t.password, TextFieldOpts { secret: true, ..look("Password, if it has one") });
-        body = body.child(note("Rooms over the internet need a server. Anyone can run one for free: search GitHub for mochy-server. Everyone uses the same address.")).child(server).child(password);
+        let (server, ..) = text_field(ui, id("tg-server"), &mut t.server, look("Ask whoever set it up"));
+        let (password, ..) = text_field(ui, id("tg-pass"), &mut t.password, TextFieldOpts { secret: true, ..look("If it has one") });
+        body = body
+            .child(note("Rooms over the internet need a server. Anyone can run one for free: search GitHub for mochy-server. Everyone uses the same address."))
+            .child(named("Room server address", server).margin(8.0, 0.0, 0.0, 0.0))
+            .child(named("Password", password).margin(8.0, 0.0, 0.0, 0.0));
     } else {
         body = body.child(note("Everyone has to be on the same Wi-Fi. Phones with Mochy Music can join too."));
     }
-    let mut sizes = row().gap(6.0).align_center().child(text("People", bold(13.0, TEXT)).grow(1.0));
-    for size in 2..=6 {
+    let mut picked = None;
+    let mut sizes = row().gap(20.0);
+    for size in 2..=6usize {
         let me = id_at("tg-size", size);
         if ui.clicked(me) {
-            t.size = size;
+            picked = Some(size);
         }
-        sizes = sizes.child(action_pill(ui, me, format!("{size}"), false, t.size == size));
+        sizes = sizes.child(word_button(ui, me, format!("{size}"), t.size == size));
     }
+    t.size = picked.unwrap_or(t.size);
+    let people = col().w_full().no_shrink().child(row().w_full().h(56.0).justify_between().child(text("People", bold(16.0, TEXT))).child(sizes)).child(line());
     let (seats, flipped) = toggle_row(ui, id("tg-seats"), None, "Seats with 3D sound", t.seats);
     if flipped {
         t.seats = !t.seats;
     }
-    let (code, _, entered) = text_field(ui, id("tg-code"), &mut t.code, TextFieldOpts { digits_only: true, max_len: 6, ..look("Code") });
+    let (code, _, entered) = text_field(ui, id("tg-code"), &mut t.code, TextFieldOpts { digits_only: true, max_len: 6, ..look("Six numbers") });
     let ready = !t.busy && (!online || !t.server.trim().is_empty());
     let make = ui.clicked(id("tg-make"));
     let join = (entered || ui.clicked(id("tg-join"))) && t.code.trim().len() == 6;
@@ -615,12 +648,12 @@ fn door<'a>(shell: &mut Shell, ui: &mut Ui) -> (El<'a>, f32) {
     };
     let busy = t.busy || ask.is_some();
     body = body
-        .child(sizes)
+        .child(people)
         .child(seats)
-        .child(row().w_full().child(wide_button(ui, id("tg-make"), if busy { "One moment…" } else { "Start a room" }, true)))
-        .child(row().w_full().gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(code)).child(row().w(130.0).child(wide_button(ui, id("tg-join"), "Join", false))));
+        .child(go(ui, id("tg-make"), if busy { "One moment…" } else { "Start a room" }, true).w_full().margin(8.0, 0.0, 0.0, 0.0))
+        .child(row().w_full().gap(12.0).align_end().no_shrink().child(named("Or join with a code", code).w(0.0).grow(1.0)).child(action_pill(ui, id("tg-join"), "Join", false, false)));
     if let Some(trouble) = &t.trouble {
-        body = body.child(text(trouble.clone(), font(12.5, Color::hex(0xff9d8a))).w_full());
+        body = body.child(text(crate::i18n::tr(trouble.clone().into()).into_owned(), font(15.0, Color::hex(0xff8a80))).w_full());
     }
     if let Some(ask) = ask {
         t.busy = true;
@@ -634,14 +667,79 @@ fn door<'a>(shell: &mut Shell, ui: &mut Ui) -> (El<'a>, f32) {
         }
         shell.backend.room(ask, name);
     }
-    (body, if online { 510.0 } else { 400.0 })
+    body
+}
+
+const STAGE_H: f32 = 330.0;
+
+// where a seat stands under the stage, left to right the way it sounds, in two rows so names have room
+fn seat_at(seat: usize, size: usize) -> (f32, f32) {
+    let across = if size > 1 { seat as f32 / (size - 1) as f32 } else { 0.5 };
+    (0.12 + 0.76 * across, if seat % 2 == 0 { 0.62 } else { 0.84 })
+}
+
+// the room itself: the record up on its stage, sound coming off it, and everyone in their seat
+fn stage<'a>(shell: &mut Shell, ui: &mut Ui, chairs: Vec<Option<String>>, mine: Option<usize>) -> El<'a> {
+    let me = id("tg-stage");
+    let wide = ui.rect(me).map_or(if shell.phone { 345.0 } else { 412.0 }, |r| r.w);
+    let cover = super::sound::cover(shell, 92.0);
+    let moving = shell.playing();
+    if moving {
+        ui.keep_moving();
+    }
+    let (time, turn) = (if moving { ui.time() } else { 0.0 }, moth::turned(shell));
+    let size = chairs.len();
+    let sitting = mine.map(|seat| seat_at(seat, size));
+    let picture = paint(move |p: &mut Painter<'_>, r: Rect| {
+        let look = moth::colours(p.scene);
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + 58.0);
+        p.scene.push_clip(r, 0.0);
+        for k in 0..7 {
+            let q = (time * 0.12 + k as f32 / 7.0).fract();
+            p.scene.arc((cx, cy), 58.0 + q * 250.0, std::f32::consts::FRAC_PI_2, 1.2, 1.3, look.figure.with_alpha(0.5 * (1.0 - q)));
+        }
+        if let Some((x, y)) = sitting {
+            let (tx, ty) = (r.x + x * r.w, r.y + y * r.h - 30.0);
+            let far = (tx - cx).hypot(ty - cy).max(1.0);
+            let mut at = 54.0;
+            while at < far {
+                let (x, y) = (cx + (tx - cx) * at / far, cy + (ty - cy) * at / far);
+                p.scene.fill(Rect::new(x - 1.2, y - 1.2, 2.4, 2.4), 1.2, look.ink);
+                at += 8.0;
+            }
+        }
+        moth::disc(p.scene, &[cover.map(|c| (c, 1.0))], (cx, cy), 46.0, turn);
+        p.scene.pop_clip();
+    });
+    let mut stage = div().id(me).w_full().h(STAGE_H).no_shrink().child(picture.absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    for (seat, who) in chairs.into_iter().enumerate() {
+        let (x, y) = seat_at(seat, size);
+        let me = id_at("tg-seat", seat);
+        let lit = hover(ui, me);
+        let press = bounce(ui, me, 1.06, 0.93);
+        let here = mine == Some(seat);
+        let on = ui.flag(crate::ui::sub(me, 3), here, 0.3);
+        let taken = who.is_some();
+        let letter = who.as_ref().and_then(|n| n.chars().next()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        let chair = row().size(46.0, 46.0).radius(23.0).center().no_shrink()
+            .bg(LIFT.with_alpha(if taken { LIFT.a + 0.08 } else { 0.08 * lit }).lerp(ACCENT, on))
+            .stroke(1.0, LINE.with_alpha(if taken { 0.0 } else { LINE.a + 0.2 * lit }))
+            .child(text_raw(letter, title(17.0, if on > 0.5 { ACCENT_INK } else { TEXT })));
+        let name = if here { crate::i18n::tr_str("You").to_string() } else { who.unwrap_or_default() };
+        stage = stage.child(
+            col().id(me).absolute(Some(y * STAGE_H - 23.0), None, None, Some(x * wide - 40.0)).w(80.0).h(70.0).gap(3.0).align_center().scale(press)
+                .child(chair)
+                .child(text_raw(name, bold(14.0, TEXT).lines(1).align(Align::Center)).w_full()),
+        );
+    }
+    stage
 }
 
 // the room's code, who's here, and what they'd like to hear
-fn inside<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> (El<'a>, f32) {
+fn inside<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     if ui.clicked(id("tg-leave")) {
         shell.leave_room();
-        return (col(), 300.0);
+        return col();
     }
     if ui.clicked(id("tg-copy")) {
         if let Some(room) = &shell.together.room {
@@ -649,7 +747,7 @@ fn inside<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> (El<'a>, f32) {
             shell.toast(if copied { "Copied the code." } else { "Couldn't copy the code." }.into());
         }
     }
-    let Some(room) = &shell.together.room else { return (col(), 300.0) };
+    let Some(room) = &shell.together.room else { return col() };
     let hosting = room.hosting();
     for (i, member) in room.members.iter().enumerate() {
         if hosting && ui.clicked(id_at("tg-kick", i)) {
@@ -666,57 +764,47 @@ fn inside<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> (El<'a>, f32) {
         }
     }
 
-    let copy = id("tg-copy");
-    let lit = hover(ui, copy);
-    let code = format!("{} {}", &room.code[..3.min(room.code.len())], &room.code[3.min(room.code.len())..]);
     let state = match (room.connected, room.local) {
         (false, _) => "Connecting…",
-        (true, true) => "Anyone on this Wi-Fi can join with this code",
-        (true, false) => "Anyone on the same server can join with this code",
+        (true, true) => "Anyone on this Wi-Fi can join with this code.",
+        (true, false) => "Anyone on the same server can join with this code.",
     };
-    let card = col().id(copy).w_full().py(18.0).gap(4.0).radius(18.0).align_center().bg(TILE.lerp(TILE_LIT, lit)).child(text_raw(code, bold(38.0, TEXT).tracking(0.02))).child(text(state, font(12.5, TEXT_SECONDARY)));
-    let mut body = col().gap(12.0).child(card);
-    if room.seats {
-        let mut chairs = row().w_full().gap(8.0);
-        for seat in 0..room.size {
-            let who = room.members.iter().find(|m| m.seat == Some(seat));
-            let me = id_at("tg-seat", seat);
-            let lit = hover(ui, me);
-            let on = mine == Some(seat);
-            let name = who.map_or(String::new(), |m| m.name.chars().take(2).collect::<String>().to_uppercase());
-            chairs = chairs.child(row().id(me).grow(1.0).h(44.0).radius(14.0).center().bg(if on { ACCENT } else { TILE.lerp(TILE_LIT, lit) }).child(text_raw(name, bold(13.0, if on { ACCENT_INK } else { TEXT }))));
-        }
-        body = body.child(text("Pick a seat. The sound comes from where the stage is.", font(12.5, TEXT_SECONDARY))).child(chairs);
-    }
-    let mut people = col().w_full().gap(6.0);
-    for (i, member) in room.members.iter().enumerate() {
-        let you = Some(&member.id) == room.me.as_ref();
-        let role = if member.away { "Away" } else if member.host { "Host" } else if you { "You" } else { "" };
-        let mut line = row().w_full().h(44.0).px(12.0).gap(10.0).radius(14.0).align_center().bg(TILE).opacity(if member.away { 0.5 } else { 1.0 })
-            .child(text_raw(member.name.clone(), bold(14.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
-            .child_if(!role.is_empty(), || text(role, font(12.5, TEXT_TERTIARY)));
-        if hosting && !you {
-            line = line.child(action_pill(ui, id_at("tg-host", i), "Make host", false, false)).child(action_pill(ui, id_at("tg-kick", i), "Remove", true, false));
-        }
-        people = people.child(line);
-    }
-    body = body.child(people);
+    let (members, me, seated) = (room.members.clone(), room.me.clone(), room.seats);
+    let chairs: Vec<Option<String>> = (0..room.size).map(|seat| room.members.iter().find(|m| m.seat == Some(seat)).map(|m| m.name.clone())).collect();
     let waiting: Vec<(String, SongItem)> = room.suggestions.iter().map(|(_, by, song)| (by.clone(), song.clone())).collect();
-    let height = 305.0 + room.members.len() as f32 * 50.0 + if room.seats { 80.0 } else { 0.0 } + waiting.len() as f32 * 56.0;
+
+    let mut body = col().w_full().no_shrink().gap(8.0).child(note(state));
+    if seated {
+        body = body.child(note("Tap a free seat to move. The sound follows.").margin(-8.0, 0.0, 0.0, 0.0)).child(stage(shell, ui, chairs, mine));
+    } else {
+        body = body.child(pair(shell, ui));
+    }
+    for (i, member) in members.iter().enumerate() {
+        let you = Some(&member.id) == me.as_ref();
+        let role = if member.away { "Away" } else if member.host { "Host" } else if you { "You" } else { "" };
+        let mut person = row().w_full().h(60.0).gap(10.0).opacity(if member.away { 0.5 } else { 1.0 })
+            .child(text_raw(member.name.clone(), bold(16.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
+            .child_if(!role.is_empty(), || text(role, font(15.0, TEXT_SECONDARY)));
+        if hosting && !you {
+            person = person.child(action_pill(ui, id_at("tg-host", i), "Make host", false, false)).child(action_pill(ui, id_at("tg-kick", i), "Remove", true, false));
+        }
+        body = body.child(col().w_full().no_shrink().child(person).child(line()));
+    }
     if !waiting.is_empty() {
         let mut covers = shell.covers(scale);
-        let mut list = col().w_full().gap(6.0).child(text("Suggested", bold(12.5, TEXT_SECONDARY)));
+        body = body.child(heading("Suggested").margin(14.0, 0.0, 0.0, 0.0));
         for (by, song) in waiting {
-            let art = match covers.get(&song.thumbnail, 40.0, 40.0) {
-                Some(picture) => image(picture).size(40.0, 40.0).radius(cover_corner(8.0)),
-                None => div().size(40.0, 40.0).radius(cover_corner(8.0)).bg(TILE),
+            let art = match covers.get(&song.thumbnail, 52.0, 52.0) {
+                Some(picture) => image(picture).size(52.0, 52.0).radius(cover_corner(8.0)),
+                None => div().size(52.0, 52.0).radius(cover_corner(8.0)).bg(LINE),
             };
-            list = list.child(row().w_full().gap(10.0).align_center().child(art).child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title, bold(13.5, TEXT).lines(1))).child(text_raw(by, font(12.0, TEXT_SECONDARY).lines(1)))));
+            let words = col().grow(1.0).min_w(0.0).child(text_raw(song.title, bold(16.0, TEXT).lines(1))).child(text_raw(crate::i18n::tr(format!("from {by}").into()).into_owned(), font(14.5, TEXT_SECONDARY).lines(1)));
+            body = body.child(row().w_full().h(66.0).no_shrink().gap(14.0).child(art).child(words));
         }
-        body = body.child(list);
     }
-    body = body.child(note(if hosting { "Everyone hears what you play. Songs others suggest play next." } else { "The host picks the music. Choose any song to suggest it." }));
-    (body.child(row().w_full().child(wide_button(ui, id("tg-leave"), if hosting { "End the room" } else { "Leave" }, false))), height)
+    body.child(note(if hosting { "Everyone hears what you play. Songs others suggest play next." } else { "The host picks the music. Choose any song to suggest it." }).margin(8.0, 0.0, 8.0, 0.0)).child(
+        row().w_full().gap(10.0).no_shrink().child(go(ui, id("tg-copy"), "Copy the code", true).grow(1.0)).child(go(ui, id("tg-leave"), if hosting { "End the room" } else { "Leave" }, false).grow(1.0)),
+    )
 }
 
 #[cfg(test)]

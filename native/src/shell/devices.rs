@@ -1,18 +1,16 @@
-// the devices page in settings, a hero card, paired devices with a control pill, pairing by code, barcode or nearby peers, and each device's permissions
+// the devices page in settings: what's connected, connecting another by code or by finding it nearby, and what each one may do
 
-use super::settings::{action_pill, back_button, card_group, light_badge, page_title, row_divider, section_title, toggle_row};
+use super::settings::{action_pill, back_button, page_title, toggle_row};
 use super::settings_prefs::animations_enabled;
 use super::Shell;
 use crate::gfx::{Color, Rect};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Painter, Ui};
-use crate::widgets::{hover, text_field, TextFieldOpts};
+use crate::theme::{font, title, ACCENT, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, id, id_at, paint, row, text, text_raw, El, Ui};
+use crate::widgets::{list_row, named, text_field, TextFieldOpts};
 use mochy_core::link::DeviceView;
 use serde_json::json;
 use std::collections::HashMap;
 
-const FIELD_BG: Color = Color::rgba(1.0, 1.0, 1.0, 0.08);
-const GREEN: Color = Color::hex(0x4ade80);
 const RED: Color = Color::hex(0xff8a80);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -53,6 +51,10 @@ impl Default for DevicesUi {
 impl DevicesUi {
     pub(crate) fn is_pairing(&self) -> bool {
         matches!(self.sub, DevicesSub::Add)
+    }
+
+    pub(crate) fn is_deeper(&self) -> bool {
+        !matches!(self.sub, DevicesSub::Main)
     }
 
     pub(crate) fn reset_sub(&mut self) {
@@ -117,110 +119,36 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         }
     }
 
-    // the hero card at the top
-    let hero_graphic = paint(draw_hero_graphic).w(150.0).h(58.0);
-    let hero = col()
-        .w_full()
-        .align_center()
-        .pad(24.0, 24.0, 22.0, 24.0)
-        .gap(8.0)
-        .radius(28.0)
-        .bg(FIELD_BG)
-        .child(hero_graphic)
-        .child(text(if shell.phone { "Connect your other devices here (Experimental)" } else { "Connect your phone here (Experimental)" }, bold(16.5, TEXT).align(crate::gfx::Align::Center)));
-
     let mut list_section = col().w_full();
-    if !devices.is_empty() {
-        let mut group = card_group();
-        for (idx, dev) in devices.iter().enumerate() {
-            if idx > 0 {
-                group = group.child(row_divider());
-            }
-            let steering = remote_id.as_deref() == Some(dev.id.as_str());
-            let ctrl_id = id_at("dev-ctrl", idx);
-            let det_id = id_at("dev-detail", idx);
-            let ch = hover(ui, ctrl_id);
-            let dh = hover(ui, det_id);
-            let status_txt = if dev.live {
-                if dev.file_count > 0 {
-                    format!("Live · {} files", dev.file_count)
-                } else {
-                    "Live on Wi-Fi".to_string()
-                }
-            } else {
-                "Offline".to_string()
-            };
-            let dot = div()
-                .size(7.0, 7.0)
-                .radius(3.5)
-                .no_shrink()
-                .bg(if dev.live { GREEN } else { Color::WHITE.with_alpha(0.28) });
-            let ctrl_btn = row()
-                .id(ctrl_id)
-                .px(13.0)
-                .py(7.0)
-                .radius(999.0)
-                .bg(if steering {
-                    Color::WHITE
-                } else if dev.live && dev.remote_control {
-                    Color::WHITE.with_alpha(0.12 + 0.08 * ch)
-                } else {
-                    Color::WHITE.with_alpha(0.05)
-                })
-                .child(text(
-                    if steering { "Controlling" } else { "Control" },
-                    bold(12.0, if steering { Color::BLACK } else if dev.live && dev.remote_control { TEXT } else { TEXT_SECONDARY }),
-                ));
-            let row_el = row()
-                .w_full()
-                .px(14.0)
-                .py(11.0)
-                .gap(12.0)
-                .radius(20.0)
-                .bg(Color::WHITE.with_alpha(0.04 * dh))
-                .child(light_badge(if dev.kind == "desktop" { "expand" } else { "swap" }))
-                .child(
-                    col()
-                        .id(det_id)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(text(dev.name.clone(), bold(14.0, TEXT).lines(1)))
-                        .child(row().gap(6.0).align_center().child(dot).child(text(crate::i18n::tr(status_txt.into()), font(12.0, TEXT_SECONDARY).lines(1)))),
-                )
-                .child(ctrl_btn)
-                .child(
-                    row()
-                        .id(det_id)
-                        .size(30.0, 30.0)
-                        .radius(15.0)
-                        .center()
-                        .bg(Color::WHITE.with_alpha(0.06 * dh))
-                        .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                );
-            group = group.child(row_el);
-        }
-        list_section = list_section.child(section_title("my cool device")).child(group);
+    if devices.is_empty() {
+        let words = if shell.phone { "Your PC and this phone can share music, playlists and the player over your Wi-Fi." } else { "Your phone and this PC can share music, playlists and the player over your Wi-Fi." };
+        list_section = list_section.child(text(words, font(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 10.0, 0.0));
+    }
+    for (idx, dev) in devices.iter().enumerate() {
+        let steering = remote_id.as_deref() == Some(dev.id.as_str());
+        let status = match (dev.live, dev.file_count) {
+            (true, n) if n > 0 => format!("Live · {n} files"),
+            (true, _) => "Live on Wi-Fi".to_string(),
+            _ => "Offline".to_string(),
+        };
+        let can = steering || (dev.live && dev.remote_control);
+        let control = action_pill(ui, id_at("dev-ctrl", idx), if steering { "Controlling" } else { "Control" }, false, steering).opacity(if can { 1.0 } else { 0.4 });
+        list_section = list_section.child(list_row(ui, id_at("dev-detail", idx), Some(device_glyph(&dev.kind)), dev.name.clone(), Some(crate::i18n::tr(status.into()).into_owned().into()), Some(control)));
     }
     // once a phone has handed over its backup cloud, a line says the two keep in step through it while apart
     if let Some(cloud) = state.as_ref().and_then(|s| s.cloud.clone()) {
-        list_section = list_section.child(text(cloud, font(13.0, TEXT_SECONDARY).line_height(1.4)).margin(10.0, 0.0, 0.0, 8.0));
+        list_section = list_section.child(text(cloud, font(15.0, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0));
     }
 
-    let add_id = id("dev-open-add");
-    let ah = hover(ui, add_id);
-    let add_btn = row()
-        .id(add_id)
-        .w_full()
-        .h(56.0)
-        .radius(22.0)
-        .center()
-        .gap(9.0)
-        .margin(12.0, 0.0, 0.0, 0.0)
-        .bg(Color::WHITE.with_alpha(0.04 + 0.06 * ah))
-        .stroke(1.25, Color::WHITE.with_alpha(0.18 + 0.14 * ah))
-        .child(icon("plus", 16.0, TEXT))
-        .child(text("Add more devices here", bold(14.0, TEXT)));
+    let add_btn = list_row(ui, id("dev-open-add"), Some("plus"), "Connect another device", None, None);
+    let speakers = list_row(ui, id("dev-speakers"), Some("speaker"), "Speakers and TVs", None, None);
+    if ui.clicked(id("dev-speakers")) {
+        if shell.current.is_some() {
+            super::sheet::open_output(shell, id("dev-speakers"));
+        } else {
+            shell.toast("Play a song first, then pick where it plays.".into());
+        }
+    }
 
     // the device's name and whether it shares local files
     let (name_field, _, name_submitted) = text_field(
@@ -230,9 +158,6 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         TextFieldOpts {
             placeholder: &computer_name,
             max_len: 40,
-            height: 36.0,
-            radius: 18.0,
-            font_size: 13.0,
             ..TextFieldOpts::default()
         },
     );
@@ -242,14 +167,8 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         *dirty = true;
         shell.toast("Updated device name.".into());
     }
-    let name_row = row()
-        .w_full()
-        .px(14.0)
-        .py(10.0)
-        .gap(10.0)
-        .align_center()
-        .child(text(if shell.phone { "This phone" } else { "This computer" }, bold(13.5, TEXT)).w(110.0).no_shrink())
-        .child(div().grow(1.0).min_w(0.0).child(name_field))
+    let name_row = row().w_full().gap(10.0).align_end()
+        .child(named("This device is called", name_field).w(0.0).grow(1.0))
         .child_if(name_changed, || action_pill(ui, id("dev-name-save"), "Save", false, true));
 
     let (share_row, flip_share) = toggle_row(ui, id("dev-share-local"), Some("music"), "Share local files", shell.settings.share_local_files);
@@ -259,18 +178,50 @@ fn render_main<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     }
 
     let note_el = shell.settings_ui.devices.pair_note.as_ref().map(|(msg, err)| {
-        text(crate::i18n::tr(msg.clone().into()), font(12.5, if *err { RED } else { GREEN })).margin(8.0, 0.0, 0.0, 8.0)
+        text(crate::i18n::tr(msg.clone().into()), font(15.0, if *err { RED } else { TEXT_SECONDARY })).margin(8.0, 0.0, 0.0, 8.0)
     });
 
     col()
         .w_full()
-        .child(page_title("Device integration"))
-        .child(hero)
+        .child(page_title("Devices"))
         .child(list_section)
         .child(add_btn)
+        .child(speakers)
         .child_opt(note_el)
-        .child(section_title("Options"))
-        .child(card_group().child(name_row).child(row_divider()).child(share_row))
+        .child(name_row)
+        .child(div().h(14.0))
+        .child(share_row)
+}
+
+fn device_glyph(kind: &str) -> &'static str {
+    match kind {
+        "desktop" => "computer",
+        "tv" => "tv",
+        _ => "phone",
+    }
+}
+
+// rings going out over the wi-fi while it looks for other devices
+fn ripples<'a>(ui: &mut Ui, moving: bool) -> El<'a> {
+    let time = if moving { ui.time() } else { 0.0 };
+    if moving {
+        ui.keep_moving();
+    }
+    paint(move |p, r| {
+        let figure = super::moth::colours(p.scene).figure;
+        let c = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        p.scene.push_clip(r, 0.0);
+        for k in 0..5 {
+            let q = (time * 0.22 + k as f32 / 5.0).fract();
+            let ring = 18.0 + q * (r.w * 0.42).min(230.0);
+            p.scene.stroke(Rect::new(c.0 - ring, c.1 - ring, ring * 2.0, ring * 2.0), ring, 1.4, figure.with_alpha(0.6 * (1.0 - q)));
+        }
+        p.scene.pop_clip();
+        p.scene.fill(Rect::new(c.0 - 9.0, c.1 - 9.0, 18.0, 18.0), 9.0, figure);
+    })
+    .w_full()
+    .h(150.0)
+    .margin(8.0, 0.0, 0.0, 0.0)
 }
 
 fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -279,65 +230,22 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let nearby = state.as_ref().map(|s| s.nearby.clone()).unwrap_or_default();
     let anim = animations_enabled(&shell.settings);
 
-    // the pairing code with its barcode
-    let code_block = if let Some(p) = &pairing {
-        let spaced = if p.code.len() == 6 {
-            format!("{} {}", &p.code[..3], &p.code[3..])
-        } else {
-            p.code.clone()
-        };
-        let code_for_bars = p.code.clone();
-        let bars = paint(move |painter: &mut Painter<'_>, r: Rect| draw_barcode(painter, r, &code_for_bars)).w(240.0).h(26.0);
-        let addr_caption = match &p.address {
-            Some(ip) => format!("{}  ·  {}:{}", p.name, ip, p.port),
-            None => format!("{}  ·  port {}", p.name, p.port),
-        };
-        col()
-            .w_full()
-            .pad(18.0, 20.0, 18.0, 20.0)
-            .gap(8.0)
-            .radius(26.0)
-            .bg(FIELD_BG)
-            .child(text("Enter this code on your other device", font(12.5, TEXT_SECONDARY)))
-            .child(text(spaced, bold(38.0, TEXT).tracking(0.18)))
-            .child(bars)
-            .child(text(addr_caption, font(11.0, Color::WHITE.with_alpha(0.55))))
-    } else {
-        col()
-            .w_full()
-            .p(20.0)
-            .radius(26.0)
-            .bg(FIELD_BG)
-            .child(text("Opening pairing window...", font(13.5, TEXT_SECONDARY)))
+    // the code to type on the other device, a number to a line
+    let code_block = match &pairing {
+        Some(p) => {
+            let mut code = row().w_full().gap(9.0).justify_center().margin(18.0, 0.0, 14.0, 0.0);
+            for digit in p.code.chars() {
+                code = code.child(row().w(0.0).grow(1.0).max_w(60.0).h(74.0).center().child(text_raw(digit.to_string(), title(33.0, TEXT))).child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(ACCENT)));
+            }
+            let place = p.address.as_ref().map_or_else(|| format!("{} · port {}", p.name, p.port), |ip| format!("{} · {ip}:{}", p.name, p.port));
+            col().w_full().child(code).child(text_raw(place, font(14.5, TEXT_SECONDARY).align(crate::gfx::Align::Center)).w_full())
+        }
+        None => col().w_full().child(text("Opening pairing window...", font(15.5, TEXT_SECONDARY))),
     };
-
-    // looking-for-devices banner with 3 pulsing dots matching .dev-looking & .dev-dots
-    let t = ui.time();
-    let dots = row().gap(5.0).children((0..3).map(|k| {
-        let alpha = if !anim {
-            0.6
-        } else {
-            let phase = ((t / 1.2) + k as f32 * 0.333).fract();
-            if phase < 0.33 { 0.92 } else { 0.25 }
-        };
-        div().size(6.0, 6.0).radius(3.0).bg(Color::WHITE.with_alpha(alpha))
-    }));
-    if anim {
-        ui.keep_moving();
-    }
-
-    let looking = row()
-        .w_full()
-        .pad(15.0, 18.0, 15.0, 18.0)
-        .gap(12.0)
-        .radius(22.0)
-        .bg(FIELD_BG)
-        .margin(14.0, 0.0, 10.0, 0.0)
-        .child(text("Looking for devices on your Wi-Fi", bold(13.5, TEXT)).grow(1.0).min_w(0.0))
-        .child(dots);
+    let looking = col().w_full().child(ripples(ui, anim)).child(text("Looking for devices on your Wi-Fi", font(15.5, TEXT_SECONDARY).align(crate::gfx::Align::Center)).w_full().margin(0.0, 0.0, 16.0, 0.0));
 
     // discovered nearby peers in pairing mode
-    let mut peers_col = col().w_full().gap(8.0);
+    let mut peers_col = col().w_full();
     for (idx, peer) in nearby.iter().enumerate() {
         let code_entry = shell.settings_ui.devices.peer_codes.entry(peer.id.clone()).or_default();
         let (code_el, _, sub) = text_field(
@@ -348,10 +256,6 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 placeholder: "6-digit code",
                 max_len: 6,
                 digits_only: true,
-                height: 36.0,
-                radius: 18.0,
-                font_size: 14.0,
-                tracking: 0.12,
                 ..TextFieldOpts::default()
             },
         );
@@ -361,25 +265,8 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             shell.settings_ui.devices.pair_note = Some((format!("Pairing with {}...", peer.name), false));
             shell.backend.link_pair(Some(peer.id.clone()), None, code_now);
         }
-        peers_col = peers_col.child(
-            row()
-                .w_full()
-                .pad(12.0, 14.0, 12.0, 14.0)
-                .gap(10.0)
-                .radius(22.0)
-                .bg(Color::hex(0x1f1f1f))
-                .child(light_badge("swap"))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(peer.name.clone(), bold(14.0, TEXT).lines(1)))
-                        .child(text(format!("{}:{}", peer.host, peer.port), font(11.5, TEXT_SECONDARY))),
-                )
-                .child(div().w(122.0).no_shrink().child(code_el))
-                .child(action_pill(ui, pair_btn_id, "Pair", false, true)),
-        );
+        let entry = row().gap(10.0).no_shrink().child(div().w(112.0).no_shrink().child(code_el)).child(action_pill(ui, pair_btn_id, "Pair", false, true));
+        peers_col = peers_col.child(list_row(ui, id_at("dev-peer", idx), Some("phone"), peer.name.clone(), Some(crate::i18n::tr_str("Found on your Wi-Fi").into()), Some(entry)));
     }
 
     // manual link-by-address toggle and form (pre-filled with Wi-Fi / hotspot gateway if found)
@@ -391,18 +278,7 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             }
         }
     }
-    let addr_btn_id = id("dev-toggle-addr");
-    let th = hover(ui, addr_btn_id);
-    let addr_toggle = row()
-        .id(addr_btn_id)
-        .self_start()
-        .py(8.0)
-        .px(4.0)
-        .margin(6.0, 0.0, 0.0, 0.0)
-        .child(text(
-            if shell.settings_ui.devices.show_address_form { "Hide manual address" } else { "Link by IP address instead" },
-            bold(13.0, Color::WHITE.with_alpha(0.62 + 0.35 * th)),
-        ));
+    let addr_toggle = list_row(ui, id("dev-toggle-addr"), Some("link"), if shell.settings_ui.devices.show_address_form { "Hide the address" } else { "Type its address instead" }, None, None);
 
     let addr_form = if shell.settings_ui.devices.show_address_form {
         let (addr_el, _, sub1) = text_field(
@@ -412,9 +288,6 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             TextFieldOpts {
                 placeholder: "192.168.1.42:47802",
                 max_len: 64,
-                height: 40.0,
-                radius: 20.0,
-                font_size: 13.5,
                 ..TextFieldOpts::default()
             },
         );
@@ -426,10 +299,6 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 placeholder: "Code",
                 max_len: 6,
                 digits_only: true,
-                height: 40.0,
-                radius: 20.0,
-                font_size: 14.0,
-                tracking: 0.1,
                 ..TextFieldOpts::default()
             },
         );
@@ -457,13 +326,14 @@ fn render_add<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     };
 
     let note_el = shell.settings_ui.devices.pair_note.as_ref().map(|(msg, err)| {
-        text(crate::i18n::tr(msg.clone().into()), font(12.5, if *err { RED } else { TEXT_SECONDARY })).margin(10.0, 0.0, 0.0, 4.0)
+        text(crate::i18n::tr(msg.clone().into()), font(15.0, if *err { RED } else { TEXT_SECONDARY })).margin(10.0, 0.0, 0.0, 4.0)
     });
 
     col()
         .w_full()
-        .child(back_button(ui, id("dev-back"), "Device integration"))
-        .child(page_title("Add a device"))
+        .child(back_button(ui, id("dev-back")))
+        .child(page_title("Connect a device"))
+        .child(text("Open Hummoth on the other one, on the same Wi-Fi, and type this code there.", font(16.0, TEXT_SECONDARY)))
         .child(code_block)
         .child(looking)
         .child(peers_col)
@@ -476,7 +346,7 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     let state = shell.link_state.clone();
     let Some(dev): Option<DeviceView> = state.as_ref().and_then(|s| s.devices.iter().find(|d| d.id == dev_id).cloned()) else {
         shell.settings_ui.devices.reset_sub();
-        return col().child(text("Device not found.", font(13.0, TEXT_SECONDARY)));
+        return col().child(text("Device not found.", font(15.5, TEXT_SECONDARY)));
     };
     let steering = state.as_ref().and_then(|s| s.remote.as_ref()).is_some_and(|r| r.id == dev.id);
 
@@ -535,84 +405,33 @@ fn render_detail<'a>(shell: &mut Shell, ui: &mut Ui, dev_id: &str) -> El<'a> {
     };
     let sync_line = dev.sync.as_ref().and_then(|s| s.message.clone().or_else(|| Some(format!("Sync: {}", s.phase))));
 
-    let unlink_block = if shell.settings_ui.devices.confirm_unlink.as_deref() == Some(dev.id.as_str()) {
-        row()
-            .w_full()
-            .p(14.0)
-            .gap(10.0)
-            .align_center()
-            .child(text(crate::i18n::tr(format!("Unlink {}?", dev.name).into()), bold(13.5, TEXT)).grow(1.0))
-            .child(action_pill(ui, id("devd-unlink-cancel"), "Cancel", false, false))
-            .child(action_pill(ui, id("devd-unlink-yes"), "Unlink", true, false))
+    let unlink = if shell.settings_ui.devices.confirm_unlink.as_deref() == Some(dev.id.as_str()) {
+        let answers = row().gap(8.0).no_shrink().child(action_pill(ui, id("devd-unlink-cancel"), "Cancel", false, false)).child(action_pill(ui, id("devd-unlink-yes"), "Disconnect", true, false));
+        list_row(ui, id("devd-unlink-row"), Some("trash"), "Sure?", None, Some(answers))
     } else {
-        row().w_full().p(10.0).child(action_pill(ui, id("devd-unlink-ask"), "Unlink device", true, false))
+        list_row(ui, id("devd-unlink-ask"), Some("trash"), "Disconnect this device", None, None)
     };
+    let status = crate::i18n::tr(status_line.into()).into_owned();
 
     col()
         .w_full()
-        .child(back_button(ui, id("dev-back"), "Device integration"))
-        .child(
-            col()
-                .w_full()
-                .align_center()
-                .gap(6.0)
-                .margin(4.0, 0.0, 18.0, 0.0)
-                .child(row().size(56.0, 56.0).radius(28.0).center().bg(FIELD_BG).child(icon("swap", 24.0, TEXT)))
-                .child(text(dev.name.clone(), bold(20.0, TEXT)))
-                .child(text(crate::i18n::tr(status_line.into()), font(13.0, if dev.live { GREEN } else { TEXT_SECONDARY }))),
-        )
+        .child(back_button(ui, id("dev-back")))
+        .child(text_raw(dev.name.clone(), title(32.0, TEXT).lines(2)))
+        .child(text_raw(sync_line.map_or(status.clone(), |s| format!("{status}. {s}")), font(16.0, TEXT_SECONDARY)).margin(6.0, 0.0, 18.0, 0.0))
         .child(
             row()
                 .w_full()
                 .wrap()
-                .gap(10.0)
+                .gap(8.0)
                 .margin(0.0, 0.0, 14.0, 0.0)
-                .child(action_pill(ui, id("devd-ctrl"), if steering { "Stop controlling" } else { "Control playback" }, false, !steering))
-                .child_if(dev.live && dev.remote_control && dev.kind != "tv", || action_pill(ui, id("devd-take-over"), "Bring playback here", false, false))
+                .child(action_pill(ui, id("devd-ctrl"), if steering { "Stop controlling" } else { "Control it" }, false, !steering))
+                .child_if(dev.live && dev.remote_control && dev.kind != "tv", || action_pill(ui, id("devd-take-over"), "Bring the music here", false, false))
                 .child(action_pill(ui, id("devd-sync"), "Sync library", false, false))
                 .child(action_pill(ui, id("devd-sync-profile"), "Sync profile", false, false)),
         )
-        .child_opt(sync_line.map(|s| text(s, font(12.0, TEXT_SECONDARY)).margin(0.0, 0.0, 10.0, 6.0)))
-        .child(section_title("Permissions"))
-        .child(card_group().child(r_rc).child(row_divider()).child(r_ac).child(row_divider()).child(r_ml).child(row_divider()).child(r_sl))
-        .child(section_title("Danger zone"))
-        .child(card_group().child(unlink_block))
-}
-
-// the laptop, wave and phone drawing in the hero card
-fn draw_hero_graphic(p: &mut Painter<'_>, r: Rect) {
-    let cy = r.y + r.h * 0.5;
-    let lx = r.x + 12.0;
-    // laptop screen + base
-    p.scene.stroke(Rect::new(lx, cy - 18.0, 48.0, 30.0), 5.0, 2.0, Color::WHITE.with_alpha(0.88));
-    p.scene.fill(Rect::new(lx - 6.0, cy + 14.0, 60.0, 3.5), 1.75, Color::WHITE.with_alpha(0.88));
-    // link dots between devices
-    for k in 0..3 {
-        let dx = lx + 64.0 + k as f32 * 10.0;
-        p.scene.fill(Rect::new(dx, cy - 2.0, 4.0, 4.0), 2.0, Color::WHITE.with_alpha(0.45 + 0.2 * k as f32));
-    }
-    // phone silhouette
-    let px = lx + 104.0;
-    p.scene.stroke(Rect::new(px, cy - 21.0, 26.0, 42.0), 6.0, 2.0, Color::WHITE.with_alpha(0.92));
-    p.scene.fill(Rect::new(px + 9.0, cy + 15.0, 8.0, 2.0), 1.0, Color::WHITE.with_alpha(0.6));
-}
-
-// a barcode strip worked out from the 6 digit pairing code, so the same code always draws the same bars
-fn draw_barcode(p: &mut Painter<'_>, r: Rect, code: &str) {
-    let mut seed: u32 = 0x811c9dc5;
-    for b in code.bytes() {
-        seed ^= b as u32;
-        seed = seed.wrapping_mul(0x01000193);
-    }
-    let mut x = r.x;
-    let end = r.x + r.w;
-    while x < end - 2.0 {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        let w = (1.5 + (seed % 3) as f32 * 1.4).min(end - x);
-        let gap = 2.0 + ((seed >> 4) % 3) as f32 * 1.3;
-        p.scene.fill(Rect::new(x, r.y, w, r.h), 1.0, Color::WHITE.with_alpha(0.85));
-        x += w + gap;
-    }
+        .child(r_rc)
+        .child(r_ac)
+        .child(r_ml)
+        .child(r_sl)
+        .child(unlink)
 }

@@ -1,27 +1,19 @@
 // the phone's create and edit playlist sheet (CreatePlaylistDialog.kt, PlaylistForm.kt), a carousel of covers, then the title and what it's about
 
-use super::settings_prefs::blur_enabled;
-use super::sheet::{centred, panel, scrim, TILE};
+use super::sheet::{centred, fit, panel, scrim, PAD, WIDTH};
 use super::Shell;
 use crate::backend::{CoverPick, PlaylistEdit};
-use crate::gfx::{Color, Scene, TextSystem};
+use crate::gfx::{Scene, TextSystem};
 use crate::pages::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
 use crate::pages::library::parse_cover_choice;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::theme::{font, title, ACCENT, LINE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, Curve, Ui};
-use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
+use crate::widgets::{go, hover, icon_button, named, text_field, TextFieldOpts};
 use mochy_core::youtube::models::SongItem;
 use std::path::PathBuf;
 
-const WIDTH: f32 = 400.0;
-const PAD: f32 = 18.0;
-const HEAD_H: f32 = 36.0;
 const CARD: f32 = 176.0;
 const CARD_GAP: f32 = 14.0;
-const LABEL_H: f32 = 16.0;
-const FIELD_H: f32 = 44.0;
-const BUTTON_H: f32 = 46.0;
-const HEIGHT: f32 = PAD * 2.0 + HEAD_H + 14.0 + CARD + 18.0 + (LABEL_H + 6.0 + FIELD_H) * 2.0 + 14.0 + 18.0 + BUTTON_H;
 
 // the phone's name for a playlist that hasn't got one yet, drawn on the style covers
 const UNTITLED: &str = "My playlist";
@@ -140,8 +132,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.playlist_form.touched = true;
     }
 
-    let (name_field, _, name_done) = text_field(ui, id("pf-name"), &mut shell.playlist_form.name, TextFieldOpts { placeholder: "Name your playlist", max_len: 60, height: FIELD_H, radius: 16.0, ..TextFieldOpts::default() });
-    let (about_field, _, about_done) = text_field(ui, id("pf-about"), &mut shell.playlist_form.description, TextFieldOpts { placeholder: "What is it about?", max_len: 200, height: FIELD_H, radius: 16.0, ..TextFieldOpts::default() });
+    let (name_field, _, name_done) = text_field(ui, id("pf-name"), &mut shell.playlist_form.name, TextFieldOpts { placeholder: "Name your playlist", max_len: 60, ..TextFieldOpts::default() });
+    let (about_field, _, about_done) = text_field(ui, id("pf-about"), &mut shell.playlist_form.description, TextFieldOpts { placeholder: "What is it about?", max_len: 200, ..TextFieldOpts::default() });
     let ready = !shell.playlist_form.name.trim().is_empty();
     if ready && (name_done || about_done || ui.clicked(id("pf-save"))) {
         submit(shell);
@@ -149,12 +141,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 
     // everything the cards borrow, copied out so the form can be read while the cards are built
     let form = &shell.playlist_form;
-    let title = if form.name.trim().is_empty() { UNTITLED.to_string() } else { form.name.trim().to_string() };
+    let named_title = if form.name.trim().is_empty() { UNTITLED.to_string() } else { form.name.trim().to_string() };
     let (seed, artwork_url, card, editing) = (form.id.clone(), form.artwork.clone(), form.card, form.editing);
     let picture = form.picture.as_ref().map(|p| p.to_string_lossy().into_owned()).or_else(|| form.existing_picture.clone());
 
     scrim(ui, scene, text_system, id("pf-scrim"), open, w, h);
-    let rect = centred(shell, ui, w, h, WIDTH, HEIGHT);
+    let tall = fit(ui, id("pf-body"), open, 560.0) + PAD * 2.0;
+    let rect = centred(shell, ui, w, h, WIDTH, tall);
     let strip_w = rect.w - PAD * 2.0;
     let slide = ui.anim(id("pf-slide"), strip_w * 0.5 - CARD * 0.5 - card as f32 * (CARD + CARD_GAP), 0.32, Curve::Ios);
     let mut covers = shell.covers(scale);
@@ -170,45 +163,24 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
                 .radius(18.0)
                 .center()
                 .gap(10.0)
-                .bg(TILE)
-                .stroke(1.5, Color::WHITE.with_alpha(0.16))
-                .child(row().size(44.0, 44.0).radius(22.0).center().bg(Color::WHITE.with_alpha(0.12)).child(icon("plus", 17.0, TEXT)))
-                .child(text("Your own picture", font(12.5, TEXT_SECONDARY))),
-            (i, _) => artwork::artwork(&mut covers, Art::Generated { style: CoverStyle::ALL[i - 1], title: &title, seed: &seed, artwork: artwork_url.as_deref() }, Shape::Rounded(18.0), CARD, CARD),
+                .stroke(1.0, LINE)
+                .child(icon("plus", 26.0, ACCENT))
+                .child(text("Your own picture", font(15.0, TEXT_SECONDARY))),
+            (i, _) => artwork::artwork(&mut covers, Art::Generated { style: CoverStyle::ALL[i - 1], title: &named_title, seed: &seed, artwork: artwork_url.as_deref() }, Shape::Rounded(18.0), CARD, CARD),
         };
         strip = strip.child(div().id(me).size(CARD, CARD).no_shrink().scale(0.86 + 0.14 * focus + 0.02 * lit).opacity(0.5 + 0.5 * focus).child(face));
     }
     drop(covers);
 
-    let label = |words: &'static str| text(words, bold(12.5, TEXT_SECONDARY)).h(LABEL_H).margin(0.0, 0.0, 6.0, 4.0);
-    let close = id("pf-close");
-    let close_lit = hover(ui, close);
-    let head = row()
-        .h(HEAD_H)
-        .align_center()
-        .justify_between()
-        .child(text(if editing { "Edit playlist" } else { "New playlist" }, bold(17.0, TEXT)))
-        .child(row().id(close).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * close_lit)).child(icon("close", 13.0, TEXT)));
-    let save = id("pf-save");
-    let save_lit = if ready { hover(ui, save) } else { 0.0 };
-    let press = bounce(ui, save, 1.0, 0.97);
-    let button = row()
-        .id(save)
-        .h(BUTTON_H)
-        .radius(BUTTON_H / 2.0)
-        .center()
-        .bg(if ready { Color::WHITE.with_alpha(0.9 + 0.1 * save_lit) } else { TILE })
-        .scale(press)
-        .child(text(if editing { "Save" } else { "Create playlist" }, bold(14.0, if ready { Color::BLACK } else { Color::WHITE.with_alpha(0.4) })));
     let body = col()
+        .id(id("pf-body"))
         .w_full()
-        .child(head)
-        .child(div().h(CARD).margin(14.0, 0.0, 18.0, 0.0).clip().child(strip))
-        .child(label("Playlist title"))
-        .child(name_field)
-        .child(label("Description").margin(14.0, 0.0, 6.0, 4.0))
-        .child(about_field)
-        .child(div().h(18.0))
-        .child(button);
-    ui.render(scene, text_system, panel(id("pf-panel"), open, 0.0, rect.w, rect.h, PAD, blur_enabled(&shell.settings)).child(body), rect);
+        .no_shrink()
+        .child(row().h(44.0).justify_between().margin(-8.0, -10.0, 0.0, 0.0).child(text(if editing { "Edit playlist" } else { "New playlist" }, title(19.0, TEXT))).child(icon_button(ui, id("pf-close"), "close", (20.0, 20.0), 44.0, 1.0)))
+        .child(div().h(CARD + 8.0).margin(10.0, 0.0, 0.0, 0.0).no_shrink().child(strip))
+        .child(named("Name", name_field))
+        .child(named("What it's about", about_field))
+        .child(go(ui, id("pf-save"), if editing { "Save" } else { "Create playlist" }, ready).w_full().margin(26.0, 0.0, 0.0, 0.0).opacity(if ready { 1.0 } else { 0.5 }));
+    let inner = col().scroll_y(id("pf-scroll")).no_scrollbar().w_full().grow(1.0).min_h(0.0).child(body);
+    ui.render(scene, text_system, panel(shell, id("pf-panel"), open, rect, PAD).child(inner), rect);
 }

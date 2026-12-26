@@ -1,29 +1,29 @@
 // the sheet every menu shares, the phone's song menu look (YouTubeSongMenu.kt), big cards up top and groups of rows under, rising from the button or pointer that opened it
 
-use super::settings_prefs::{animated_covers_enabled, blur_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
+use super::settings_prefs::{animated_covers_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
 use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{bold, font, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, PANEL as THEME_PANEL, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, title, ACCENT, LINE, PANEL as THEME_PANEL, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+use crate::widgets::{bounce, hover, icon_button, slider, word_button};
 use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
 use serde_json::json;
 
 pub(super) const PANEL: Color = THEME_PANEL;
 pub(super) const TILE: Color = SURFACE;
-pub(super) const TILE_LIT: Color = SURFACE_HOVER;
 const DANGER: Color = Color::hex(0xff8a80);
 
 // fixed sizes, so the panel's height is known before it's laid out and it can sit right on its button
-const WIDTH: f32 = 290.0;
-const PAD: f32 = 10.0;
+pub(super) const WIDTH: f32 = 460.0;
+pub(super) const PAD: f32 = 24.0;
 const GAP: f32 = 8.0;
-const CARD_H: f32 = 74.0;
-const ROW_H: f32 = 40.0;
-const HEAD_H: f32 = 40.0;
-const NOTE_H: f32 = 40.0;
+pub(super) const ROW_H: f32 = 54.0;
+const HEAD_H: f32 = 44.0;
+const NOTE_H: f32 = 48.0;
+// a menu opened by a right click sits at the pointer, and is a little smaller there
+const MENU_W: f32 = 330.0;
 
 // what a sheet is about
 #[derive(Clone, Debug)]
@@ -44,7 +44,6 @@ enum Act {
     Together,
     Dj,
     SharePicture,
-    ShareLyrics,
     ImportLyrics,
     Download,
     PlayNext,
@@ -76,6 +75,7 @@ enum Act {
     Repeat,
     Speed,
     Translation,
+    KeepBit,
 }
 
 // one card or row, what it does, its icon and its words
@@ -90,7 +90,6 @@ pub(super) enum Page {
     Playlists,
     Delete,
     SongDetails,
-    AboutSong,
     AboutSource,
     StreamInfo,
     SleepTimer,
@@ -98,6 +97,8 @@ pub(super) enum Page {
     Repeat,
     Speed,
     Translation,
+    // a picture of the song or one of its lines, looked at before it's saved
+    Picture,
 }
 
 // what to do with a list of songs once they're here
@@ -153,9 +154,8 @@ impl SheetState {
             return false;
         }
         match self.page {
-            Page::AboutSource => self.page = Page::AboutSong,
-            Page::AboutSong | Page::StreamInfo => self.page = Page::SongDetails,
-            Page::SongDetails | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation if self.return_to_actions => self.page = Page::Actions,
+            Page::AboutSource => self.page = Page::SongDetails,
+            Page::SongDetails | Page::StreamInfo | Page::Picture | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation if self.return_to_actions => self.page = Page::Actions,
             Page::Playlists | Page::Delete => self.page = Page::Actions,
             _ => self.open = false,
         }
@@ -172,6 +172,31 @@ pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f3
     s.return_to_actions = true;
     s.anchor = anchor;
     s.at = at;
+}
+
+// one of the menu's own pages, for a snapshot
+pub(super) fn show_page(shell: &mut Shell, page: Option<&str>) {
+    let Some(song) = shell.current.clone() else { return };
+    shell.sheet.page = match page {
+        Some("details") => Page::SongDetails,
+        Some("sound") => Page::StreamInfo,
+        Some("source") => Page::AboutSource,
+        Some("timer") => Page::SleepTimer,
+        Some("output") => Page::Output,
+        Some("speed") => Page::Speed,
+        Some("repeat") => Page::Repeat,
+        Some("translation") => Page::Translation,
+        Some("playlists") => Page::Playlists,
+        Some("line") => Page::Picture,
+        Some("picture") => Page::Picture,
+        Some("edit") => {
+            shell.sheet.close();
+            return super::marks::open_edit(shell, &song);
+        }
+        _ => return,
+    };
+    shell.picture_line = (page == Some("line")).then(|| "Quiet as a glass harbour, boats asleep in a row".into());
+    shell.song_about.prepare(&song);
 }
 
 // opens song details right over the title and artist text in the same menu panel style
@@ -201,6 +226,14 @@ pub(super) fn open_sleep_timer(shell: &mut Shell, anchor: Id) {
     s.at = None;
 }
 
+// the speakers, tvs and devices the music can play on
+pub(super) fn open_output(shell: &mut Shell, anchor: Id) {
+    let Some(song) = shell.current.clone() else { return };
+    open(shell, Target::Song { song, playlist: None, queued: None }, anchor, None);
+    shell.sheet.page = Page::Output;
+    shell.sheet.return_to_actions = false;
+}
+
 // a right click on any card or row, songs, albums, playlists and artists each get their own sheet
 pub(super) fn open_item(shell: &mut Shell, item: YTItem, anchor: Id, at: Option<(f32, f32)>) {
     let target = match item {
@@ -213,6 +246,18 @@ pub(super) fn open_item(shell: &mut Shell, item: YTItem, anchor: Id, at: Option<
         },
     };
     open(shell, target, anchor, at);
+}
+
+// the album or playlist whose page is open
+pub(super) fn open_list(shell: &mut Shell, list: CollectionId, anchor: Id) {
+    let Some(page) = shell.route.as_ref() else { return };
+    let (name, cover) = (page.opened.title.clone(), page.cover().map(str::to_string));
+    let artists = page.songs().first().map(|s| s.artists.clone()).unwrap_or_default();
+    let item = match list {
+        CollectionId::Album(browse_id) => YTItem::Album(AlbumItem { browse_id, playlist_id: None, title: name, artists, year: None, thumbnail: cover.unwrap_or_default(), explicit: false }),
+        CollectionId::Playlist(id) => YTItem::Playlist(PlaylistItem { id, title: name, author: None, song_count_text: None, thumbnail: cover }),
+    };
+    open_item(shell, item, anchor, None);
 }
 
 // a song in an open album or playlist, and in one of yours it can be taken out from here
@@ -263,7 +308,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                         (_, _, Some(_)) => Item(Act::ThemeSettings, "settings", "Theme settings"),
                         (_, Some("sleepTimer"), _) => Item(Act::SleepTimer, "clock", "Sleep timer"),
                         (_, Some("output"), _) => Item(Act::Output, "volume", "Device output"),
-                        (_, Some("speed"), _) if shell.steer.is_none() => Item(Act::Speed, "play", "Playback speed"),
+                        (_, Some("speed"), _) if shell.steer.is_none() => Item(Act::Speed, "speed", "Playback speed"),
                         (_, Some("lyricsTranslation"), _) => Item(Act::Translation, "lyrics", "Translate lyrics"),
                         _ => continue,
                     };
@@ -283,15 +328,12 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 if shell.theme.related_search().is_some() {
                     themed.push(Item(Act::RelatedSearch, "search", "Find live versions"));
                 }
-                if shell.sung_words().is_some() {
-                    groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture"), Item(Act::ShareLyrics, "lyrics", "Share this line as a picture")]);
-                } else {
-                    groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture")]);
-                }
+                groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture")]);
                 let mut defaults = vec![
+                    Item(Act::KeepBit, "gem", "Keep the best bit"),
                     Item(Act::Repeat, "repeat", "Repeat"),
                     Item(Act::Translation, "lyrics", "Translate lyrics"),
-                    Item(Act::SongDetails, "info", "Song details"),
+                    Item(Act::SongDetails, "info", "About this song"),
                     Item(Act::ToggleYtVideo, "play", "YouTube video"),
                     Item(Act::ToggleHqCovers, "sparkles", "High quality covers"),
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
@@ -300,7 +342,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::Dj, "graphicEq", "Hummoth DJ"),
                 ];
                 if shell.steer.is_none() {
-                    defaults.insert(1, Item(Act::Speed, "play", "Playback speed"));
+                    defaults.insert(2, Item(Act::Speed, "speed", "Playback speed"));
                 }
                 let extra = defaults.into_iter().filter(|item| !themed.iter().any(|theme| theme.0 == item.0)).collect();
                 if !themed.is_empty() {
@@ -311,7 +353,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             groups.push(vec![Item(Act::Edit, "edit", "Edit song"), Item(Act::ImportLyrics, "lyrics", "Import lyrics")]);
             // a song out of a phone or this computer is never suggested to begin with
             if song.source.is_none() && !song.artists.is_empty() {
-                groups.push(vec![Item(Act::HideSong, "mute", "Don't recommend this song"), Item(Act::BlockArtist, "close", "Block this artist")]);
+                groups.push(vec![Item(Act::HideSong, "block", "Don't recommend this song"), Item(Act::BlockArtist, "block", "Block this artist")]);
             }
             let mut take_out = Vec::new();
             if playlist.is_some() {
@@ -325,7 +367,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 groups.push(take_out);
             }
             let download = match song.source.as_deref() {
-                Some(s) if s.starts_with("link:") => "Copy to this computer",
+                Some(s) if s.starts_with("link:") => "Copy to this device",
                 _ => "Download",
             };
             ([Item(Act::Download, "download", download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
@@ -342,7 +384,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             let mut groups = vec![lists.to_vec()];
             if *editable {
                 let pinned = shell.library.snapshot().is_some_and(|s| s.playlists.iter().any(|p| p.id == *id && p.is_pinned));
-                groups.push(vec![Item(Act::Edit, "list", "Edit"), Item(Act::Pin, "pin", if pinned { "Unpin" } else { "Pin" }), Item(Act::Delete, "close", "Delete")]);
+                groups.push(vec![Item(Act::Edit, "edit", "Edit"), Item(Act::Pin, "pin", if pinned { "Unpin" } else { "Pin" }), Item(Act::Delete, "trash", "Delete")]);
             } else if let Some(shown) = shell.library.snapshot().and_then(|s| s.device_playlists.iter().find(|p| p.id == *id).map(|p| p.in_my_playlists)) {
                 // a device's playlist can't be changed here, but it can sit among your own
                 groups.push(vec![if shown {
@@ -397,7 +439,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         Page::Actions => action_clicks(shell, ui, target),
         Page::Playlists => playlist_clicks(shell, ui, target),
         Page::Delete => delete_clicks(shell, ui, target),
-        page @ (Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo) => {
+        page @ (Page::SongDetails | Page::AboutSource | Page::StreamInfo) => {
             if let Target::Song { song, .. } = target {
                 super::song_details::clicks(shell, ui, page, &song);
             }
@@ -405,6 +447,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         Page::SleepTimer => super::sleep_timer::clicks(shell, ui),
         Page::Output => super::play_on::clicks(shell, ui),
         Page::Repeat | Page::Speed | Page::Translation => playback_option_clicks(shell, ui),
+        Page::Picture => super::share::clicks(shell, ui),
     }
 }
 
@@ -422,10 +465,14 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         Act::Repeat => Some(Page::Repeat),
         Act::Speed => Some(Page::Speed),
         Act::Translation => Some(Page::Translation),
+        Act::SharePicture => Some(Page::Picture),
         _ => None,
     };
     if let Some(page) = next_page {
-        if page == Page::SongDetails {
+        if page == Page::Picture {
+            shell.picture_line = shell.sung_words();
+        }
+        if matches!(page, Page::SongDetails | Page::StreamInfo) {
             if let Target::Song { song, .. } = &target {
                 shell.song_about.prepare(song);
                 shell.backend.song_about(song.clone());
@@ -495,7 +542,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
                 shell.backend.save_from_device(song.clone());
                 shell.toast("Copying from the phone...".into());
             }
-            Some("local") | Some(crate::downloads::SOURCE) => shell.toast("This song is already on this computer.".into()),
+            Some("local") | Some(crate::downloads::SOURCE) => shell.toast("This song is already on this device.".into()),
             _ if crate::downloads::supported(song) => {
                 shell.backend.download_song(song.clone(), high_quality_stream(&shell.settings));
                 shell.show_downloads();
@@ -520,12 +567,11 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             }
             shell.toast("Starting a radio from this song.".into());
         }
+        (Act::KeepBit, _) => shell.open_bit(),
         (Act::Together, _) => shell.show_together(),
         (Act::Dj, Target::Song { .. }) => shell.show_dj(),
         (Act::Dj, _) => with_songs(shell, &target, Then::Dj),
         (Act::Share, _) => share(shell, &target),
-        (Act::SharePicture, _) => shell.share = Some(super::share::Share::Song),
-        (Act::ShareLyrics, _) => shell.share = shell.sung_words().map(super::share::Share::Lyrics),
         (Act::ViewAlbum, Target::Song { song, .. }) => match song.album.clone() {
             Some(album) => {
                 shell.full_open = false;
@@ -622,7 +668,7 @@ fn share(shell: &mut Shell, target: &Target) {
         },
         Target::Playlist(p) => format!("https://music.youtube.com/playlist?list={}", p.id.strip_prefix("VL").unwrap_or(&p.id)),
         Target::Artist { id, .. } => format!("https://music.youtube.com/channel/{id}"),
-        Target::Own { .. } => return shell.toast("Playlists on this computer don't have a link to share yet.".into()),
+        Target::Own { .. } => return shell.toast("Playlists made here don't have a link to share yet.".into()),
     };
     let copied = crate::system::copy_text(link);
     shell.toast(if copied { "Link copied." } else { "Couldn't copy the link. Try again in a moment." }.into());
@@ -710,53 +756,112 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     }
 }
 
-// the middle of the screen for a sheet of its own, clear of an iphone's notch and home bar, and up top while a keyboard covers the lower half
+// where a sheet goes: across the foot of a phone, up top while the keyboard covers the lower half, and the middle of a computer's window
 pub(super) fn centred(shell: &Shell, ui: &Ui, w: f32, h: f32, width: f32, height: f32) -> Rect {
-    let safe = shell.insets;
-    let width = width.min(w - 24.0);
-    let height = height.min(h - safe.top - safe.bottom - 32.0);
-    let y = if shell.phone && ui.has_focus() { safe.top + 16.0 } else { safe.top + (h - safe.top - safe.bottom - height) * 0.5 };
-    Rect::new((w - width) * 0.5, y, width, height)
+    seat(shell.phone, ui.has_focus(), shell.insets, (w, h), width, height)
 }
 
-// under its button (or the pointer) when there's room, above it otherwise, left aligned for left side anchors and right aligned for right side anchors
-pub(super) fn place(ui: &Ui, safe: super::Insets, anchor: Id, at: Option<(f32, f32)>, w: f32, h: f32, width: f32, ph: f32) -> (Rect, f32) {
-    let anchor = match at {
-        Some((x, y)) => Rect::new(x + width, y, 0.0, 0.0),
-        None => ui.rect(anchor).unwrap_or(Rect::new(w - 64.0, h - 128.0, 36.0, 36.0)),
-    };
-    let below = anchor.bottom() + 8.0 + ph <= h - safe.bottom - 16.0;
-    let y = if below { anchor.bottom() + 8.0 } else { (anchor.y - 10.0 - ph).max(safe.top + 16.0) };
-    let x = if at.is_none() && anchor.x + anchor.w * 0.5 < w * 0.5 { anchor.x } else { anchor.right() - width };
-    let rect = Rect::new(x.clamp(16.0, (w - width - 16.0).max(16.0)), y, width, ph);
-    (rect, if below { -1.0 } else { 1.0 })
-}
-
-// the sheet's own card, frosted glassmorphism on floating overlay sheets
-pub(super) fn panel<'a>(me: Id, open: f32, rise: f32, width: f32, ph: f32, pad: f32, glass: bool) -> El<'a> {
-    let mut el = col()
-        .id(me)
-        .w_full()
-        .h_full()
-        .p(pad)
-        .gap(GAP)
-        .radius(16.0)
-        .bg(if glass { GLASS_TINT } else { PANEL })
-        .stroke(1.0, BORDER_GLASS)
-        .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.45))
-        .opacity(open)
-        .scale(0.94 + 0.06 * open)
-        .offset(width * 0.03 * (1.0 - open), rise * ph * 0.04 * (1.0 - open));
-    if glass {
-        el = el.glass(GLASS_BLUR, GLASS_SATURATION);
+fn seat(phone: bool, typing: bool, safe: super::Insets, (w, h): (f32, f32), width: f32, height: f32) -> Rect {
+    if phone {
+        let height = (height + safe.bottom).min(h - safe.top - 24.0);
+        return Rect::new(0.0, if typing { safe.top + 16.0 } else { h - height }, w, height);
     }
-    el
+    let (width, height) = (width.min(w - 24.0), height.min(h - 32.0));
+    Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height)
 }
 
-// a light dim, and a click anywhere outside puts the sheet away
+// how tall a sheet has to be, going by how much was in it last frame, and it glides there when its page changes
+pub(super) fn fit(ui: &mut Ui, inside: Id, open: f32, guess: f32) -> f32 {
+    let tall = ui.rect(inside).map_or(guess, |r| r.h);
+    ui.anim(crate::ui::sub(inside, 1), tall, if open < 0.5 { 0.0 } else { 0.26 }, crate::ui::Curve::Ios)
+}
+
+// whether any sheet lies over the page, so a finger on it doesn't move what's behind
+pub(super) fn any_open(shell: &Shell) -> bool {
+    shell.sheet.open || shell.playlist_form.is_open() || shell.song_form.is_open() || shell.import_sheet.is_open() || shell.together.is_open() || shell.lyrics_menu.is_some() || shell.bits_ui.is_open()
+}
+
+// how far down a finger has to pull an open sheet to put it away
+const PULL_SHUT: f32 = 90.0;
+
+// on a phone an open sheet comes down with the finger once it's at its top, and goes away when it's let go far enough down
+pub(super) fn follow_pull(shell: &mut Shell, ui: &mut Ui) {
+    let open: [(bool, &str, &[&str]); 8] = [
+        (shell.sheet.open, "sheet-scroll", &["sheet-lists"]),
+        (shell.playlist_form.is_open(), "pf-scroll", &[]),
+        (shell.song_form.is_open(), "sf-scroll", &[]),
+        (shell.import_sheet.is_open(), "im-scroll", &["im-account-list", "im-found", "im-missing", "im-choices"]),
+        (shell.together.is_open(), "tg-body", &[]),
+        (shell.lyrics_menu.is_some(), "lm-scroll", &["lm-list"]),
+        (shell.bits_ui.is_open(), "", &[]),
+        (super::dj_page::how_open(ui), "dj-how-body", &[]),
+    ];
+    let on_top = open.iter().position(|(on, ..)| *on).filter(|_| shell.phone);
+    let (dy, dt) = (ui.input.raw_scroll_y(), ui.dt());
+    let Some(at) = on_top else {
+        // it keeps going down from where it was let go, then the next one starts fresh
+        shell.sheet_pull = if shell.sheet_pull < 0.5 { 0.0 } else { shell.sheet_pull * (-dt * 5.0).exp() };
+        return;
+    };
+    if !ui.input.touching {
+        // a finger that scrolls back up to the top only does that, the next one can pull
+        shell.sheet_rests = std::iter::once(&open[at].1).chain(open[at].2).all(|view| ui.scroll_offset(id(view)) < 1.0);
+    }
+    if ui.input.touching {
+        if shell.sheet_rests {
+            shell.sheet_pull = (shell.sheet_pull - dy).max(0.0);
+        }
+    } else if shell.sheet_pull > PULL_SHUT {
+        match at {
+            0 => shell.sheet.close(),
+            1 => shell.playlist_form.close(),
+            2 => shell.song_form.close(),
+            3 => shell.import_sheet.close(),
+            4 => shell.together.close(),
+            5 => shell.lyrics_menu = None,
+            6 => shell.bits_ui.close(),
+            _ => super::dj_page::shut_how(ui),
+        }
+        ui.blur();
+    } else if shell.sheet_pull > 0.0 {
+        shell.sheet_pull *= (-dt * 16.0).exp();
+        if shell.sheet_pull < 0.5 {
+            shell.sheet_pull = 0.0;
+        }
+    }
+    if shell.sheet_pull > 0.0 {
+        ui.keep_moving();
+    }
+}
+
+// a menu at the pointer that asked for it, turned up or to the left where there's no room
+fn at_pointer((x, y): (f32, f32), w: f32, h: f32, width: f32, height: f32) -> Rect {
+    let height = height.min(h - 32.0);
+    let y = if y + height <= h - 16.0 { y } else { (y - height).max(16.0) };
+    let x = if x + width <= w - 16.0 { x } else { x - width };
+    Rect::new(x.clamp(16.0, (w - width - 16.0).max(16.0)), y, width, height)
+}
+
+// the sheet itself, coming up from a phone's foot or settling into place on a computer
+pub(super) fn panel<'a>(shell: &Shell, me: Id, open: f32, rect: Rect, pad: f32) -> El<'a> {
+    let radius = if shell.phone { 30.0 } else { 26.0 };
+    // it runs on below a phone's screen, so its lower corners never show
+    let beyond = if shell.phone { -500.0 } else { 0.0 };
+    let back = div().absolute(Some(0.0), Some(0.0), Some(beyond), Some(0.0)).radius(radius).bg(PANEL).shadow(16.0, 60.0, Color::BLACK.with_alpha(0.5));
+    let foot = if shell.phone { shell.insets.bottom.max(pad) } else { pad };
+    let sheet = col().id(me).w_full().h_full().pad(pad, pad, foot, pad).gap(GAP).child(back);
+    if shell.phone {
+        let grip = row().absolute(Some(9.0), Some(0.0), None, Some(0.0)).h(4.0).justify_center().child(div().size(38.0, 4.0).radius(2.0).bg(TEXT.with_alpha(0.24)));
+        sheet.child(grip).offset(0.0, (rect.h + 30.0) * (1.0 - open) + shell.sheet_pull)
+    } else {
+        sheet.opacity(open).scale(0.97 + 0.03 * open).offset(0.0, 14.0 * (1.0 - open))
+    }
+}
+
+// the page goes dark behind it, and a click anywhere outside puts the sheet away
 pub(super) fn scrim(ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, me: Id, open: f32, w: f32, h: f32) {
     let full = Rect::new(0.0, 0.0, w, h);
-    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.3 * open));
+    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.66 * open));
     ui.render(scene, text_system, div().id(me).w_full().h_full(), full);
 }
 
@@ -772,56 +877,66 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let anchor = shell.sheet.anchor;
     let at = shell.sheet.at;
     scrim(ui, scene, text_system, id("sheet-scrim"), open, w, h);
-    let width = match page {
-        Page::Actions | Page::Playlists | Page::Delete => WIDTH,
-        Page::SongDetails | Page::AboutSource | Page::SleepTimer | Page::Output | Page::Repeat | Page::Speed | Page::Translation => 320.0,
-        Page::AboutSong | Page::StreamInfo => 360.0,
-    }
-    .min((w - 32.0).max(260.0));
+    let menu = at.filter(|_| !shell.phone && matches!(page, Page::Actions | Page::Playlists));
     let (body, ph) = match page {
-        Page::Actions => actions(shell, ui, &target),
+        Page::Actions => actions(shell, ui, &target, scale),
         Page::Playlists => playlists(shell, ui, &target),
         Page::Delete => confirm_delete(ui, &target),
-        Page::SongDetails | Page::AboutSong | Page::AboutSource | Page::StreamInfo => match &target {
-            Target::Song { song, .. } => super::song_details::build(shell, ui, page, song, show_back, scale),
+        Page::SongDetails | Page::AboutSource | Page::StreamInfo => match &target {
+            Target::Song { song, .. } => super::song_details::build(shell, ui, page, song, scale),
             _ => (Vec::new(), 120.0),
         },
         Page::SleepTimer => super::sleep_timer::build(shell, ui, show_back),
         Page::Output => super::play_on::build(shell, ui, show_back),
         Page::Repeat | Page::Speed | Page::Translation => playback_options(shell, ui, page),
+        Page::Picture => super::share::build(shell, ui),
     };
     let draggable = shell.theme.active() && anchor == id("fp-more");
     let handle = id("theme-sheet-handle");
     let handle_height = if draggable { 18.0 } else { 0.0 };
-    let clamped = (ph + handle_height).min((h - shell.insets.top - shell.insets.bottom - 32.0).max(240.0));
-    let (mut rect, rise) = place(ui, shell.insets, anchor, at, w, h, width, clamped);
+    let ph = fit(ui, id("sheet-body"), open, ph - PAD * 2.0) + PAD * 2.0;
+    let mut rect = match menu {
+        Some(at) => at_pointer(at, w, h, MENU_W, ph + handle_height),
+        None => centred(shell, ui, w, h, WIDTH, ph + handle_height),
+    };
     if draggable {
         let delta = ui.gesture_origin(handle).zip(ui.input.pointer)
             .map_or(0.0, |((_, from), (_, to))| (to - from).max(0.0));
         if ui.dragging(handle) { rect.y += delta.min(h * 0.6); }
         if ui.released_from(handle) && delta >= 44.0 { shell.sheet.close(); }
     }
-    let scrollable = ph + handle_height > clamped || matches!(page, Page::AboutSong | Page::StreamInfo | Page::SongDetails | Page::SleepTimer);
-    let inner = if scrollable {
-        col().scroll_y(id("sheet-scroll")).w_full().grow(1.0).min_h(0.0).gap(GAP).children(body)
-    } else {
-        col().w_full().gap(GAP).children(body)
-    };
-    let sheet = panel(id("sheet-panel"), open, rise, width, clamped, PAD, blur_enabled(&shell.settings))
+    let gap = if page == Page::Actions { 0.0 } else { GAP };
+    let inner = col().scroll_y(id("sheet-scroll")).no_scrollbar().w_full().grow(1.0).min_h(0.0).child(col().id(id("sheet-body")).w_full().no_shrink().gap(gap).children(body));
+    let sheet = panel(shell, id("sheet-panel"), open, rect, PAD)
         .child_if(draggable, || row().id(handle).w_full().h(handle_height).no_shrink().center()
             .child(div().size(32.0, 4.0).radius(2.0).bg(Color::WHITE.with_alpha(0.30))))
         .child(inner);
     ui.render(scene, text_system, sheet, rect);
 }
 
-fn actions<'a>(shell: &Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32) {
-    let (cards, groups) = layout(shell, target);
-    let rows: usize = groups.iter().map(Vec::len).sum();
-    let ph = PAD * 2.0 + CARD_H + GAP * groups.len() as f32 + ROW_H * rows as f32;
-    let mut body = vec![cards.iter().fold(row().gap(GAP), |r, item| r.child(card(ui, *item)))];
-    for group in &groups {
-        body.push(group.iter().fold(col().radius(16.0).bg(TILE).clip(), |list, item| list.child(menu_row(shell, ui, *item))));
+fn actions<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target, scale: f32) -> (Vec<El<'a>>, f32) {
+    let (first, groups) = layout(shell, target);
+    let mut body = Vec::new();
+    let mut ph = PAD * 2.0;
+    if let Target::Song { song, .. } = target {
+        let url = shell.backend.downloads.song_cover(song);
+        let art = match shell.covers(scale).get(&url, 52.0, 52.0) {
+            Some(picture) => crate::ui::image(picture).size(52.0, 52.0).radius(crate::theme::cover_corner(8.0)),
+            None => div().size(52.0, 52.0).no_shrink().radius(crate::theme::cover_corner(8.0)).bg(TILE),
+        };
+        let words = col().grow(1.0).min_w(0.0).child(crate::ui::text_raw(song.title.clone(), bold(16.0, TEXT).lines(1))).child(crate::ui::text_raw(song.artist_names(), font(14.5, TEXT_SECONDARY).lines(1)));
+        let love = id("sheet-love");
+        if ui.clicked(love) {
+            shell.love(song.clone());
+        }
+        let heart = icon_button(ui, love, if shell.liked_ids.contains(&song.id) { "heartFilled" } else { "heart" }, (23.0, 23.0), 44.0, 1.0);
+        body.push(row().h(64.0).gap(15.0).no_shrink().margin(-4.0, 0.0, 6.0, 0.0).child(art).child(words).child(heart));
+        ph += 66.0;
     }
+    let rows: Vec<Item> = first.into_iter().chain(groups.into_iter().flatten()).collect();
+    ph += ROW_H * rows.len() as f32;
+    let last = rows.len().saturating_sub(1);
+    body.extend(rows.into_iter().enumerate().map(|(i, item)| menu_row(shell, ui, item, i < last)));
     (body, ph)
 }
 
@@ -851,9 +966,7 @@ fn playback_option_clicks(shell: &mut Shell, ui: &Ui) {
         }
         Page::Speed if shell.steer.is_none() => {
             if let Some(rate) = RATES.iter().enumerate().find_map(|(i, (rate, _))| ui.clicked(id_at("speed-menu-choice", i)).then_some(*rate)) {
-                shell.player.set_playback_rate(rate);
-                set_pref(&mut shell.settings, &["playback", "speed"], json!(rate));
-                shell.backend.update_settings(shell.settings.clone());
+                set_speed(shell, rate);
             }
         }
         Page::Translation => {
@@ -870,38 +983,53 @@ fn playback_option_clicks(shell: &mut Shell, ui: &Ui) {
     }
 }
 
-fn playback_options<'a>(shell: &Shell, ui: &mut Ui, page: Page) -> (Vec<El<'a>>, f32) {
-    use super::settings::action_pill;
-    let mut options = row().wrap().gap(7.0);
-    let (title, note) = match page {
+fn set_speed(shell: &mut Shell, rate: f32) {
+    shell.player.set_playback_rate(rate);
+    set_pref(&mut shell.settings, &["playback", "speed"], json!(rate));
+    shell.backend.update_settings(shell.settings.clone());
+}
+
+fn playback_options<'a>(shell: &mut Shell, ui: &mut Ui, page: Page) -> (Vec<El<'a>>, f32) {
+    let mut options = row().wrap().gap(20.0);
+    let mut speed = None;
+    let (name, note) = match page {
         Page::Repeat => {
             for (i, mode) in REPEAT_CHOICES.into_iter().enumerate() {
-                options = options.child(action_pill(ui, id_at("repeat-menu-choice", i), super::playback::repeat_label(mode), false, shell.repeat == mode));
+                options = options.child(word_button(ui, id_at("repeat-menu-choice", i), super::playback::repeat_label(mode), shell.repeat == mode));
             }
             ("Repeat", "")
         }
         Page::Speed => {
-            for (i, (rate, label)) in RATES.into_iter().enumerate() {
-                options = options.child(action_pill(ui, id_at("speed-menu-choice", i), label, false, shell.player.playback_rate() == rate));
+            let now = shell.player.playback_rate();
+            let (pull, moved) = slider(ui, id("speed-pull"), now, 0.5, 2.0, 0.05);
+            if let Some(rate) = moved {
+                set_speed(shell, rate);
             }
-            ("Playback speed", "Changing speed also changes pitch.")
+            let said = format!("{}×", (moved.unwrap_or(now) * 100.0).round() / 100.0);
+            speed = Some(col().w_full().child(crate::ui::text_raw(said, title(44.0, TEXT))).child(pull));
+            for (i, (rate, label)) in RATES.into_iter().enumerate() {
+                options = options.child(word_button(ui, id_at("speed-menu-choice", i), label, shell.player.playback_rate() == rate));
+            }
+            ("Playback speed", "Changing the speed changes the pitch too.")
         }
         _ => {
             let translated = shell.translated_lyrics.as_ref();
-            options = options.child(action_pill(ui, id("translation-original"), "Original", false, translated.is_none()));
+            options = options.child(word_button(ui, id("translation-original"), "Original", translated.is_none()));
             for (i, (code, label)) in LANGUAGES.into_iter().enumerate() {
                 let selected = translated.is_some_and(|(language, _)| *language == code);
-                options = options.child(action_pill(ui, id_at("translation-language", i), label, false, selected));
+                options = options.child(word_button(ui, id_at("translation-language", i), label, selected));
             }
             let loading = translated.is_some_and(|(_, lyrics)| matches!(lyrics, super::LyricsState::Finding));
-            ("Translate lyrics", if loading { "Loading translated captions…" } else { "Uses available YouTube captions for this song." })
+            ("Translate lyrics", if loading { "Loading translated captions…" } else { "Uses the YouTube captions this song has." })
         }
     };
-    let mut body = vec![head(ui, title), options];
+    let mut body = vec![head(ui, name)];
+    body.extend(speed);
+    body.push(options);
     if !note.is_empty() {
-        body.push(text(note, font(13.0, TEXT_SECONDARY)));
+        body.push(text(note, font(15.0, TEXT_SECONDARY)));
     }
-    (body, if page == Page::Translation { 205.0 } else { 175.0 })
+    (body, PAD * 2.0 + HEAD_H + if page == Page::Repeat { 60.0 } else { 150.0 })
 }
 
 // the playlist picker, a new one made from these songs up top, then yours
@@ -909,35 +1037,12 @@ fn playlists<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target) -> (Vec<El<'a>
     let lists = writable_playlists(shell, target);
     let list_h = (lists.len() as f32 * ROW_H).min(ROW_H * 7.0);
     let ph = PAD * 2.0 + HEAD_H + GAP + ROW_H + if lists.is_empty() { 0.0 } else { GAP + list_h };
-    let create = id("sheet-create");
-    let create_lit = hover(ui, create);
-    let new_row = row()
-        .id(create)
-        .h(ROW_H)
-        .px(14.0)
-        .gap(12.0)
-        .radius(16.0)
-        .align_center()
-        .bg(TILE.lerp(TILE_LIT, create_lit))
-        .child(icon("plus", 15.0, TEXT))
-        .child(text("New playlist", bold(13.5, TEXT)));
-    let mut body = vec![head(ui, "Add to a playlist"), new_row];
+    let mut body = vec![head(ui, "Add to a playlist"), plain_row(ui, id("sheet-create"), "plus", "New playlist".into(), None, true)];
     if !lists.is_empty() {
-        let mut list = col().scroll_y(id("sheet-lists")).h(list_h).radius(16.0).bg(TILE).clip();
+        let last = lists.len() - 1;
+        let mut list = col().scroll_y(id("sheet-lists")).no_scrollbar().h(list_h);
         for (i, (_, name)) in lists.into_iter().enumerate() {
-            let me = id_at("sheet-list", i);
-            let lit = hover(ui, me);
-            list = list.child(
-                row()
-                    .id(me)
-                    .h(ROW_H)
-                    .px(14.0)
-                    .gap(12.0)
-                    .align_center()
-                    .bg(TILE_LIT.with_alpha(lit))
-                    .child(icon("playlistAdd", 15.0, Color::WHITE.with_alpha(0.85)))
-                    .child(text(name, font(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0)),
-            );
+            list = list.child(plain_row(ui, id_at("sheet-list", i), "playlistAdd", name.into(), None, i < last));
         }
         body.push(list);
     }
@@ -950,96 +1055,68 @@ fn confirm_delete<'a>(ui: &mut Ui, target: &Target) -> (Vec<El<'a>>, f32) {
         Target::Own { name, .. } => name.clone(),
         _ => String::new(),
     };
-    let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this computer. Its songs stay in your library.").into()), font(13.0, TEXT_SECONDARY).line_height(1.35)).w_full().h(NOTE_H).px(4.0);
+    let note = text(crate::i18n::tr(format!("\u{201c}{name}\u{201d} will be gone from this device. Its songs stay in your library.").into()), font(16.0, TEXT_SECONDARY)).w_full().margin(0.0, 0.0, 10.0, 0.0);
     (vec![head(ui, "Delete this playlist?"), note, wide_button(ui, id("sheet-confirm"), "Delete", true, true), wide_button(ui, id("sheet-cancel"), "Keep it", true, false)], ph)
 }
 
+// a form's title, for a sheet with nothing to go back to
+pub(super) fn plain_head<'a>(name: &'static str) -> El<'a> {
+    row().h(HEAD_H).no_shrink().margin(-8.0, 0.0, 0.0, 0.0).child(text(name, title(19.0, TEXT).lines(1)))
+}
+
 // a back button and the form's title
-pub(super) fn head<'a>(ui: &mut Ui, title: &'static str) -> El<'a> {
-    let back = id("sheet-back");
-    let lit = hover(ui, back);
-    row()
-        .h(HEAD_H)
-        .gap(10.0)
-        .align_center()
-        .child(row().id(back).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon("arrowLeft", 14.0, TEXT)))
-        .child(text(title, bold(14.5, TEXT)))
+pub(super) fn head<'a>(ui: &mut Ui, name: &'static str) -> El<'a> {
+    row().h(HEAD_H).gap(6.0).no_shrink().margin(-8.0, 0.0, 0.0, -10.0).child(icon_button(ui, id("sheet-back"), "arrowLeft", (22.0, 22.0), HEAD_H, 1.0)).child(text(name, title(19.0, TEXT).lines(1)))
 }
 
 fn wide_button<'a>(ui: &mut Ui, me: Id, label: &'static str, ready: bool, danger: bool) -> El<'a> {
-    let lit = if ready { hover(ui, me) } else { 0.0 };
+    if !danger {
+        return crate::widgets::go(ui, me, label, false).h(ROW_H - 4.0).opacity(if ready { 1.0 } else { 0.4 });
+    }
+    let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.97);
-    let (bg, fg) = match (ready, danger) {
-        (false, _) => (TILE, Color::WHITE.with_alpha(0.4)),
-        (true, true) => (Color::rgba(1.0, 0.35, 0.35, 0.16 + 0.08 * lit), DANGER),
-        (true, false) => (TILE.lerp(TILE_LIT, lit), TEXT),
-    };
-    row().id(me).h(ROW_H).radius(14.0).center().bg(bg).scale(press).child(text(label, bold(13.5, fg)))
+    row().id(me).h(ROW_H - 4.0).radius(27.0).center().no_shrink().bg(Color::rgba(1.0, 0.35, 0.35, 0.16 + 0.08 * lit)).scale(press).child(text(label, bold(16.0, DANGER)))
 }
 
-// a big card with its icon up top and its name along the bottom
-fn card<'a>(ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
-    let me = act_id(act);
+// one line of a menu, its glyph in the song's colour and a thin line under all but the last
+pub(super) fn plain_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, name: std::borrow::Cow<'a, str>, right: Option<El<'a>>, lined: bool) -> El<'a> {
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.95);
-    col()
+    let press = bounce(ui, me, 1.0, 0.985);
+    row()
         .id(me)
-        .grow(1.0)
-        .h(CARD_H)
-        .p(13.0)
-        .radius(16.0)
-        .justify_between()
-        .bg(TILE.lerp(TILE_LIT, lit))
-        .scale(press)
-        .child(icon(glyph, 18.0, TEXT))
-        .child(text(name, bold(13.5, TEXT)))
+        .w_full()
+        .h(ROW_H)
+        .gap(16.0)
+        .no_shrink()
+        .child(div().absolute(Some(3.0), Some(-10.0), Some(3.0), Some(-10.0)).radius(12.0).bg(Color::WHITE.with_alpha(0.06 * lit)))
+        .child(row().grow(1.0).min_w(0.0).gap(16.0).scale(press).child(icon(glyph, 22.0, ACCENT)).child(text(name, bold(15.5, TEXT).lines(1)).grow(1.0).min_w(0.0)).child_opt(right))
+        .child_if(lined, || div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(LINE))
 }
 
-fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item) -> El<'a> {
-    let me = act_id(act);
-    let lit = hover(ui, me);
-    let tint = if matches!(act, Act::Delete) { DANGER } else { TEXT };
-    let badge: Option<(String, bool)> = match act {
-        Act::ToggleYtVideo => {
-            let on = yt_video_enabled(&shell.settings);
-            Some((if on { "On".into() } else { "Off".into() }, on))
-        }
-        Act::ToggleHqCovers => {
-            let hq = canvas_high_quality(&shell.settings);
-            Some((if hq { "Best".into() } else { "Light".into() }, hq))
-        }
-        Act::SleepTimer => shell.sleep_timer.badge().map(|b| (b, true)),
+fn menu_row<'a>(shell: &Shell, ui: &mut Ui, Item(act, glyph, name): Item, lined: bool) -> El<'a> {
+    let state = match act {
+        Act::ToggleYtVideo => Some(if yt_video_enabled(&shell.settings) { "On".into() } else { "Off".into() }),
+        Act::ToggleHqCovers => Some(if canvas_high_quality(&shell.settings) { "Best".into() } else { "Light".into() }),
+        Act::SleepTimer => shell.sleep_timer.badge(),
+        Act::Speed => Some(format!("{}×", shell.player.playback_rate())),
         _ => None,
     };
-    let mut line = row()
-        .id(me)
-        .h(ROW_H)
-        .px(14.0)
-        .gap(12.0)
-        .align_center()
-        .bg(TILE_LIT.with_alpha(lit))
-        .child(icon(glyph, 16.0, tint.with_alpha(0.85)))
-        .child(text(name, font(13.5, tint)).grow(1.0).min_w(0.0));
-    if let Some((label, active)) = badge {
-        line = line.child(
-            row()
-                .px(8.0)
-                .py(3.0)
-                .radius(999.0)
-                .no_shrink()
-                .bg(if active { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.1) })
-                .child(text(crate::i18n::tr((label).into()), bold(11.0, if active { Color::BLACK } else { TEXT_SECONDARY }))),
-        );
-    }
-    line
+    let right = state.map(|label| text(crate::i18n::tr(label.into()), font(14.5, TEXT_SECONDARY)));
+    plain_row(ui, act_id(act), glyph, crate::i18n::tr_str(name).into(), right, lined)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_tall_menu_stays_clear_of_the_notch_and_home_bar() {
         let safe = super::super::Insets { top: 59.0, bottom: 34.0, ..Default::default() };
-        let (rect, _) = super::place(&crate::ui::Ui::new(), safe, 1, None, 393.0, 852.0, 290.0, 727.0);
-        assert!(rect.y >= 59.0 && rect.bottom() <= 852.0 - 34.0, "{rect:?}");
+        let rect = seat(true, false, safe, (393.0, 852.0), WIDTH, 1200.0);
+        assert!(rect.y >= 59.0 && rect.bottom() <= 852.0 && rect.w == 393.0, "{rect:?}");
+        let rect = seat(false, false, Default::default(), (1160.0, 720.0), WIDTH, 1200.0);
+        assert!(rect.y >= 16.0 && rect.bottom() <= 704.0 && rect.w == WIDTH, "{rect:?}");
+        let rect = at_pointer((1150.0, 700.0), 1160.0, 720.0, MENU_W, 500.0);
+        assert!(rect.x >= 16.0 && rect.right() <= 1144.0 && rect.y >= 16.0 && rect.bottom() <= 704.0, "{rect:?}");
     }
 }

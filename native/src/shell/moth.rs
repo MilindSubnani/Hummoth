@@ -1,20 +1,27 @@
 // the player with hummoth's own look: a round cover with a moth's wings of sound rings around it, and a seek bar that's a plucked string
 
 use super::settings_prefs::{animations_enabled, pref_bool};
+use super::own::Shape;
 use super::{cover_fade, player_styles, Shell};
-use crate::gfx::{PluckedString, Rect, Scene, TextSystem};
+use crate::gfx::{Color, Fill, ImageId, PluckedString, Rect, Scene, TextSystem};
 use crate::look::{Look, HOUSE, PLAIN};
-use crate::theme::SURFACE;
+use crate::theme::bold;
 use crate::ui::{div, id, paint, sub, El, Spring, Ui};
 use std::f32::consts::{PI, TAU};
 
-const RINGS: usize = 8;
-// how long each ring waits after the one inside it, so a beat runs out along the wing
-const RING_LAG: f32 = 0.05;
-// how open the wings stay while nothing plays
-const RESTING: f32 = 0.34;
+// the lines a front and a back wing are engraved with
+const FRONT: usize = 17;
+const BACK: usize = 14;
+// how long each line waits after the one inside it, so a beat runs out along the wing
+const LAG: f32 = 0.021;
+// how much smaller the wings are held while nothing plays
+const FOLDED: f32 = 0.16;
+// how fast the cover turns, in radians a second
+const TURNING: f32 = 0.16;
 // how much of the screen's width the cover has to be thrown before the song changes
 const SKIP_AT: f32 = 0.2;
+// how far up it has to be pulled before letting go throws it
+const THROW_AT: f32 = 70.0;
 // how long a new song's colours take to spread
 const WASH_SECS: f32 = 0.7;
 
@@ -34,6 +41,14 @@ pub(crate) struct MothUi {
     held: bool,
     // the song's on its way out to this side
     leaving: f32,
+    // how far it's been lifted, and whether it's off the top on its way to another device
+    lift: Spring,
+    flying: bool,
+    lifted: bool,
+    on_cover: bool,
+    posed: bool,
+    // how far round the cover has turned
+    turn: f32,
     // when the last two beats landed, how hard, and how loud the low end usually is
     beats: [(f32, f32); 2],
     usual: f32,
@@ -60,7 +75,7 @@ pub(crate) fn song_colours(shell: &Shell) -> bool {
 }
 
 // this frame's colours, none when they're off
-pub(super) fn wear(shell: &mut Shell, ui: &mut Ui, desk: bool) -> Option<Look> {
+pub(super) fn wear(shell: &mut Shell, ui: &mut Ui) -> Option<Look> {
     if !song_colours(shell) {
         return None;
     }
@@ -77,7 +92,7 @@ pub(super) fn wear(shell: &mut Shell, ui: &mut Ui, desk: bool) -> Option<Look> {
     if now - wearing.since < WASH_SECS {
         ui.keep_moving();
     }
-    Some(Look { desk, ..mix(wearing, now) })
+    Some(mix(wearing, now))
 }
 
 fn mix(w: &Wearing, now: f32) -> Look {
@@ -90,25 +105,35 @@ pub(super) fn on(shell: &Shell) -> bool {
 }
 
 // what the wings are drawn in, song colours or not
-pub(super) fn colours(scene: &Scene) -> Look {
+pub(crate) fn colours(scene: &Scene) -> Look {
     scene.look.unwrap_or(PLAIN)
 }
 
-// the page behind it all, a new song's colour spreading out from its cover
-pub(super) fn ground(shell: &Shell, scene: &mut Scene, w: f32, h: f32, from: (f32, f32), time: f32) {
-    let full = Rect::new(0.0, 0.0, w, h);
-    let look = scene.look.take();
+// the dark room and the light the song throws into it, centred at light and this far across and down
+pub(super) fn room(scene: &mut Scene, rect: Rect, look: &Look, light: (f32, f32), reach: (f32, f32)) {
+    scene.fill(rect, 0.0, look.deep);
+    glow(scene, rect, look, light, reach);
+}
+
+pub(crate) fn glow(scene: &mut Scene, rect: Rect, look: &Look, light: (f32, f32), reach: (f32, f32)) {
+    scene.fill(rect, 0.0, Fill::Radial { center: light, radius: reach, inner: look.ground, outer: look.ground.with_alpha(0.0), eased: true });
+}
+
+// the player's room, where a new song's colour spreads out from its cover
+pub(super) fn ground(shell: &Shell, scene: &mut Scene, rect: Rect, from: (f32, f32), time: f32) {
+    let look = colours(scene);
+    let (light, reach) = ((rect.x + rect.w * 0.5, rect.y + rect.h * 0.35), (rect.w * 1.3, rect.h * 0.65));
     let t = ((time - shell.wearing.since) / WASH_SECS).clamp(0.0, 1.0);
-    match look {
-        Some(_) if t < 1.0 => {
-            scene.fill(full, 0.0, shell.wearing.from.ground);
-            let r = w.hypot(h) * (1.0 - (1.0 - t).powi(3));
-            scene.fill(Rect::new(from.0 - r, from.1 - r, r * 2.0, r * 2.0), r, shell.wearing.to.ground);
-        }
-        Some(look) => scene.fill(full, 0.0, look.ground),
-        None => scene.fill(full, 0.0, PLAIN.ground),
+    if scene.look.is_none() || t >= 1.0 {
+        return room(scene, rect, &look, light, reach);
     }
-    scene.look = look;
+    room(scene, rect, &shell.wearing.from, light, reach);
+    let r = rect.w.hypot(rect.h) * (1.0 - (1.0 - t).powi(3));
+    scene.push_clip(rect, 0.0);
+    scene.push_clip(Rect::new(from.0 - r, from.1 - r, r * 2.0, r * 2.0), r);
+    room(scene, rect, &shell.wearing.to, light, reach);
+    scene.pop_clip();
+    scene.pop_clip();
 }
 
 // moves everything on by a frame, and changes the song when the cover was thrown far enough
@@ -122,17 +147,20 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
     let audio = shell.player.theme_audio();
     let key = shell.current.as_ref().map(|s| s.id.clone());
     let mut thrown = 0.0;
+    let mut away = false;
+    let phone = shell.phone;
     let m = &mut shell.moth;
     let first = m.stepped == 0;
     m.stepped = ui.frame();
     if first {
         m.size = Spring::at(1.0);
-        m.wings = Spring::at(RESTING);
+        m.wings = Spring::at(if playing { 1.0 } else { 0.0 });
     }
 
     // a new song shakes the wings open again
     if m.song != key {
         m.song = key;
+        m.turn = 0.0;
         if !first {
             m.size = Spring::at(0.86);
             m.burst.v = 5.0;
@@ -148,24 +176,61 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
 
     // a finger's sideways travel carries the cover, and on a computer the mouse can hold it too
     let me = id("moth-cover");
-    let hand = if shell.phone {
+    let hand = if phone {
         let (dx, dy) = (ui.input.raw_scroll_x(), ui.input.raw_scroll_y());
         if !ui.input.touching {
             m.sideways = None;
             m.moved = (0.0, 0.0);
+            // only a finger that began on the cover can throw it off the top
+            m.on_cover = ui.rect(me).zip(ui.input.pointer).is_none_or(|(r, (x, y))| Rect::new(r.x - 50.0, r.y - 50.0, r.w + 100.0, r.h + 100.0).contains(x, y));
             None
         } else {
             m.moved = (m.moved.0 - dx, m.moved.1 - dy);
             if m.sideways.is_none() && m.moved.0.hypot(m.moved.1) > 3.0 {
                 m.sideways = Some(m.moved.0.abs() > m.moved.1.abs());
             }
-            (throwable && m.sideways == Some(true)).then_some(m.moved.0)
+            throwable.then_some(m.moved).filter(|_| m.sideways.is_some())
         }
     } else {
         let held = ui.dragging(me);
         let from = ui.gesture_origin(me);
-        held.then(|| ui.input.pointer.zip(from).map(|(at, from)| at.0 - from.0)).flatten()
+        let moved = held.then(|| ui.input.pointer.zip(from).map(|(at, from)| (at.0 - from.0, at.1 - from.1))).flatten();
+        // the way it first went is the way it goes
+        if moved.is_none() {
+            m.sideways = None;
+        } else if let Some((x, y)) = moved.filter(|(x, y)| m.sideways.is_none() && x.hypot(*y) > 3.0) {
+            m.sideways = Some(x.abs() > y.abs());
+        }
+        moved.filter(|_| m.sideways.is_some())
     };
+    // up is for another device, and the phone's player comes down by itself
+    let up = hand.filter(|_| m.sideways == Some(false) && (m.on_cover || !phone)).map(|(_, y)| y.min(0.0));
+    let hand = hand.filter(|_| m.sideways == Some(true)).map(|(x, _)| x);
+    if let Some(y) = up {
+        if !m.flying {
+            m.lift.v = (y - m.lift.x) / dt.max(0.004) * 0.5 + m.lift.v * 0.5;
+            m.lift.x = y;
+        }
+        m.lifted = true;
+    } else if std::mem::take(&mut m.lifted) && m.lift.x < -THROW_AT {
+        // a flick or a long pull lets go of it
+        m.flying = m.lift.x + m.lift.v * 0.1 < -THROW_AT * 1.6;
+    }
+    if m.posed {
+        (m.lift.x, m.lifted) = (-THROW_AT * 1.2, true);
+    } else if m.flying {
+        m.lift.step(-w.max(700.0) * 1.3, 200.0, 1.0, dt);
+        if !anim || m.lift.x < -w.max(700.0) * 0.8 {
+            away = true;
+            m.flying = false;
+            m.lift = Spring { x: -w.max(700.0) * 0.8, v: 0.0 };
+        }
+    } else if up.is_none() {
+        m.lift.step(0.0, 120.0, 0.7, dt);
+        if !anim {
+            m.lift = Spring::default();
+        }
+    }
     if let Some(x) = hand {
         if m.leaving == 0.0 {
             m.side.v = (x - m.side.x) / dt.max(0.004) * 0.5 + m.side.v * 0.5;
@@ -192,7 +257,10 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
     }
     let lean = (m.side.v * 0.0022).clamp(-3.0, 3.0);
     m.lean.step(lean, 90.0, 0.37, dt);
-    let spread = if playing { 1.0 } else { RESTING };
+    let spread = if playing { 1.0 } else { 0.0 };
+    if playing && anim {
+        m.turn += dt * TURNING;
+    }
     m.wings.step(spread, 70.0, 0.54, dt);
     m.burst.step(0.0, 160.0, 0.36, dt);
     m.size.step(1.0, 150.0, 0.57, dt);
@@ -212,9 +280,12 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
     m.knob.step(if held { 1.0 } else { 0.0 }, 400.0, 0.45, dt);
 
     let still = |s: &Spring, to: f32| s.settled(to);
-    let resting = still(&m.side, 0.0) && still(&m.lean, 0.0) && still(&m.burst, 0.0) && still(&m.size, 1.0) && still(&m.pull, 0.0) && (still(&m.knob, 0.0) || held) && still(&m.wings, spread);
+    let resting = still(&m.side, 0.0) && still(&m.lift, 0.0) && still(&m.lean, 0.0) && still(&m.burst, 0.0) && still(&m.size, 1.0) && still(&m.pull, 0.0) && (still(&m.knob, 0.0) || held) && still(&m.wings, spread);
     if !resting || (playing && anim) {
         ui.keep_moving();
+    }
+    if away {
+        super::play_on::throw(shell);
     }
     // throwing it left brings the next song, like turning a page
     if thrown < 0.0 {
@@ -229,6 +300,47 @@ pub(super) fn sideways(shell: &Shell) -> bool {
     shell.moth.sideways == Some(true) || shell.moth.leaving != 0.0
 }
 
+// a song thrown here from another device drops in from the top
+// held up in someone's hand, for a snapshot
+pub(super) fn hold_up(shell: &mut Shell) {
+    shell.moth.posed = true;
+}
+
+pub(super) fn land(shell: &mut Shell) {
+    shell.moth.lift = Spring { x: -760.0, v: 0.0 };
+    shell.moth.burst.v = 4.0;
+}
+
+// how far up it's being pulled, for the words that say where it'll go
+pub(super) fn lifted(shell: &Shell) -> f32 {
+    if shell.moth.lifted { (-shell.moth.lift.x / THROW_AT).max(0.0) } else { 0.0 }
+}
+
+// says where the song will land while it's pulled up, with a dotted way up to it
+pub(super) fn throw_hint(shell: &Shell, scene: &mut Scene, text: &mut TextSystem, area: Rect) {
+    let pull = lifted(shell);
+    if pull < 0.15 {
+        return;
+    }
+    let look = colours(scene);
+    let show = ((pull - 0.15) / 0.85).min(1.0);
+    let ready = pull >= 1.0;
+    let words = super::play_on::throw_words(shell);
+    let style = bold(15.0, if ready { look.deep } else { look.ink }).lines(1);
+    let wide = text.measure(&words, &style).0 + 36.0;
+    let pill = Rect::new(area.x + (area.w - wide) * 0.5, area.y, wide, 40.0);
+    scene.push_opacity(show);
+    scene.fill(pill, 20.0, if ready { look.figure } else { look.panel() });
+    scene.text(text, &words, pill.x + 18.0, pill.y + 11.0, &style);
+    scene.pop_opacity();
+}
+
+// whether the cover has been carried anywhere by a hand
+pub(super) fn moving(shell: &Shell) -> bool {
+    let m = &shell.moth;
+    m.side.x.abs() > 4.0 || m.lift.x.abs() > 4.0 || m.leaving != 0.0 || m.flying
+}
+
 // how far a beat still pushes a ring that felt it late
 fn push(m: &MothUi, now: f32, lag: f32) -> f32 {
     let since = |b: (f32, f32)| {
@@ -238,12 +350,22 @@ fn push(m: &MothUi, now: f32, lag: f32) -> f32 {
     since(m.beats[0]).max(since(m.beats[1]))
 }
 
+// how hard the music beats right now, felt this much late
+pub(super) fn beat(shell: &Shell, now: f32, late: f32) -> f32 {
+    if shell.playing() { push(&shell.moth, now, late) } else { 0.0 }
+}
+
+// how far round the playing cover has turned
+pub(super) fn turned(shell: &Shell) -> f32 {
+    shell.moth.turn
+}
+
 // where the cover sits and how big it is, before the beat and the finger move it
 #[derive(Clone, Copy)]
 pub(super) struct Perch {
     pub center: (f32, f32),
     pub across: f32,
-    // how much of the wings shows, and how far below the middle their tips may reach
+    // how much of the wings shows, and how much room there is for them on either side of the middle
     pub wings: f32,
     pub reach: f32,
     // how much a throw and a beat move it, none while it's small in a header or the mini player
@@ -258,93 +380,117 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, perch: Per
     let playing = shell.playing() && anim;
     let hit = if playing { push(m, now, 0.0) } else { 0.0 };
     let side = m.side.x * perch.loose;
-    let center = (perch.center.0 + side, perch.center.1 + side.abs() * 0.06);
+    let center = (perch.center.0 + side, perch.center.1 + side.abs() * 0.06 + m.lift.x * perch.loose);
     let size = 1.0 + (m.size.x - 1.0) * perch.loose;
     let across = perch.across * size;
     let fold = (1.0 - m.side.x.abs() / (perch.across * 1.1)).clamp(0.0, 1.0);
 
     if perch.wings > 0.004 {
-        let spread = m.wings.x * fold;
-        wings(scene, &look, m, now, Wings { center, across, spread, reach: perch.reach, live: if playing { 1.0 } else { 0.0 }, alpha: perch.wings });
+        let r = across * 0.5;
+        let w = Wings {
+            center,
+            r,
+            gap: ((perch.reach - r - 6.0) / FRONT as f32).min(r * 0.115).max(0.5),
+            open: (1.0 - FOLDED + FOLDED * m.wings.x) * fold,
+            live: if playing { 1.0 } else { 0.0 },
+            alpha: perch.wings,
+            shape: shell.moth_shape(),
+        };
+        wings(scene, &look, m, now, &w);
     }
 
-    let across = across * (1.0 + hit * 0.035 * perch.loose);
-    let rect = Rect::new(center.0 - across * 0.5, center.1 - across * 0.5, across, across);
-    let url = shell.current.as_ref().map(|s| s.thumbnail.clone()).unwrap_or_default();
+    let r = across * 0.5 * (1.0 + hit * 0.03 * perch.loose);
+    let url = shell.current.as_ref().map(|s| shell.backend.downloads.song_cover(s)).unwrap_or_default();
     let s = scene.scale();
     // the mini player's small copy stands in until the big one lands
     let big = if shell.phone { 230.0 } else { 300.0 };
-    let still = cover_fade::cover(ui, id("moth-art"), &url, anim, |u| shell.images.get(&shell.backend, u, big, big, s).or_else(|| shell.images.get(&shell.backend, u, 40.0, 40.0, s)));
+    let still = cover_fade::cover(ui, id("moth-art"), &url, anim, |u| shell.images.get(&shell.backend, u, big, big, s).or_else(|| shell.images.get(&shell.backend, u, 44.0, 44.0, s)));
     let live = shell.yt_video_image.or(shell.canvas_image);
     let song = shell.current.as_ref().map(|s| id(&s.id)).unwrap_or(0);
     let live_fade = ui.flag(sub(id("moth-live"), song), live.is_some(), if anim { 0.45 } else { 0.0 });
-    if still.gap() > 0.001 && live.is_none() {
-        scene.fill(rect, across * 0.5, SURFACE);
+    // a moving picture stays upright, only a still cover turns
+    let turn = shell.moth.turn * (1.0 - live_fade);
+    let pictures = [still.under, still.over, live.map(|l| (l, live_fade))];
+    disc(scene, &pictures, center, r, turn);
+}
+
+// a cover as a record: a soft shadow under it and light from above along its edge
+pub(crate) fn disc(scene: &mut Scene, pictures: &[Option<(ImageId, f32)>], center: (f32, f32), r: f32, turn: f32) {
+    let look = colours(scene);
+    let rect = Rect::new(center.0 - r, center.1 - r, r * 2.0, r * 2.0);
+    scene.soft(rect.translate(0.0, r * 0.14), r, r * 0.17, Color::BLACK.with_alpha(0.42));
+    if !pictures.iter().flatten().any(|(_, a)| *a > 0.999) {
+        scene.fill(rect, r, look.panel());
     }
-    if live_fade < 0.999 {
-        still.draw(scene, rect, across * 0.5, 1.0);
+    for (image, alpha) in pictures.iter().flatten().filter(|(_, a)| *a > 0.001) {
+        scene.disc(*image, center, r, turn, *alpha);
     }
-    if let Some(live) = live.filter(|_| live_fade > 0.001) {
-        scene.image(live, rect, across * 0.5, live_fade);
-    }
+    scene.arc(center, r - 0.6, -PI * 0.5, 1.15, 1.2, look.ink.with_alpha(0.42));
+    scene.stroke(rect, r, 1.0, look.ink.with_alpha(0.1));
 }
 
 struct Wings {
     center: (f32, f32),
-    across: f32,
-    spread: f32,
-    reach: f32,
+    r: f32,
+    gap: f32,
+    open: f32,
     live: f32,
     alpha: f32,
+    shape: Shape,
 }
 
-// arcs either side of the cover, pushed out one after another by each beat and folded behind it while nothing plays
-fn wings(scene: &mut Scene, look: &Look, m: &MothUi, now: f32, w: Wings) {
-    let (cx, cy) = w.center;
-    let r0 = w.across * 0.5 + 4.0;
-    let gap = w.across * 0.118;
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    for i in (0..RINGS).rev() {
-        let n = i as f32;
-        let spread = (w.spread * 1.5 - n * 0.09).clamp(0.0, 1.08);
-        if spread < 0.02 {
-            continue;
-        }
-        let hit = push(m, now, n * RING_LAG) * w.live;
-        let breath = (now * 1.4 - n * 0.5).sin() * 1.6 * w.live;
-        let r = (r0 + gap * (n * lerp(0.45, 1.0, spread) + 0.55) + hit * (13.0 - n * 0.8) + breath + m.burst.x * (n + 2.0) * 3.0).max(1.0);
-        // wide rings open less, so the tips stop level instead of running into the words under them
-        let half = (lerp(0.1, 0.98 - n * 0.035, spread) + hit * 0.16 + m.burst.x * 0.1).min((w.reach / r).min(0.95).asin()).max(0.02);
-        let color = if i % 3 == 1 { look.second } else { look.figure }.with_alpha((1.0 - n / (RINGS as f32 + 3.0)) * w.alpha);
-        let width = gap * 0.46 * (1.0 + hit * 0.45);
-        let off = gap * 0.35;
-        let tilt = m.lean.x * (n + 1.0) * 0.012;
-        scene.arc((cx + off, cy), r, tilt, half, width, color);
-        scene.arc((cx - off, cy), r, PI + tilt, half, width, color);
-        if (i == 2 || i == 3) && spread > 0.6 {
-            let (at, size) = if i == 2 { (-0.63, 0.3) } else { (0.45, 0.38) };
-            let (sin, cos) = (at * half).sin_cos();
-            for way in [-1.0f32, 1.0] {
-                let dot = gap * size * spread;
-                let c = (cx + way * (off + r * cos), cy + r * sin);
-                scene.fill(Rect::new(c.0 - dot, c.1 - dot, dot * 2.0, dot * 2.0), dot, look.ink.with_alpha(w.alpha));
+// wings engraved in fine lines either side of the cover, each line feeling the beat a moment after the one inside it
+fn wings(scene: &mut Scene, look: &Look, m: &MothUi, now: f32, w: &Wings) {
+    let ((cx, cy), r, gap, own) = (w.center, w.r, w.gap, w.shape);
+    let flap = (now * 2.6).sin() * 0.05 * w.live + (1.0 - w.open) * 0.5;
+    // the front pair reaches up and out, the back pair down
+    for (tilt, spread, long, lines) in [(-0.5 + flap, own.front, 1.0, FRONT), (0.52 - flap, 0.4, own.tail, BACK)] {
+        let lines = ((lines as f32 * own.grown).round() as usize).max(4);
+        for k in 0..lines {
+            let n = k as f32;
+            let u = n / (lines - 1) as f32;
+            let hit = push(m, now, n * LAG) * w.live;
+            let out = r + 9.0 * (r / 80.0).min(1.0) + n * gap * long * w.open + hit * 5.0 * (1.0 - u * 0.4) + m.burst.x * (n + 1.0) * 1.6;
+            let half = (spread * (1.0 - 0.8 * u.powf(2.1)) * (0.7 + 0.3 * w.open)).max(0.01);
+            let mid = tilt + if tilt < 0.0 { -0.26 } else { 0.2 } * u * u;
+            let accent = k % own.stripe == own.stripe - 1;
+            let colour = if accent { look.second } else { look.figure }.with_alpha((0.95 - u * 0.62) * (0.74 + hit * 0.26) * w.alpha);
+            let lean = m.lean.x * (n + 1.0) * 0.006;
+            for angle in [mid + lean, PI - mid + lean] {
+                scene.arc((cx, cy), out.max(1.0), angle, half, if accent { 1.9 } else { 1.05 }, colour);
             }
         }
     }
-    // two feelers that swing as the cover's pushed about
-    let spread = w.spread.clamp(0.0, 1.1);
-    if spread > 0.05 {
-        let len = r0 * 0.62 * spread;
-        let sway = m.lean.x * 0.12 + ((now * 1.1).sin() * 0.05 + push(m, now, 0.0) * 0.12) * w.live;
-        for way in [-1.0f32, 1.0] {
-            let from = (cx + way * r0 * 0.14, cy - r0 * 0.97);
-            let to = (cx + way * r0 * (0.6 + sway * way * 0.5), cy - r0 - len);
-            let bow = (cx + way * r0 * 0.24 + sway * 20.0, cy - r0 - len * 0.62);
-            if let Some((c, r, mid, half)) = arc_through(from, bow, to) {
-                scene.arc(c, r, mid, half, gap * 0.3, look.figure.with_alpha(w.alpha));
+    let far = r + gap * FRONT as f32 * 0.56 * own.grown * w.open;
+    let low = r + gap * BACK as f32 * 0.5 * own.grown * own.tail * w.open;
+    let (sin, cos) = (-0.6 + flap).sin_cos();
+    let (low_sin, low_cos) = (0.62 - flap).sin_cos();
+    for way in [-1.0f32, 1.0] {
+        // the eye on each front wing, and a smaller one on the back once it's old enough
+        let eye = (cx + way * cos * far, cy + sin * far);
+        let back = (cx + way * low_cos * low, cy + low_sin * low);
+        for (eye, rings, size) in [(eye, own.eyes, 4.0), (back, if own.back_eyes { own.eyes.min(3) } else { 0 }, 2.8)] {
+            for k in 0..rings {
+                scene.arc(eye, (size - 1.0 + k as f32 * size) * (r / 80.0).clamp(0.4, 1.4), 0.0, PI, 1.1, look.second.with_alpha((0.9 - k as f32 * 0.64 / rings as f32) * w.alpha));
             }
         }
+        // a feeler that swings as the cover's pushed about
+        let sway = m.lean.x * 0.1 + push(m, now, 0.0) * 0.05 * w.live;
+        let at = |x: f32, y: f32| (cx + way * r * x, cy - r * y);
+        let f = own.feelers;
+        if let Some((c, radius, mid, half)) = arc_through(at(0.2, 1.02), at(0.485 * f + sway * 0.3 * way, 1.02 + 0.615 * f), at(0.92 * f + sway * way, 1.02 + 0.84 * f)) {
+            scene.arc(c, radius, mid, half, 1.3, look.second.with_alpha(0.85 * w.alpha));
+        }
     }
+}
+
+// one that sits still with its wings open, for a page about it
+pub(super) fn portrait(scene: &mut Scene, rect: Rect, shape: Shape, cover: Option<ImageId>) {
+    let look = colours(scene);
+    let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.52);
+    let r = (rect.h * 0.21).min(rect.w * 0.15);
+    wings(scene, &look, &MothUi::default(), 0.0, &Wings { center, r, gap: r * 0.115, open: 1.0, live: 0.0, alpha: 1.0, shape });
+    disc(scene, &[cover.map(|c| (c, 1.0))], center, r, 0.0);
 }
 
 // the piece of a circle that runs from a to c by way of b
@@ -369,38 +515,28 @@ pub(super) fn string<'a>(shell: &Shell, ui: &Ui, progress: f32, tall: f32) -> El
     let progress = ui.scrub_fraction(seek).unwrap_or(progress).clamp(0.0, 1.0);
     let m = &shell.moth;
     let now = ui.time();
-    let live = if animations_enabled(&shell.settings) { ((m.wings.x - RESTING) / (1.0 - RESTING)).clamp(0.0, 1.0) } else { 0.0 };
+    let live = if animations_enabled(&shell.settings) { m.wings.x.clamp(0.0, 1.0) } else { 0.0 };
     let wave = (2.4 + push(m, now, 0.0) * 5.0) * live;
     let (pull, knob) = (m.pull.x, m.knob.x);
     div().id(seek).h(tall).w_full().child(
         paint(move |p, r| {
             let look = colours(p.scene);
-            let line = PluckedString { x0: r.x, at: r.x + r.w * progress, y: r.y + r.h * 0.5, wave, phase: (now * 9.0).rem_euclid(TAU), ripple: 0.16, pull, spread: 46.0 };
-            p.scene.string(&line, line.at, r.right(), 4.0, look.ink.with_alpha(0.28));
+            let line = PluckedString { x0: r.x, at: r.x + r.w * progress, y: r.y + r.h * 0.5, wave, phase: (now * 9.0).rem_euclid(TAU), ripple: 0.12, pull, spread: 46.0 };
+            p.scene.string(&line, line.at, r.right(), 1.2, look.ink.with_alpha(0.34));
             if r.w * progress > 1.0 {
-                p.scene.string(&line, r.x, line.at, 5.0, look.figure);
+                p.scene.string(&line, r.x, line.at, 2.2, look.figure);
             }
-            let dot = 8.0 + knob * 6.0;
+            let dot = 7.0 + knob * 6.0;
             p.scene.fill(Rect::new(line.at - dot, line.y + pull - dot, dot * 2.0, dot * 2.0), dot, look.ink);
         })
         .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
     )
 }
 
-// on a computer the moth has the left side of the window over the song's name and buttons, and the mouse can throw its cover too
-pub(super) fn column(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, cw: f32, h: f32) {
-    let (center, across) = perch(cw, h);
-    let hold = Rect::new(center.0 - across * 0.5, center.1 - across * 0.5, across, across);
-    ui.render(scene, text, div().id(id("moth-cover")).w_full().h_full(), hold);
-    draw(shell, ui, scene, Perch { center, across, wings: 1.0, reach: h - INFO_H - center.1 - 6.0, loose: 1.0 });
-}
-
-// the name, the string and the buttons under the moth on a computer
-const INFO_H: f32 = 200.0;
-
-pub(super) fn perch(cw: f32, h: f32) -> ((f32, f32), f32) {
-    let room = h - INFO_H;
-    ((cw * 0.5, room * 0.55), (cw * 0.42).min(room * 0.46))
+// the mouse can take hold of the cover here and throw it, the way a finger does on a phone
+pub(super) fn handle(ui: &mut Ui, scene: &mut Scene, text: &mut TextSystem, perch: &Perch) {
+    let (c, r) = (perch.center, perch.across * 0.5);
+    ui.render(scene, text, div().id(id("moth-cover")).w_full().h_full(), Rect::new(c.0 - r, c.1 - r, r * 2.0, r * 2.0));
 }
 
 #[cfg(test)]
@@ -419,7 +555,7 @@ mod tests {
     #[test]
     fn a_beat_reaches_the_outer_rings_later_and_fades() {
         let m = MothUi { beats: [(1.0, 1.0), (0.0, 0.0)], ..Default::default() };
-        assert_eq!(push(&m, 1.01, RING_LAG), 0.0);
+        assert_eq!(push(&m, 1.01, LAG), 0.0);
         assert!(push(&m, 1.05, 0.0) > 0.5);
         assert!(push(&m, 2.0, 0.0) < 0.01);
     }

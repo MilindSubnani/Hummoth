@@ -14,8 +14,8 @@ pub const SWITCH_ON: Color = PILL_ACTIVE;
 pub const BORDER_SUBTLE: Color = Color::WHITE.with_alpha(0.06);
 pub const BORDER_GLASS: Color = Color::WHITE.with_alpha(0.08);
 pub const TEXT: Color = Color::WHITE;
-pub const TEXT_SECONDARY: Color = Color::WHITE.with_alpha(0.68);
-pub const TEXT_TERTIARY: Color = Color::WHITE.with_alpha(0.42);
+pub const TEXT_SECONDARY: Color = Color::WHITE.with_alpha(0.76);
+pub const TEXT_TERTIARY: Color = Color::WHITE.with_alpha(0.62);
 pub const ACCENT: Color = Color::hex(0xe4e4e7);
 pub const ACCENT_INK: Color = Color::hex(0x09090b);
 
@@ -36,47 +36,37 @@ pub fn cover_corner(designed: f32) -> f32 {
     designed * f32::from_bits(COVER_ROUNDING.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-// 3-pane bento shell measurements
-pub const OUTER_GAP: f32 = 8.0;
-pub const PANEL_RADIUS: f32 = 12.0;
-pub const RAIL_W_COMPACT: f32 = 60.0;
-pub const RAIL_W_EXPANDED: f32 = 216.0;
-pub const BOTTOM_BAR_H: f32 = 68.0;
-pub const RIGHT_PANE_W: f32 = 328.0;
-pub const PAGE_PAD_X: f32 = 24.0;
-pub const PAGE_PAD_TOP: f32 = 20.0;
-pub const GUTTER: f32 = PAGE_PAD_X;
-
-pub const RAIL_X: f32 = 10.0;
-pub const RAIL_W: f32 = 52.0;
-pub const CONTENT_X: f32 = 88.0;
-pub const CONTENT_X_RAIL_HIDDEN: f32 = 52.0;
+// how far a computer's pages keep their words from their sides
+pub const PAGE_PAD_X: f32 = 36.0;
 
 // the quick hover and colour fades
 pub const HOVER: f32 = 0.16;
 
-// size-aware tracking keeps small Vietnamese diacritics legible while keeping display titles tight
-fn default_tracking(size: f32) -> f32 {
-    if size <= 14.0 {
-        0.0
-    } else if size < 22.0 {
-        -0.015
-    } else {
-        -0.035
-    }
+// the thin line rows, fields and pages are drawn with in place of boxes
+pub const LINE: Color = Color::WHITE.with_alpha(0.16);
+// a round button's or a quiet button's fill
+pub const LIFT: Color = Color::WHITE.with_alpha(0.09);
+
+// figtree is drawn smaller than the sizes the screens were written for, and nothing is ever smaller than 14
+fn legible(size: f32) -> f32 {
+    (size * 1.06).max(14.0)
 }
 
-// body text is inter semibold, scaled with size-aware tracking
 pub fn font(size: f32, color: Color) -> TextStyle {
-    TextStyle::new(size, Weight::SemiBold, color).tracking(default_tracking(size))
+    TextStyle::new(legible(size), Weight::Body, color).tracking(0.0).line_height(1.35)
 }
 
 pub fn bold(size: f32, color: Color) -> TextStyle {
     if size >= DISPLAY_FROM {
         // the headline font is wide, so it's set smaller to fill the same line
-        return TextStyle::new(size * 0.8, Weight::Display, color).tracking(-0.03);
+        return title(size * 0.84, color);
     }
-    TextStyle::new(size, Weight::Bold, color).tracking(default_tracking(size))
+    TextStyle::new(legible(size), Weight::Strong, color).tracking(0.0).line_height(1.35)
+}
+
+// page titles, song names and big numbers, wide and thin
+pub fn title(size: f32, color: Color) -> TextStyle {
+    TextStyle::new(size, if size >= 21.0 { Weight::Light } else { Weight::Heading }, color).tracking(-0.035).line_height(1.16)
 }
 
 // headlines and song names from this size up are set in the headline font

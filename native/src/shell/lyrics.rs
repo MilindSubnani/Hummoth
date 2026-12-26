@@ -95,11 +95,25 @@ pub(crate) fn sung_line(state: &LyricsState, position: f64) -> Option<usize> {
     Some(visible(&found.lines).enumerate().take_while(|(_, l)| l.time <= position).map(|(i, _)| i).last().unwrap_or(0))
 }
 
+// when the line being sung began
+pub(crate) fn sung_since(state: &LyricsState, position: f64) -> Option<f64> {
+    let (LyricsState::Found(found), at) = (state, sung_line(state, position)?) else { return None };
+    visible(&found.lines).nth(at).map(|l| l.time)
+}
+
 // the words of the line being sung, for a one line peek at the lyrics from outside them
 pub(crate) fn sung_text(state: &LyricsState, position: f64) -> Option<&str> {
     let LyricsState::Found(found) = state else { return None };
     let i = sung_line(state, position)?;
     visible(&found.lines).nth(i).map(|l| l.text.as_str())
+}
+
+// the words after these ones, round to the first again after the last
+pub(crate) fn line_after(state: &LyricsState, words: Option<&str>) -> Option<String> {
+    let LyricsState::Found(found) = state else { return None };
+    let lines: Vec<&str> = visible(&found.lines).map(|l| l.text.trim()).filter(|t| t.chars().any(char::is_alphabetic)).collect();
+    let next = lines.iter().position(|l| Some(*l) == words).map_or(0, |i| i + 1);
+    lines.get(next).or(lines.first()).map(|l| l.to_string())
 }
 
 // the line being sung and the one after it, or just the first one before the singing starts

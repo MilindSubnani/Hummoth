@@ -1,20 +1,15 @@
 // the lyrics source picker in the song menu's style, with per-song timing offset, automatic up top, and every source's sync quality
 
-use super::settings_prefs::blur_enabled;
-use super::sheet::{panel, place, scrim, TILE, TILE_LIT};
+use super::sheet::{centred, panel, plain_row, scrim, PAD, ROW_H, WIDTH};
 use super::{LyricsState, Shell};
 use crate::backend::LyricsPick;
-use crate::gfx::{Color, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+use crate::gfx::{Scene, TextSystem};
+use crate::theme::{bold, font, title, ACCENT, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::ui::{col, icon, id, id_at, row, text, El, Id, Ui};
+use crate::widgets::{bounce, hover, word_button};
 use mochy_core::lyrics::models::LyricsProvider;
 
-const WIDTH: f32 = 308.0;
-const ROW_H: f32 = 42.0;
-const OFFSET_H: f32 = 82.0;
-
-// opens beside the button it came from and asks every source what it has for this song, once per song
+// opens over the player and asks every source what it has for this song, once per song
 pub(super) fn open(shell: &mut Shell, anchor: Id) {
     let Some(song) = shell.current.clone() else {
         shell.toast("Play a song to pick where its lyrics come from.".into());
@@ -107,176 +102,61 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if open < 0.001 {
         return;
     }
-    if let Some(a) = shell.lyrics_menu {
-        shell.lyrics_menu_shown = a;
-    }
     scrim(ui, scene, text_system, id("lm-scrim"), open, w, h);
 
     let order = shell.settings.ordered_enabled_providers();
     let found: Vec<(LyricsProvider, i32)> = shell.lyrics_found.as_ref().filter(|(sid, _)| shell.current.as_ref().is_some_and(|c| c.id == *sid)).map(|(_, f)| f.clone()).unwrap_or_default();
     let scanning = shell.lyrics_scanning;
-    let current_name = match &shell.lyrics {
+    let using = match &shell.lyrics {
         LyricsState::Found(l) => l.provider_name.clone(),
         LyricsState::Finding => crate::i18n::tr_str("Looking...").into(),
         _ => crate::i18n::tr_str("None found").into(),
     };
-    let song_offset = shell.song_lyrics_offset_ms();
-    let total_offset = shell.lyrics_offset_ms();
+    let mine = shell.song_lyrics_offset_ms();
+    let shift = if shell.settings.lyrics_offset_ms != 0 && mine != 0 { format!("{} ({})", format_offset(mine), format_offset(shell.lyrics_offset_ms())) } else { format_offset(mine) };
 
-    let list_h = (order.len() as f32 * ROW_H).min((h * 0.44).max(150.0));
-    let ph = 12.0 * 2.0 + 52.0 + 8.0 + OFFSET_H + 8.0 + 58.0 + 8.0 + list_h + 16.0 + ROW_H * 2.0;
-    let (rect, rise) = place(ui, shell.insets, shell.lyrics_menu_shown, None, w, h, WIDTH, ph);
+    let list_h = (order.len() as f32 * ROW_H).min((h * 0.4).max(150.0));
+    let ph = PAD * 2.0 + 52.0 + 44.0 * 2.0 + ROW_H * 3.0 + list_h + 24.0;
+    let rect = centred(shell, ui, w, h, WIDTH, ph);
 
-    let header = row()
-        .h(52.0)
-        .px(6.0)
-        .gap(12.0)
-        .align_center()
-        .child(row().size(36.0, 36.0).radius(18.0).center().bg(Color::WHITE).child(icon("lyrics", 16.0, Color::BLACK)))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text("Lyrics", bold(15.0, TEXT))).child(text(current_name, font(12.5, TEXT_SECONDARY).lines(1))));
-
-    let step_btn = |ui: &mut Ui, btn_id: Id, label: &'static str, active: bool| -> El<'static> {
-        let lit = hover(ui, btn_id);
-        let press = bounce(ui, btn_id, 1.03, 0.94);
-        row()
-            .id(btn_id)
-            .grow(1.0)
-            .h(32.0)
-            .radius(999.0)
-            .center()
-            .bg(if active { Color::WHITE.with_alpha(0.92) } else { Color::WHITE.with_alpha(0.08 + 0.08 * lit) })
-            .scale(press)
-            .child(text(label, bold(11.5, if active { Color::BLACK } else { TEXT })))
-    };
-
-    let reset_id = id("lm-off-reset");
-    let reset_lit = hover(ui, reset_id);
-    let reset_press = bounce(ui, reset_id, 1.03, 0.94);
-    let value_label = if shell.settings.lyrics_offset_ms != 0 && song_offset != 0 {
-        format!("{} ({})", format_offset(song_offset), format_offset(total_offset))
-    } else {
-        format_offset(song_offset)
-    };
-    let offset_card = col()
-        .h(OFFSET_H)
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0)
-        .radius(16.0)
-        .bg(TILE)
-        .child(
-            row()
-                .w_full()
-                .align_center()
-                .justify_between()
-                .child(text("Timing offset", bold(13.0, TEXT)))
-                .child(
-                    row()
-                        .id(reset_id)
-                        .px(9.0)
-                        .py(3.0)
-                        .radius(999.0)
-                        .bg(if song_offset != 0 {
-                            Color::WHITE.with_alpha(0.92)
-                        } else {
-                            Color::WHITE.with_alpha(0.08 + 0.06 * reset_lit)
-                        })
-                        .scale(reset_press)
-                        .child(text(value_label, bold(11.5, if song_offset != 0 { Color::BLACK } else { TEXT_SECONDARY }))),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(step_btn(ui, id("lm-off-m500"), "-0.5s", false))
-                .child(step_btn(ui, id("lm-off-m100"), "-0.1s", false))
-                .child(step_btn(ui, id("lm-off-p100"), "+0.1s", false))
-                .child(step_btn(ui, id("lm-off-p500"), "+0.5s", false)),
-        );
-
-    let auto_me = id("lm-auto");
-    let auto_lit = hover(ui, auto_me);
-    let auto_press = bounce(ui, auto_me, 1.0, 0.96);
-    let auto_on = shell.lyrics_source.is_none();
-    let auto = row()
-        .id(auto_me)
-        .h(58.0)
-        .px(14.0)
-        .gap(12.0)
-        .radius(16.0)
-        .align_center()
-        .bg(if auto_on { Color::WHITE.with_alpha(0.92) } else { TILE.lerp(TILE_LIT, auto_lit) })
-        .scale(auto_press)
-        .child(icon("sparkles", 17.0, if auto_on { Color::BLACK } else { TEXT }))
-        .child(text("Automatic", bold(14.0, if auto_on { Color::BLACK } else { TEXT })).grow(1.0))
-        .child_if(auto_on, || icon("check", 15.0, Color::BLACK));
-
-    let picked = shell.lyrics_source;
-    let mut list = col().scroll_y(id("lm-list")).h(list_h).radius(16.0).bg(TILE).clip();
-    for (i, p) in order.iter().enumerate() {
-        let me = id_at("lm-src", i);
-        let lit = hover(ui, me);
-        let sync = found.iter().find(|(fp, _)| fp == p).map(|(_, s)| *s);
-        let (badge, strong) = match sync {
-            Some(3) => ("Word", true),
-            Some(2) => ("Line", true),
-            Some(_) => ("Plain", false),
-            None if scanning => ("...", false),
-            None => ("None", false),
-        };
-        let on = picked == Some(*p);
-        list = list.child(
-            row()
-                .id(me)
-                .h(ROW_H)
-                .px(14.0)
-                .gap(10.0)
-                .align_center()
-                .bg(TILE_LIT.with_alpha(lit))
-                .child(text(p.display_name(), font(13.5, if sync.is_some() || scanning { TEXT } else { TEXT_TERTIARY }).lines(1)).grow(1.0).min_w(0.0))
-                .child(row().px(8.0).py(3.0).radius(999.0).bg(Color::WHITE.with_alpha(if strong { 0.16 } else { 0.06 })).child(text(badge, bold(11.0, if strong { TEXT } else { TEXT_SECONDARY }))))
-                .child(div().size(16.0, 16.0).center().child_if(on, || icon("check", 14.0, TEXT))),
-        );
+    let header = row().h(52.0).gap(12.0).no_shrink().child(text("Lyrics", title(19.0, TEXT)).grow(1.0)).child(text(using, font(14.5, TEXT_SECONDARY).lines(1)));
+    let timing = row().h(44.0).no_shrink().justify_between().child(text("Timing", bold(15.5, TEXT))).child(word_button(ui, id("lm-off-reset"), shift, mine != 0));
+    let mut steps = row().h(44.0).gap(8.0).no_shrink();
+    for (me, label) in [("lm-off-m500", "-0.5s"), ("lm-off-m100", "-0.1s"), ("lm-off-p100", "+0.1s"), ("lm-off-p500", "+0.5s")] {
+        steps = steps.child(super::settings::action_pill(ui, id(me), label, false, false).px(0.0).grow(1.0));
     }
+    let tick = |on: bool| on.then(|| icon("check", 18.0, ACCENT));
+    let auto = plain_row(ui, id("lm-auto"), "sparkles", "Automatic".into(), tick(shell.lyrics_source.is_none()), true);
+    let mut list = col().scroll_y(id("lm-list")).no_scrollbar().h(list_h).no_shrink();
+    for (i, p) in order.iter().enumerate() {
+        let sync = found.iter().find(|(fp, _)| fp == p).map(|(_, s)| *s);
+        let badge = match sync {
+            Some(3) => "Word by word",
+            Some(2) => "Line by line",
+            Some(_) => "Plain",
+            None if scanning => "...",
+            None => "None",
+        };
+        let right = row().gap(10.0).child(text(badge, font(14.0, if sync.is_some() { TEXT_SECONDARY } else { TEXT_TERTIARY }))).child_opt(tick(shell.lyrics_source == Some(*p)));
+        list = list.child(plain_row(ui, id_at("lm-src", i), "lyrics", p.display_name().into(), Some(right), true));
+    }
+    let translate = plain_row(ui, id("lm-translate"), "swap", "Translate lyrics".into(), None, true);
+    let ranking = plain_row(ui, id("lm-order"), "list", "Source order".into(), None, false);
 
-    let order_me = id("lm-order");
-    let order_lit = hover(ui, order_me);
-    let footer = row()
-        .id(order_me)
-        .h(ROW_H)
-        .px(14.0)
-        .gap(12.0)
-        .radius(16.0)
-        .align_center()
-        .bg(TILE.lerp(TILE_LIT, order_lit))
-        .child(icon("list", 15.0, Color::WHITE.with_alpha(0.85)))
-        .child(text("Source order", font(13.5, TEXT)).grow(1.0))
-        .child(icon("chevron", 13.0, TEXT_SECONDARY));
-
-    let panel = panel(id("lm-panel"), open, rise, WIDTH, ph, 12.0, blur_enabled(&shell.settings))
-        .child(header)
-        .child(offset_card)
-        .child(auto)
-        .child(list)
-        .child(super::settings::action_pill(ui, id("lm-translate"), "Translate lyrics", false, false))
-        .child(footer);
-    ui.render(scene, text_system, panel, rect);
+    let body = col().scroll_y(id("lm-scroll")).no_scrollbar().w_full().grow(1.0).min_h(0.0).child(header).child(timing).child(steps).child(auto).child(list).child(translate).child(ranking);
+    let sheet = panel(shell, id("lm-panel"), open, rect, PAD).child(body);
+    ui.render(scene, text_system, sheet, rect);
 }
 
-// the small source chip shown over the lyrics, with the source's name
+// the lyrics source's name shown over the words, to press for another one
 pub(super) fn chip<'a>(ui: &mut Ui, me: Id, label: String) -> El<'a> {
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.03, 0.95);
+    let press = bounce(ui, me, 1.0, 0.95);
     row()
         .id(me)
+        .h(32.0)
         .gap(6.0)
-        .px(10.0)
-        .py(5.0)
-        .radius(999.0)
-        .align_center()
-        .bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit))
         .scale(press)
-        .child(text(label, bold(12.0, Color::WHITE.with_alpha(0.8 + 0.2 * lit)).lines(1)).max_w(140.0))
-        .child(icon("chevron", 10.0, Color::WHITE.with_alpha(0.6)))
+        .child(text(label, bold(14.0, TEXT_SECONDARY.lerp(TEXT, lit)).lines(1)).max_w(150.0))
+        .child(icon("chevron", 12.0, TEXT_SECONDARY))
 }

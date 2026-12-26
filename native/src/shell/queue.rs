@@ -2,21 +2,19 @@
 
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, font, HOVER, SURFACE, TEXT};
+use crate::theme::{bold, font, title, ACCENT, HOVER, LIFT, PANEL, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, image, row, sub, text, Curve, El, Id, Ui};
-use crate::widgets::{bounce, hover};
+use crate::widgets::{bounce, hover, word_button};
 
 // how many songs either side of the current one the list shows
 const SHOWN: usize = 60;
 const HISTORY: usize = 30;
-const THUMB: f32 = 40.0;
+const THUMB: f32 = 48.0;
 const GAP: f32 = 2.0;
 
 // a row is its cover plus its padding, and rows sit this far apart, which is what a drag counts in
 const PITCH: f32 = THUMB + 12.0 + GAP;
 
-// the dragged row's own background, solid so the rows it passes don't show through it
-const LIFTED: Color = Color::hex(0x2a2a2a);
 
 // one song as the list shows it, its spot in the queue and a key from its id that a drag's slide follows
 struct Shown {
@@ -57,7 +55,7 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
 
     let mut list = col().scroll_y(list_id).grow(1.0).min_h(0.0).gap(GAP).pad(0.0, 24.0, bottom, 0.0);
     if !history.is_empty() {
-        list = list.child(heading("History", Some(clear_button(ui))));
+        list = list.child(heading("Played before", Some(clear_button(ui))));
         for item in history {
             list = list.child(song_row(shell, ui, scale, item, 0.55, false, None));
         }
@@ -67,10 +65,10 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     for item in now {
         list = list.child(song_row(shell, ui, scale, item, 1.0, true, None));
     }
-    let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle_repeat(ui, id("fpq-repeat"), shell.repeat));
-    list = list.child(heading("Playing next", Some(toggles)));
+    let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle(ui, id("fpq-repeat"), if shell.repeat == super::playback::REPEAT_ONE { "repeatOne" } else { "repeat" }, shell.repeat != super::playback::REPEAT_OFF));
+    list = list.child(heading("Up next", Some(toggles)));
     if upcoming.is_empty() {
-        list = list.child(text("Nothing's queued after this song yet.", font(14.0, Color::WHITE.with_alpha(0.6))).margin(6.0, 0.0, 0.0, 6.0));
+        list = list.child(text("Nothing's queued after this song yet.", font(16.0, TEXT_SECONDARY)).margin(4.0, 0.0, 0.0, 6.0));
     }
     for (k, item) in upcoming.into_iter().enumerate() {
         let shift = ui.reorder_shift(&drag, k, item.key, PITCH);
@@ -97,7 +95,7 @@ fn place_on_now(ui: &mut Ui, open: bool, list: Id, now: Id) {
 }
 
 fn heading<'a>(words: &'static str, side: Option<El<'a>>) -> El<'a> {
-    row().justify_between().align_center().h(44.0).margin(14.0, 0.0, 4.0, 0.0).child(text(words, bold(20.0, TEXT).tracking(-0.04))).child_opt(side)
+    row().justify_between().align_center().h(48.0).margin(14.0, 0.0, 2.0, 6.0).child(text(words, title(18.0, TEXT))).child_opt(side)
 }
 
 // one song with its cover, name and artist, the playing one sits lit and what already played sits back a little, and one still to come has a grip and a cross under the pointer
@@ -118,21 +116,21 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
         .bg(SURFACE)
         .clip()
         .child_opt(picture.map(|p| image(p).size(THUMB, THUMB)))
-        .child_if(playing, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.45)).child(icon("volume", 15.0, TEXT)));
+        .child_if(playing, || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().bg(Color::BLACK.with_alpha(0.45)).child(icon("graphicEq", 20.0, ACCENT)));
     let words = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(2.0)
-        .child(text(title, bold(14.0, TEXT).lines(1)).min_w(0.0))
-        .child(text(artist, font(12.5, Color::WHITE.with_alpha(0.6)).lines(1)).min_w(0.0));
+        .gap(1.0)
+        .child(text(title, bold(16.0, if playing { ACCENT } else { TEXT }).lines(1)).min_w(0.0))
+        .child(text(artist, font(14.5, TEXT_SECONDARY).lines(1)).min_w(0.0));
     let mut r = row()
         .id(me)
-        .gap(12.0)
+        .gap(14.0)
         .p(6.0)
         .radius(12.0)
         .align_center()
         .opacity(alpha + (1.0 - alpha) * lit)
-        .bg(Color::WHITE.with_alpha(0.08 * lit + if playing { 0.08 } else { 0.0 }))
+        .bg(LIFT.with_alpha(LIFT.a * 0.7 * lit))
         .child(art)
         .child(words);
     let Some((shift, lifted)) = upcoming else { return r };
@@ -147,51 +145,27 @@ fn song_row<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, item: Shown, alpha: 
         }
     }
     if lifted {
-        r = r.bg(LIFTED).shadow(10.0, 24.0, Color::BLACK.with_alpha(0.4)).scale(1.02).opacity(1.0);
+        r = r.bg(PANEL).shadow(10.0, 24.0, Color::BLACK.with_alpha(0.4)).scale(1.02).opacity(1.0);
     }
     r.offset(0.0, shift)
 }
 
-// a round icon button that fades in with its row
-pub(super) fn small_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, shown: f32) -> El<'a> {
+// a small mark that fades in with its row
+fn small_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, shown: f32) -> El<'a> {
     let lit = hover(ui, me);
-    row().id(me).size(30.0, 30.0).no_shrink().radius(15.0).center().opacity(shown).bg(Color::WHITE.with_alpha(0.1 * lit)).child(icon(glyph, 14.0, Color::WHITE.with_alpha(0.7 + 0.3 * lit)))
+    row().id(me).size(36.0, 44.0).no_shrink().center().opacity(shown).child(icon(glyph, 18.0, TEXT_SECONDARY.lerp(TEXT, lit)))
 }
 
-// a small pill beside the history heading that forgets what already played
+// forgets what already played
 fn clear_button<'a>(ui: &mut Ui) -> El<'a> {
-    let me = id("fpq-clear");
-    let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.04, 0.94);
-    row().id(me).h(30.0).px(14.0).radius(15.0).center().bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit)).scale(press).child(text("Clear", bold(13.0, TEXT)))
+    word_button(ui, id("fpq-clear"), "Clear", false)
 }
 
-// a small round toggle, filled white while it's on
+// shuffle or repeat beside the heading, in the song's colour with a dot under it while it's on
 fn toggle<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
     let lit = hover(ui, me);
     let press = bounce(ui, me, 1.06, 0.92);
-    row()
-        .id(me)
-        .size(32.0, 32.0)
-        .radius(16.0)
-        .center()
-        .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.1 * lit) })
-        .scale(press)
-        .child(icon(glyph, 14.0, if on { Color::BLACK } else { TEXT }))
-}
-
-// toggle for repeat with three states (0=off, 1=one, 2=all)
-fn toggle_repeat<'a>(ui: &mut Ui, me: Id, mode: u8) -> El<'a> {
-    let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.06, 0.92);
-    let on = mode != 0;
-    let glyph = if mode == 1 { "repeatOne" } else { "repeat" };
-    row()
-        .id(me)
-        .size(32.0, 32.0)
-        .radius(16.0)
-        .center()
-        .bg(if on { Color::WHITE.with_alpha(0.9) } else { Color::WHITE.with_alpha(0.14 + 0.1 * lit) })
-        .scale(press)
-        .child(icon(glyph, 14.0, if on { Color::BLACK } else { TEXT }))
+    let t = ui.flag(sub(me, 4), on, 0.24);
+    row().id(me).size(40.0, 44.0).center().scale(press).child(icon(glyph, 20.0, TEXT_SECONDARY.lerp(TEXT, lit).lerp(ACCENT, t)))
+        .child(div().absolute(None, Some(18.0), Some(4.0), Some(18.0)).h(4.0).radius(2.0).bg(ACCENT.with_alpha(t)))
 }

@@ -1,11 +1,11 @@
 // the storage page's automatic backups: where they go, how often, and bringing one back
 
-use super::settings::{action_pill, card_group, section_title};
+use super::settings::{action_pill, card_group, choice_row, section_title};
 use super::Shell;
 use crate::backend::BackupAsk;
 use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, id, id_at, row, text, text_raw, El, Ui};
-use crate::widgets::{text_field, TextFieldOpts};
+use crate::widgets::{list_row, named, text_field, TextFieldOpts};
 use mochy_core::backup::{describe, said, Place, Plan};
 
 const OFTEN: [(u32, &str); 4] = [(0, "Only when I ask"), (1, "Every day"), (7, "Every week"), (30, "Every month")];
@@ -35,7 +35,7 @@ impl BackupUi {
 }
 
 fn note<'a>(words: impl crate::ui::IntoText<'a>) -> El<'a> {
-    text(words, font(13.0, TEXT_SECONDARY).line_height(1.4)).w_full()
+    text(words, font(15.5, TEXT_SECONDARY)).w_full()
 }
 
 pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -51,13 +51,13 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.backend.backup(ask);
     };
     let busy = shell.backups.busy;
-    let mut body = card_group().p(16.0).gap(14.0);
+    let mut body = card_group();
     if plan.place == Place::Off {
         if let Some(form) = &mut shell.backups.form {
-            let look = |placeholder| TextFieldOpts { placeholder, max_len: 300, height: 42.0, radius: 14.0, ..TextFieldOpts::default() };
-            let (a, ..) = text_field(ui, id("bk-url"), &mut form[0], look("WebDAV address"));
-            let (b, ..) = text_field(ui, id("bk-user"), &mut form[1], look("User name"));
-            let (c, _, entered) = text_field(ui, id("bk-pass"), &mut form[2], TextFieldOpts { secret: true, ..look("App password") });
+            let look = |placeholder| TextFieldOpts { placeholder, max_len: 300, ..TextFieldOpts::default() };
+            let (a, ..) = text_field(ui, id("bk-url"), &mut form[0], look("https://"));
+            let (b, ..) = text_field(ui, id("bk-user"), &mut form[1], look(""));
+            let (c, _, entered) = text_field(ui, id("bk-pass"), &mut form[2], TextFieldOpts { secret: true, ..look("") });
             let ready = !form[0].trim().is_empty() && !busy;
             let place = Place::WebDav { url: form[0].trim().into(), user: form[1].trim().into(), password: form[2].clone() };
             if ready && (entered || ui.clicked(id("bk-connect"))) {
@@ -68,10 +68,10 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             }
             return col().w_full().child(section_title("Automatic backups")).child(
                 body.child(note("Works with Nextcloud, ownCloud, Koofr, pCloud, a NAS and anything else that speaks WebDAV. Use an app password, not your main one. It's kept in a file on this device."))
-                    .child(a)
-                    .child(b)
-                    .child(c)
-                    .child(row().gap(10.0).child(action_pill(ui, id("bk-connect"), if busy { "Connecting…" } else { "Connect" }, false, true)).child(action_pill(ui, id("bk-cancel"), "Cancel", false, false))),
+                    .child(named("WebDAV address", a))
+                    .child(named("User name", b))
+                    .child(named("App password", c))
+                    .child(row().gap(10.0).margin(20.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("bk-connect"), if busy { "Connecting…" } else { "Connect" }, false, true)).child(action_pill(ui, id("bk-cancel"), "Cancel", false, false))),
             );
         }
         if ui.clicked(id("bk-folder")) && !busy {
@@ -80,11 +80,11 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         if ui.clicked(id("bk-dav")) {
             shell.backups.form = Some(Default::default());
         }
-        let mut ways = row().w_full().wrap().gap(10.0);
+        let mut ways = col().w_full().margin(10.0, 0.0, 0.0, 0.0);
         if !crate::system::MOBILE {
-            ways = ways.child(action_pill(ui, id("bk-folder"), "Use a folder", false, false));
+            ways = ways.child(list_row(ui, id("bk-folder"), Some("folder"), "Keep them in a folder", None, None));
         }
-        ways = ways.child(action_pill(ui, id("bk-dav"), "Use a WebDAV server", false, false));
+        ways = ways.child(list_row(ui, id("bk-dav"), Some("cloud"), "Keep them on a WebDAV server", Some(crate::i18n::tr_str("Such as Nextcloud").into()), None));
         body = body.child(note(if crate::system::MOBILE {
             "Keeps your library, playlists, history and settings safe on a server of yours. Songs themselves aren't in it."
         } else {
@@ -103,14 +103,10 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         (None, 0) => crate::i18n::tr_str("No backup yet").into(),
         (None, last) => format!("{} {}", crate::i18n::tr_str("Last backup:"), said(last)),
     };
-    body = body.child(col().w_full().gap(4.0).child(text_raw(place, bold(14.0, TEXT).lines(1))).child(text_raw(state, font(12.5, TEXT_SECONDARY).lines(2))));
-    let mut often = row().w_full().wrap().gap(8.0);
-    for (i, (days, name)) in OFTEN.into_iter().enumerate() {
-        let me = id_at("bk-often", i);
-        if ui.clicked(me) && plan.every_days != days {
-            ask(shell, BackupAsk::Often(days));
-        }
-        often = often.child(action_pill(ui, me, name, false, plan.every_days == days));
+    body = body.child(col().w_full().margin(8.0, 0.0, 0.0, 0.0).child(text_raw(place, bold(16.0, TEXT).lines(1))).child(text_raw(state, font(15.0, TEXT_SECONDARY).lines(2))));
+    let (often, picked) = choice_row(ui, "bk-often", "Back up", None, &OFTEN.map(|(_, name)| name), OFTEN.iter().position(|(days, _)| *days == plan.every_days));
+    if let Some(i) = picked {
+        ask(shell, BackupAsk::Often(OFTEN[i].0));
     }
     if ui.clicked(id("bk-now")) && !busy {
         ask(shell, BackupAsk::Now);
@@ -119,7 +115,7 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.backups.files = None;
         ask(shell, BackupAsk::Set(Plan::default()));
     }
-    body = body.child(often).child(row().w_full().wrap().gap(10.0).child(action_pill(ui, id("bk-now"), if busy { "Working…" } else { "Back up now" }, false, true)).child(action_pill(ui, id("bk-stop"), "Stop using this place", true, false)));
+    body = body.child(often).child(row().w_full().wrap().gap(10.0).margin(16.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("bk-now"), if busy { "Working…" } else { "Back up now" }, false, true)).child(action_pill(ui, id("bk-stop"), "Stop using this place", true, false)));
 
     let mut out = col().w_full().child(section_title("Automatic backups")).child(body);
     match shell.backups.files.clone() {
@@ -136,12 +132,13 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         shell.backups.sure = Some(name.clone());
                     }
                 }
-                let line = col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(describe(&name), bold(13.5, TEXT).lines(1))).child_if(sure, || text("This replaces the library and settings you have now.", font(12.0, TEXT_SECONDARY)));
-                list = list.child(row().w_full().px(16.0).py(9.0).gap(12.0).align_center().child(line).child(action_pill(ui, me, if sure { "Yes, bring it back" } else { "Restore" }, sure, false)));
+                let warn = sure.then(|| crate::i18n::tr_str("This replaces the library and settings you have now.").into());
+                let button = action_pill(ui, me, if sure { "Yes, bring it back" } else { "Restore" }, sure, false);
+                list = list.child(list_row(ui, id_at("bk-file", i), Some("clock"), describe(&name), warn, Some(button)));
             }
             out = out.child(section_title("Your backups")).child(list);
         }
-        Some(Err(trouble)) => out = out.child(note(trouble).margin(10.0, 0.0, 0.0, 8.0)),
+        Some(Err(trouble)) => out = out.child(note(trouble).margin(10.0, 0.0, 0.0, 0.0)),
         _ => {}
     }
     out

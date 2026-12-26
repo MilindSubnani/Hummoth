@@ -1,11 +1,10 @@
 // add a module by link or archive, switch it on or off, configure or remove it
 
-use super::settings::{action_pill, card_group, page_title, row_divider, section_title};
+use super::settings::{action_pill, back_button, page_title};
 use super::Shell;
-use crate::gfx::Color;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, id_pair, row, text, text_raw, El, Ui};
-use crate::widgets::{hover, text_field, toggle_switch, TextFieldOpts};
+use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, id, id_at, id_pair, row, text, El, Ui};
+use crate::widgets::{list_row, named, text_field, toggle_switch, word_button, TextFieldOpts};
 use mochy_core::modules::{CatalogEntry, Module};
 
 #[derive(Default)]
@@ -37,8 +36,8 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
             if page_id == super::module_editor::PAGE {
                 let back = id("module-page-back");
                 if !ui.clicked(back) {
-                    return col().w_full().gap(12.0)
-                        .child(row().child(action_pill(ui, back, "Modules", false, false)))
+                    return col().w_full()
+                        .child(back_button(ui, back))
                         .child(super::module_editor::render(shell, ui, &module));
                 }
                 shell.modules.editor = None;
@@ -47,8 +46,8 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 .and_then(|pages| pages.iter().find(|page| page["id"] == page_id)) {
                 let back = id("module-page-back");
                 if !ui.clicked(back) {
-                    return col().w_full().gap(12.0)
-                        .child(row().child(action_pill(ui, back, "Modules", false, false)))
+                    return col().w_full()
+                        .child(back_button(ui, back))
                         .child(super::module_pages::settings(shell, ui, &module, page));
                 }
             }
@@ -61,7 +60,7 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     }
     let add = id("mod-add");
     let zip_btn = id("mod-zip");
-    let (field, _, submitted) = text_field(ui, id("mod-link"), &mut shell.modules.link, TextFieldOpts { placeholder: "Paste a module URL or .zip link", max_len: 300, icon: Some("link"), ..TextFieldOpts::default() });
+    let (field, _, submitted) = text_field(ui, id("mod-link"), &mut shell.modules.link, TextFieldOpts { placeholder: "https://", max_len: 300, ..TextFieldOpts::default() });
     let ready = !shell.modules.link.trim().is_empty() && !shell.modules.adding;
     if (ui.clicked(add) || submitted) && ready {
         shell.modules.adding = true;
@@ -73,29 +72,18 @@ pub(super) fn render<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.backend.module_pick_file();
     }
     let label = if shell.modules.adding { "Adding..." } else { "Add" };
-    let adder = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
-        row()
-            .gap(10.0)
-            .child(div().grow(1.0).min_w(0.0).child(field))
-            .child(action_pill(ui, add, label, false, ready))
-            .child(action_pill(ui, zip_btn, "Import .zip", false, false).no_shrink()),
-    );
+    let adder = row().w_full().gap(10.0).align_end().child(named("Paste an add-on link", field).w(0.0).grow(1.0)).child(action_pill(ui, add, label, false, ready));
+    let from_file = list_row(ui, zip_btn, Some("folder"), "Add one from a .zip file", None, None);
 
-    let mut page = col().w_full().child(page_title("Modules")).child(adder)
-        .child(catalog(shell, ui));
+    let mut page = col().w_full().child(page_title("Add-ons"));
     let modules = shell.modules.list.clone();
-    if modules.is_empty() {
-        return page.child(text("beta unstable", font(12.5, TEXT_TERTIARY).line_height(1.4)).margin(12.0, 0.0, 0.0, 8.0));
-    }
-    page = page.child(section_title("Added"));
-    let mut group = card_group();
     for (i, m) in modules.iter().enumerate() {
-        if i > 0 {
-            group = group.child(row_divider());
-        }
-        group = group.child(module_row(shell, ui, m, i));
+        page = page.child(module_row(shell, ui, m, i));
     }
-    page.child(group)
+    if modules.is_empty() {
+        page = page.child(text("Add-ons change how the player looks or bring lyrics and songs from more places. Other people make them, so only add ones you trust.", font(16.0, TEXT_SECONDARY)));
+    }
+    page.child(adder).child(div().h(10.0)).child(from_file).child(catalog(shell, ui))
 }
 
 fn catalog<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
@@ -109,42 +97,32 @@ fn catalog<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         state.catalog_loading = true;
         shell.backend.module_catalog();
     }
-    let mut group = card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0)
-        .child(row().gap(8.0).wrap()
-            .child(action_pill(ui, open, if state.catalog_open { "Close catalog" } else { "Browse catalog" }, false, true))
-            .child_if(state.catalog_open && !state.catalog_loading, || action_pill(ui, refresh, "Refresh", false, false)));
-    if state.catalog_open {
-        group = group.child(text("Public module catalog", bold(15.0, TEXT)));
-        if state.catalog_loading {
-            group = group.child(text("Loading module catalog…", font(13.0, TEXT_SECONDARY)));
-        } else {
-            match state.catalog.as_ref() {
-                Some(Ok(entries)) if !entries.is_empty() => {
-                    for (index, entry) in entries.iter().enumerate() {
-                        let add = id_at("module-catalog-add", index);
-                        if !state.adding && ui.clicked(add) {
-                            state.adding = true;
-                            shell.backend.module_add(entry.url.clone());
-                        }
-                        let mut details = col().min_w(0.0).grow(1.0).gap(4.0)
-                            .child(text_raw(entry.name.clone(), bold(14.0, TEXT)));
-                        if let Some(author) = entry.author.as_ref().filter(|name| !name.is_empty()) {
-                            details = details.child(text_raw(author.clone(), font(12.0, TEXT_TERTIARY)));
-                        }
-                        if !entry.description.is_empty() {
-                            details = details.child(text_raw(entry.description.clone(), font(13.0, TEXT_SECONDARY)));
-                        }
-                        group = group.child(row_divider()).child(row().w_full().gap(10.0).align_center()
-                            .child(details).child(action_pill(ui, add, if state.adding { "Adding..." } else { "Add" }, false, !state.adding)));
-                    }
+    let mut group = col().w_full().child(list_row(ui, open, Some("box"), if state.catalog_open { "Close the public list" } else { "See the public list" }, None, None));
+    if !state.catalog_open {
+        return group;
+    }
+    let quiet = |words: std::borrow::Cow<'a, str>| text(words, font(15.5, TEXT_SECONDARY)).margin(12.0, 0.0, 0.0, 0.0);
+    if state.catalog_loading {
+        return group.child(quiet("Loading module catalog…".into()));
+    }
+    match state.catalog.as_ref() {
+        Some(Ok(entries)) if !entries.is_empty() => {
+            for (index, entry) in entries.iter().enumerate() {
+                let add = id_at("module-catalog-add", index);
+                if !state.adding && ui.clicked(add) {
+                    state.adding = true;
+                    shell.backend.module_add(entry.url.clone());
                 }
-                Some(Ok(_)) => group = group.child(text("The public catalog has no modules right now.", font(13.0, TEXT_SECONDARY))),
-                Some(Err(error)) => group = group.child(text(crate::i18n::tr((error.clone()).into()), font(13.0, TEXT_SECONDARY))),
-                None => {}
+                let about = [entry.author.clone().unwrap_or_default(), entry.description.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
+                let button = action_pill(ui, add, if state.adding { "Adding..." } else { "Add" }, false, !state.adding);
+                group = group.child(list_row(ui, id_at("module-catalog-row", index), None, entry.name.clone(), Some(about.into()), Some(button)));
             }
         }
+        Some(Ok(_)) => group = group.child(quiet("The public catalog has no modules right now.".into())),
+        Some(Err(error)) => group = group.child(quiet(crate::i18n::tr(error.clone().into()).into_owned().into())),
+        None => {}
     }
-    col().w_full().margin(12.0, 0.0, 0.0, 0.0).child(group)
+    group.child(row().margin(14.0, 0.0, 0.0, 0.0).child(action_pill(ui, refresh, "Refresh", false, false)))
 }
 
 fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a> {
@@ -157,27 +135,14 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
     } else if ui.clicked(me) {
         shell.modules.open = if shell.modules.open.as_deref() == Some(m.id.as_str()) { None } else { Some(m.id.clone()) };
     }
-    let lit = hover(ui, me);
-    let letter: String = m.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    let badge = row().size(40.0, 40.0).radius(12.0).center().no_shrink().bg(Color::WHITE).child(text(letter, bold(17.0, Color::BLACK)));
-    let mut chips = row().gap(6.0);
-    for (on, label) in [(m.plays_songs(), "Songs"), (m.has_lyrics(), "Lyrics"), (m.resources.iter().any(|r| r == "metadata"), "Song info"), (m.has_shader(), "Shader"), (m.theme.is_some(), "Theme")] {
-        if on {
-            chips = chips.child(row().px(8.0).py(2.0).radius(999.0).bg(Color::WHITE.with_alpha(0.1)).child(text(label, bold(11.0, TEXT_SECONDARY))));
-        }
-    }
-    let head = row()
-        .id(me)
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(14.0)
-        .radius(20.0)
-        .align_center()
-        .bg(Color::WHITE.with_alpha(0.04 * lit))
-        .child(badge)
-        .child(col().grow(1.0).min_w(0.0).gap(5.0).child(row().gap(8.0).align_center().child(text(m.name.clone(), bold(14.5, TEXT).lines(1))).child(text(format!("v{}", m.version), font(12.0, TEXT_TERTIARY)))).child(chips))
-        .child(div().id(toggle).child(toggle_switch(ui, toggle, m.enabled)));
+    let does: Vec<&str> = [(m.plays_songs(), "Songs"), (m.has_lyrics(), "Lyrics"), (m.resources.iter().any(|r| r == "metadata"), "Song info"), (m.has_shader(), "Shader"), (m.theme.is_some(), "Theme")]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, label)| crate::i18n::tr_str(label))
+        .collect();
+    let about = format!("{} · v{}", does.join(", "), m.version);
+    let switch = toggle_switch(ui, toggle, m.enabled).id(toggle);
+    let head = list_row(ui, me, Some("box"), m.name.clone(), Some(about.into()), Some(switch));
     let open = shell.modules.open.as_deref() == Some(m.id.as_str());
     if !open {
         return head;
@@ -187,12 +152,12 @@ fn module_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, i: usize) -> El<'a
         shell.backend.module_remove(m.id.clone());
         shell.modules.open = None;
     }
-    let mut details = col().w_full().gap(10.0).pad(0.0, 16.0, 14.0, 68.0);
+    let mut details = col().w_full().gap(12.0).pad(12.0, 0.0, 22.0, 39.0);
     if !m.description.is_empty() {
-        details = details.child(text(m.description.clone(), font(13.0, TEXT_SECONDARY).line_height(1.4)));
+        details = details.child(text(m.description.clone(), font(15.5, TEXT_SECONDARY)));
     }
     let who = m.author.clone().map(|a| format!("By {a} · {}", m.base)).unwrap_or_else(|| m.base.clone());
-    details = details.child(text(crate::i18n::tr((who).into()), font(12.0, TEXT_TERTIARY).lines(1)));
+    details = details.child(text(crate::i18n::tr((who).into()), font(14.0, TEXT_SECONDARY).lines(1)));
     if m.enabled {
         if m.theme.is_some() {
             let edit = id_at("mod-layout-editor", i);
@@ -227,18 +192,16 @@ pub(super) fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &mo
         next.values.insert(s.key.clone(), v);
         shell.backend.module_save(next);
     };
-    let title = text(s.label.clone(), bold(13.0, TEXT));
+    let title = text(s.label.clone(), bold(15.5, TEXT));
     match s.kind.as_str() {
         "select" => {
-            let mut chips = row().gap(6.0).wrap();
+            let mut chips = row().gap(18.0).wrap();
             for (o, option) in s.options.iter().enumerate() {
                 let me = id_pair("mod-opt", i * 64 + k, o);
                 if ui.clicked(me) && *option != value {
                     save(shell, option.clone());
                 }
-                let on = *option == value;
-                let lit = hover(ui, me);
-                chips = chips.child(row().id(me).px(12.0).py(6.0).radius(999.0).bg(if on { Color::WHITE } else { Color::WHITE.with_alpha(0.08 + 0.06 * lit) }).child(text(option.clone(), bold(12.0, if on { Color::BLACK } else { TEXT }))));
+                chips = chips.child(word_button(ui, me, option.clone(), *option == value));
             }
             col().gap(6.0).child(title).child(chips)
         }
@@ -258,7 +221,7 @@ pub(super) fn setting_row<'a>(shell: &mut Shell, ui: &mut Ui, m: &Module, s: &mo
                 let v = draft.clone();
                 save(shell, v);
             }
-            col().gap(6.0).child(title).child(field).child(row().gap(4.0).child(icon("check", 11.0, TEXT_TERTIARY)).child(text("Press return to save", font(11.5, TEXT_TERTIARY))))
+            col().child(title).child(field).child(text("Press return to save", font(14.0, TEXT_SECONDARY)).margin(6.0, 0.0, 0.0, 0.0))
         }
     }
 }

@@ -48,6 +48,8 @@ const KIND_IMAGE_RAMP: f32 = 8.0;
 const KIND_ARC: f32 = 9.0;
 // a plucked string, grad being where it's drawn from and to, its pull and half its width, uv its wave and color2 its left end, held point, bend and height
 const KIND_STRING: f32 = 10.0;
+// a strand between two points, grad being its ends, uv how far it bows, how high, how many and how far along its ripples are, and color2 half its width, the stretch of it that's drawn and how much it glows
+const KIND_STRAND: f32 = 11.0;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, q: Quad) -> VOut {
@@ -107,6 +109,10 @@ fn string_y(x: f32, uv: vec4<f32>, shape: vec4<f32>, pull: f32) -> f32 {
     let ripple = select(0.0, sin((x - shape.x) * uv.z - uv.y) * uv.x * sin(along * 3.14159265), x < shape.y);
     let b = (x - shape.y) / max(shape.z, 1.0);
     return shape.w + ripple + pull * exp(-b * b);
+}
+
+fn strand_y(u: f32, ends: vec4<f32>, uv: vec4<f32>) -> f32 {
+    return mix(ends.y, ends.w, u) + sin(clamp(u, 0.0, 1.0) * 3.14159265) * (uv.x + uv.y * sin(u * uv.z - uv.w));
 }
 
 // interleaved gradient noise, smoother than a sin hash and it skips a sin() per pixel
@@ -171,6 +177,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let dy = (in.p.y - string_y(x, in.uv, in.color2, in.grad.z)) / sqrt(1.0 + slope * slope);
         let d = length(vec2(in.p.x - x, dy)) - in.grad.w;
         color = in.color * clamp(0.5 - d, 0.0, 1.0);
+    } else if (kind == KIND_STRAND) {
+        var d = 0.0;
+        if (in.uv.x == 0.0 && in.uv.y == 0.0) {
+            // straight, so it can be measured exactly however steep it is
+            let along = in.grad.zw - in.grad.xy;
+            let t = clamp(dot(in.p - in.grad.xy, along) / max(dot(along, along), 1e-4), in.color2.y, in.color2.z);
+            d = length(in.p - in.grad.xy - along * t);
+        } else {
+            let wide = max(in.grad.z - in.grad.x, 1.0);
+            let u = clamp((in.p.x - in.grad.x) / wide, in.color2.y, in.color2.z);
+            let slope = strand_y(u + 0.5 / wide, in.grad, in.uv) - strand_y(u - 0.5 / wide, in.grad, in.uv);
+            d = length(vec2(in.p.x - in.grad.x - u * wide, (in.p.y - strand_y(u, in.grad, in.uv)) / sqrt(1.0 + slope * slope)));
+        }
+        let glow = 1.0 - smoothstep(0.0, 7.0 * max(in.color2.x, 0.5), d);
+        color = in.color * max(clamp(in.color2.x + 0.5 - d, 0.0, 1.0), in.color2.w * glow * glow);
     } else if (kind == KIND_GLYPH_SWEEP) {
         let uv = mix(in.uv.xy, in.uv.zw, clamp(local, vec2(0.0), vec2(1.0)));
         let d = in.grad.zw - in.grad.xy;

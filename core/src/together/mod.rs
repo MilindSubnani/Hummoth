@@ -91,6 +91,11 @@ pub struct Line {
 }
 
 impl Line {
+    // a line to nobody, for pictures of a room
+    pub fn silent() -> Self {
+        Self { tell: tokio::sync::mpsc::unbounded_channel().0, clock: Arc::default() }
+    }
+
     pub fn send(&self, message: Value) {
         let _ = self.tell.send(message);
     }

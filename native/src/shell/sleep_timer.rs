@@ -1,14 +1,20 @@
 // sleep timer state and menu page rendered inside the shared anchored sheet panel
 
-use super::sheet::{head, TILE, TILE_LIT};
-use super::Shell;
-use crate::gfx::{Align, Color};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
-use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
+use super::settings::{action_pill, toggle_row};
+use super::settings_prefs::{pref_bool, set_pref};
+use super::sheet::{head, plain_head};
+use super::{moth, Shell};
+use crate::gfx::{Align, Rect};
+use crate::theme::{font, title, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, id, paint, row, text, El, Painter, Ui};
+use crate::widgets::{go, list_row, text_field, TextFieldOpts};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::{Duration, Instant};
 
-const PRESETS: [u32; 8] = [1, 5, 10, 15, 25, 30, 45, 60];
+// all the way round the dial
+const ROUND: u32 = 120;
+// the music goes quiet over this long before it stops
+const FADE: f64 = 30.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Mode {
@@ -28,6 +34,11 @@ enum Mode {
 pub(crate) struct SleepTimer {
     mode: Mode,
     idle_minutes: u32,
+    // the volume before it began fading out, to go back to, and where the fade has it now
+    full: Option<(f32, f32)>,
+    // someone turned the volume while it faded, so it's left alone from there
+    left_alone: bool,
+    typing: bool,
     custom_h: String,
     custom_m: String,
     custom_s: String,
@@ -38,6 +49,9 @@ impl Default for SleepTimer {
         Self {
             mode: Mode::Off,
             idle_minutes: 30,
+            full: None,
+            left_alone: false,
+            typing: false,
             custom_h: String::new(),
             custom_m: "30".into(),
             custom_s: "00".into(),
@@ -64,6 +78,7 @@ impl SleepTimer {
 
     pub fn start_seconds(&mut self, secs: u64) {
         let secs = secs.max(1);
+        self.left_alone = false;
         self.mode = Mode::Counting { end_at: Instant::now() + Duration::from_secs(secs), total_secs: secs };
     }
 
@@ -146,30 +161,70 @@ impl SleepTimer {
         }
     }
 
-    fn display_state(&self) -> (u64, f32, bool, &'static str) {
-        let idle_secs = self.idle_minutes as u64 * 60;
+    // how loud the music still is while it fades out, nothing until then
+    fn fading(&self) -> Option<f32> {
+        let Mode::Counting { end_at, .. } = self.mode else { return None };
+        let left = end_at.saturating_duration_since(Instant::now()).as_secs_f64();
+        (left < FADE && !self.left_alone).then_some(((left / FADE) as f32).max(0.03))
+    }
+
+    // what the dial shows: seconds left, or the time it's set to
+    fn shown_secs(&self) -> u64 {
         match self.mode {
-            Mode::Off => (idle_secs, 1.0, idle_secs >= 3600, "Ready"),
-            Mode::EndOfSong => (0, 1.0, false, "Stops after this song"),
-            Mode::Counting { end_at, total_secs } => {
-                let rem = end_at.saturating_duration_since(Instant::now()).as_secs_f64();
-                let frac = if total_secs > 0 { (rem / total_secs as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                let secs = rem.ceil() as u64;
-                (secs, frac, secs >= 3600 || total_secs >= 3600, "Counting down")
-            }
-            Mode::Paused { remaining_secs, total_secs } => {
-                let frac = if total_secs > 0 { (remaining_secs / total_secs as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
-                let secs = remaining_secs.ceil() as u64;
-                (secs, frac, secs >= 3600 || total_secs >= 3600, "Paused")
-            }
+            Mode::Off | Mode::EndOfSong => self.idle_minutes as u64 * 60,
+            Mode::Counting { end_at, .. } => end_at.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64,
+            Mode::Paused { remaining_secs, .. } => remaining_secs.ceil() as u64,
         }
     }
 
-    fn active_preset(&self) -> Option<u32> {
-        match self.mode {
-            Mode::Counting { total_secs, .. } | Mode::Paused { total_secs, .. } if total_secs % 60 == 0 => Some((total_secs / 60) as u32),
-            Mode::Off => Some(self.idle_minutes),
-            _ => None,
+    // the dial turned to this many minutes
+    fn set_minutes(&mut self, minutes: u32) {
+        self.idle_minutes = minutes;
+        if self.is_running() {
+            self.start_minutes(minutes);
+        } else if !self.is_end_of_song() {
+            self.mode = Mode::Off;
+        }
+    }
+}
+
+const FINISH: [&str; 2] = ["playback", "sleepFinishesSong"];
+const QUIETLY: [&str; 2] = ["playback", "sleepFadesOut"];
+
+impl Shell {
+    // counts the timer down, true once the music should stop now
+    pub(super) fn tick_sleep(&mut self) -> bool {
+        let finish = pref_bool(&self.settings, &FINISH, false);
+        let quietly = !finish && self.steer.is_none() && pref_bool(&self.settings, &QUIETLY, true);
+        match self.sleep_timer.fading().filter(|_| quietly) {
+            Some(part) => {
+                let now = self.player.volume();
+                let timer = &mut self.sleep_timer;
+                let (full, held) = *timer.full.get_or_insert((now, now));
+                if (now - held).abs() > 0.002 {
+                    timer.full = None;
+                    timer.left_alone = true;
+                } else if !timer.left_alone {
+                    self.player.set_volume(full * part);
+                    timer.full = Some((full, self.player.volume()));
+                }
+            }
+            None if !self.sleep_timer.is_running() || !quietly => self.stop_fading(),
+            None => {}
+        }
+        if !self.sleep_timer.tick() {
+            return false;
+        }
+        if finish && self.steered().is_none() {
+            self.sleep_timer.start_end_of_song();
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn stop_fading(&mut self) {
+        if let Some((full, _)) = self.sleep_timer.full.take() {
+            self.player.set_volume(full);
         }
     }
 }
@@ -192,13 +247,9 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
             Mode::Off | Mode::EndOfSong => {
                 let mins = shell.sleep_timer.idle_minutes;
                 shell.sleep_timer.start_minutes(mins);
+                shell.sheet.close();
+                shell.toast("Sleep well.".into());
             }
-        }
-    }
-    for (i, &mins) in PRESETS.iter().enumerate() {
-        if ui.clicked(id_at("st-preset", i)) {
-            shell.sleep_timer.idle_minutes = mins;
-            shell.sleep_timer.start_minutes(mins);
         }
     }
     if ui.clicked(id("st-eos")) {
@@ -208,6 +259,9 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
             shell.sleep_timer.start_end_of_song();
         }
     }
+    if ui.clicked(id("st-type")) {
+        shell.sleep_timer.typing = !shell.sleep_timer.typing;
+    }
     if ui.clicked(id("st-cancel")) && shell.sleep_timer.is_active() {
         shell.sleep_timer.clear();
         shell.sheet.close();
@@ -215,206 +269,97 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
 }
 
 pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec<El<'a>>, f32) {
-    let field_opts = |placeholder: &'static str| TextFieldOpts {
-        placeholder,
-        max_len: 2,
-        digits_only: true,
-        font_size: 16.0,
-        height: 36.0,
-        radius: 10.0,
-        bg: Some(Color::hex(0x232323)),
-        ..TextFieldOpts::default()
-    };
-    let (h_field, _, h_done) = text_field(ui, id("st-h"), &mut shell.sleep_timer.custom_h, field_opts("00"));
-    let (m_field, _, m_done) = text_field(ui, id("st-m"), &mut shell.sleep_timer.custom_m, field_opts("00"));
-    let (s_field, _, s_done) = text_field(ui, id("st-s"), &mut shell.sleep_timer.custom_s, field_opts("00"));
-    clamp_digits(&mut shell.sleep_timer.custom_h, 99);
-    clamp_digits(&mut shell.sleep_timer.custom_m, 59);
-    clamp_digits(&mut shell.sleep_timer.custom_s, 59);
-
-    let custom_total = parse_u64(&shell.sleep_timer.custom_h) * 3600 + parse_u64(&shell.sleep_timer.custom_m) * 60 + parse_u64(&shell.sleep_timer.custom_s);
-    if custom_total > 0 && (ui.clicked(id("st-set-custom")) || h_done || m_done || s_done) {
-        shell.sleep_timer.start_seconds(custom_total);
+    let me = id("st-dial");
+    if let (true, Some(r), Some((x, y))) = (ui.dragging(me) || ui.clicked(me), ui.rect(me), ui.input.pointer) {
+        // straight up is nothing and it goes round with the clock, five minutes at a time
+        let turn = (x - r.x - r.w * 0.5).atan2(r.y + r.h * 0.5 - y).rem_euclid(TAU) / TAU;
+        shell.sleep_timer.set_minutes(((turn * 24.0).round() as u32 * 5).clamp(5, ROUND));
     }
-
-    let (secs, frac, show_h, status_label) = shell.sleep_timer.display_state();
-    let clock_str = if shell.sleep_timer.is_end_of_song() { "End of song".into() } else { format_clock(secs, show_h) };
-    let clock_size = if shell.sleep_timer.is_end_of_song() { 22.0 } else { 34.0 };
-    let is_running = shell.sleep_timer.is_running();
-    let is_paused = matches!(shell.sleep_timer.mode, Mode::Paused { .. });
-    let is_active = shell.sleep_timer.is_active();
-    let is_eos = shell.sleep_timer.is_end_of_song();
-    let active_preset = shell.sleep_timer.active_preset();
-
-    let header = if show_back {
-        head(ui, "Sleep timer")
+    let secs = shell.sleep_timer.shown_secs();
+    let to_end = shell.sleep_timer.is_end_of_song();
+    let running = shell.sleep_timer.is_running();
+    let turn = ui.anim(id("st-turn"), (secs as f32 / 60.0 / ROUND as f32).min(1.0), if ui.dragging(me) { 0.12 } else { 0.4 }, crate::ui::Curve::Ios);
+    let ends = chrono::Local::now() + chrono::Duration::seconds(secs as i64);
+    let (number, under) = if to_end {
+        ("1".to_string(), crate::i18n::tr_str("song, then it stops").to_string())
+    } else if running && secs < 60 {
+        (secs.to_string(), crate::i18n::tr_str("seconds left").to_string())
     } else {
-        row()
-            .h(36.0)
-            .px(4.0)
-            .gap(10.0)
-            .align_center()
-            .child(row().size(30.0, 30.0).radius(15.0).center().bg(Color::WHITE).child(icon("clock", 14.0, Color::BLACK)))
-            .child(text("Sleep timer", bold(14.5, TEXT)))
+        (secs.div_ceil(60).to_string(), crate::i18n::tr(format!("minutes, until {}", ends.format("%-I:%M %p")).into()).into_owned())
     };
+    let dial = div().id(me).w_full().h(270.0).no_shrink().child(paint(move |p: &mut Painter<'_>, r: Rect| dial(p, r, turn, to_end, &number, &under)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
 
-    let progress_bar = div()
-        .w_full()
-        .h(5.0)
-        .radius(2.5)
-        .bg(Color::WHITE.with_alpha(0.14))
-        .clip()
-        .child(div().h_full().w_pct(frac).radius(2.5).bg(Color::WHITE));
+    let active = shell.sleep_timer.is_active() && !to_end;
+    let label = if running { "Pause the timer" } else if active { "Carry on" } else { "Start" };
+    let steps = row().w_full().gap(10.0).justify_center().no_shrink()
+        .child(action_pill(ui, id("st-minus"), "1 less", false, false))
+        .child(action_pill(ui, id("st-plus"), "1 more", false, false))
+        .child_if(shell.sleep_timer.is_active(), || action_pill(ui, id("st-cancel"), "Cancel timer", true, false));
 
-    let main_id = id("st-main");
-    let main_lit = hover(ui, main_id);
-    let main_press = bounce(ui, main_id, 1.03, 0.96);
-    let main_label = if is_running { "Pause" } else if is_paused { "Resume" } else { "Start" };
-    let controls = row()
-        .w_full()
-        .justify_center()
-        .align_center()
-        .gap(8.0)
-        .child(step_pill(ui, id("st-minus"), "-1m"))
-        .child(
-            row()
-                .id(main_id)
-                .h(38.0)
-                .px(22.0)
-                .radius(19.0)
-                .center()
-                .bg(Color::WHITE.with_alpha(0.92 + 0.08 * main_lit))
-                .scale(main_press)
-                .child(text(main_label, bold(13.5, Color::BLACK))),
-        )
-        .child(step_pill(ui, id("st-plus"), "+1m"));
-
-    let countdown_card = col()
-        .w_full()
-        .pad(14.0, 14.0, 12.0, 14.0)
-        .gap(10.0)
-        .radius(16.0)
-        .bg(TILE)
-        .align_center()
-        .child(text(clock_str, bold(clock_size, TEXT).tracking(-0.02).align(Align::Center)).w_full())
-        .child(progress_bar)
-        .child(text(crate::i18n::tr(status_label.into()), font(11.5, TEXT_SECONDARY).align(Align::Center)).w_full())
-        .child(controls);
-
-    let mut quick_card = col().w_full().pad(10.0, 12.0, 10.0, 12.0).gap(6.0).radius(16.0).bg(TILE).child(text("Quick set", bold(11.5, TEXT_SECONDARY)));
-    for (r_idx, slice) in PRESETS.chunks(4).enumerate() {
-        let mut r = row().w_full().gap(6.0);
-        for (c_idx, &mins) in slice.iter().enumerate() {
-            let idx = r_idx * 4 + c_idx;
-            let me = id_at("st-preset", idx);
-            let lit = hover(ui, me);
-            let picked = active_preset == Some(mins);
-            let label = if mins < 60 { format!("{mins}m") } else { "1h".into() };
-            r = r.child(
-                row()
-                    .id(me)
-                    .grow(1.0)
-                    .h(32.0)
-                    .radius(10.0)
-                    .center()
-                    .bg(if picked { Color::WHITE } else { Color::hex(0x232323).lerp(TILE_LIT, lit) })
-                    .child(text(label, bold(12.0, if picked { Color::BLACK } else { TEXT }))),
-            );
+    let (eos, _) = toggle_row(ui, id("st-eos"), None, "Stop after this song", to_end);
+    let mut dirty = false;
+    let mut switch = |shell: &mut Shell, ui: &mut Ui, me: &'static str, path: &[&str; 2], name: &'static str, usual: bool| {
+        let on = pref_bool(&shell.settings, path, usual);
+        let (el, flip) = toggle_row(ui, id(me), None, name, on);
+        if flip {
+            set_pref(&mut shell.settings, path, serde_json::json!(!on));
+            dirty = true;
         }
-        quick_card = quick_card.child(r);
-    }
-
-    let set_id = id("st-set-custom");
-    let can_set = custom_total > 0;
-    let set_lit = if can_set { hover(ui, set_id) } else { 0.0 };
-    let set_label = if can_set {
-        format!("Set for {}", format_clock(custom_total, custom_total >= 3600))
-    } else {
-        "Enter a time".into()
+        el
     };
-    fn time_col<'a>(field: El<'a>, caption: &'static str) -> El<'a> {
-        col().grow(1.0).min_w(0.0).gap(3.0).align_center().child(field).child(text(caption, font(10.5, TEXT_SECONDARY)))
+    let finish = switch(shell, ui, "st-finish", &FINISH, "Finish the song first", false);
+    let fade = switch(shell, ui, "st-fade", &QUIETLY, "Fade out slowly", true);
+    if dirty {
+        shell.backend.update_settings(shell.settings.clone());
     }
-    let custom_card = col()
-        .w_full()
-        .pad(11.0, 12.0, 11.0, 12.0)
-        .gap(8.0)
-        .radius(16.0)
-        .bg(TILE)
-        .child(text("Custom time", bold(12.5, TEXT)))
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .align_center()
-                .child(time_col(h_field, "Hours"))
-                .child(text(":", bold(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 12.0, 0.0))
-                .child(time_col(m_field, "Minutes"))
-                .child(text(":", bold(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 12.0, 0.0))
-                .child(time_col(s_field, "Seconds")),
-        )
-        .child(
-            row()
-                .id(set_id)
-                .w_full()
-                .h(34.0)
-                .radius(12.0)
-                .center()
-                .bg(if can_set { Color::WHITE.with_alpha(0.9 + 0.1 * set_lit) } else { Color::WHITE.with_alpha(0.08) })
-                .child(text(set_label, bold(12.5, if can_set { Color::BLACK } else { TEXT_SECONDARY }))),
-        );
 
-    let eos_id = id("st-eos");
-    let eos_lit = hover(ui, eos_id);
-    let cancel_id = id("st-cancel");
-    let cancel_lit = if is_active { hover(ui, cancel_id) } else { 0.0 };
-    let footer_group = col()
-        .w_full()
-        .radius(16.0)
-        .bg(TILE)
-        .clip()
-        .child(
-            row()
-                .id(eos_id)
-                .w_full()
-                .h(42.0)
-                .px(13.0)
-                .gap(10.0)
-                .align_center()
-                .bg(TILE_LIT.with_alpha(eos_lit))
-                .child(icon("clock", 15.0, TEXT.with_alpha(0.85)))
-                .child(text("End after current song", font(13.0, TEXT)).grow(1.0).min_w(0.0))
-                .child(toggle_switch(ui, eos_id, is_eos)),
-        )
-        .child_if(is_active, || {
-            row()
-                .id(cancel_id)
-                .w_full()
-                .h(40.0)
-                .px(13.0)
-                .gap(10.0)
-                .align_center()
-                .bg(TILE_LIT.with_alpha(cancel_lit))
-                .child(icon("close", 14.0, Color::hex(0xff8a80)))
-                .child(text("Cancel timer", bold(13.0, Color::hex(0xff8a80))))
-        });
-
-    let est = 20.0 + 40.0 + 160.0 + 104.0 + 136.0 + if is_active { 82.0 } else { 42.0 } + 32.0;
-    (vec![header, countdown_card, quick_card, custom_card, footer_group], est)
+    let start = go(ui, id("st-main"), label, true).w_full().margin(4.0, 0.0, 0.0, 0.0);
+    let mut body = vec![if show_back { head(ui, "Sleep timer") } else { plain_head("Sleep timer") }, dial, steps, start, eos, finish, fade];
+    body.push(list_row(ui, id("st-type"), None, "Type an exact time", None, None));
+    if shell.sleep_timer.typing {
+        body.push(exact(shell, ui));
+    }
+    (body, 640.0)
 }
 
-fn step_pill<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
-    let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.03, 0.95);
-    row()
-        .id(me)
-        .h(34.0)
-        .px(12.0)
-        .radius(17.0)
-        .center()
-        .bg(Color::WHITE.with_alpha(0.10 + 0.08 * lit))
-        .scale(press)
-        .child(text(label, bold(12.0, TEXT)))
+fn dial(p: &mut Painter<'_>, r: Rect, turn: f32, to_end: bool, number: &str, under: &str) {
+    let look = moth::colours(p.scene);
+    let (cx, cy, reach) = (r.x + r.w * 0.5, r.y + r.h * 0.5, 116.0);
+    let at = |a: f32, far: f32| (cx + (a - FRAC_PI_2).cos() * far, cy + (a - FRAC_PI_2).sin() * far);
+    for k in 0..60 {
+        let a = k as f32 / 60.0 * TAU;
+        let long = k % 5 == 0;
+        let on = !to_end && k as f32 / 60.0 < turn;
+        p.scene.path(&[at(a, reach - if long { 15.0 } else { 9.0 }), at(a, reach)], if long { 2.0 } else { 1.2 }, if on { look.figure } else { look.ink.with_alpha(0.2) });
+    }
+    if !to_end {
+        let (x, y) = at(turn * TAU, reach + 1.0);
+        p.scene.fill(Rect::new(x - 12.0, y - 12.0, 24.0, 24.0), 12.0, look.ink);
+    }
+    let big = title(56.0, TEXT);
+    let wide = p.text.measure(number, &big).0;
+    p.scene.text(p.text, number, cx - wide * 0.5, cy - 48.0, &big);
+    let small = font(15.0, TEXT_SECONDARY).align(Align::Center).wrap(190.0);
+    p.scene.text(p.text, under, cx - 95.0, cy + 26.0, &small);
+}
+
+// hours, minutes and seconds, for a time the dial can't be turned to
+fn exact<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let t = &mut shell.sleep_timer;
+    let mut entered = false;
+    let mut line = row().w_full().gap(14.0).align_end().no_shrink();
+    for (key, name, typed, most) in [("st-h", "Hours", &mut t.custom_h, 99), ("st-m", "Minutes", &mut t.custom_m, 59), ("st-s", "Seconds", &mut t.custom_s, 59)] {
+        let (field, _, done) = text_field(ui, id(key), typed, TextFieldOpts { placeholder: "0", max_len: 2, digits_only: true, ..TextFieldOpts::default() });
+        clamp_digits(typed, most);
+        entered |= done;
+        line = line.child(col().w(0.0).grow(1.0).child(text(name, font(14.5, TEXT_SECONDARY))).child(field));
+    }
+    let all = parse_u64(&t.custom_h) * 3600 + parse_u64(&t.custom_m) * 60 + parse_u64(&t.custom_s);
+    if all > 0 && (entered || ui.clicked(id("st-set-custom"))) {
+        t.start_seconds(all);
+        t.typing = false;
+    }
+    line.child(action_pill(ui, id("st-set-custom"), "Set", false, all > 0))
 }
 
 fn parse_u64(s: &str) -> u64 {
@@ -458,6 +403,17 @@ mod tests {
         assert!(st.is_running());
         st.clear();
         assert!(!st.is_active());
+    }
+
+    #[test]
+    fn it_only_goes_quiet_at_the_very_end() {
+        let mut st = SleepTimer::default();
+        st.start_seconds(120);
+        assert!(st.fading().is_none());
+        st.start_seconds(15);
+        assert!(st.fading().is_some_and(|part| (0.4..=0.5).contains(&part)));
+        st.pause();
+        assert!(st.fading().is_none());
     }
 
     #[test]

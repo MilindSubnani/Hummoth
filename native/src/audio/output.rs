@@ -57,7 +57,7 @@ pub(crate) fn has_device(id: &str) -> bool {
 // the picked or default output device at its own rate, so the system never switches the hardware's rate under other apps
 pub(crate) fn open(shared: Arc<Shared>, preferred: Option<&str>, mut make_ring: impl FnMut(u32, usize) -> Consumer<f32>) -> Result<Output, String> {
     let host = cpal::default_host();
-    let device = pick(&host, preferred).ok_or("There's no sound output on this computer.")?;
+    let device = pick(&host, preferred).ok_or("There's no sound output on this device.")?;
     let first = match open_on(&device, shared.clone(), &mut make_ring) {
         Ok(output) => return Ok(output),
         Err(e) => e,

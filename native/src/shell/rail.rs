@@ -1,339 +1,73 @@
-// the docked matte left rail, compact 60px by default and expandable to 216px with labels and pinned playlists
+// the pages down the left side of a computer's window, five names with a light beside the open one
 
 use super::{Shell, Tab};
-use crate::backend::CollectionId;
-use crate::gfx::{Color, Rect, Scene, TextSystem};
-const NAV_IDS: [&str; 6] = ["nav-home", "nav-library", "nav-local", "nav-downloads", "nav-search", "nav-stats"];
+use crate::gfx::{Rect, Scene, TextSystem};
+use crate::theme::{bold, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, text, Curve, El, Id, Ui};
+use crate::widgets::{bounce, hover};
 
+pub(super) const WIDTH: f32 = 104.0;
+const ITEM_H: f32 = 76.0;
+const GAP: f32 = 10.0;
+
+// the pages everything else hangs off, the same five on a phone
+pub(super) const PLACES: [(&str, &str, &str); 5] = [("nav-home", "home", "Home"), ("nav-search", "search", "Search"), ("nav-dj", "dj", "DJ"), ("nav-library", "library", "Library"), ("nav-stats", "profile", "You")];
+
+// which of the five a page belongs to
+pub(super) fn place(shell: &Shell) -> usize {
+    match shell.tab {
+        _ if shell.settings_ui.open => 4,
+        Tab::Home => 0,
+        Tab::Search => 1,
+        Tab::Dj => 2,
+        Tab::Library | Tab::Local | Tab::Downloads => 3,
+        Tab::Stats => 4,
+    }
+}
+
+// a theme may let a press be dragged onto another name
 pub(super) fn dragged_destination(shell: &Shell, ui: &Ui) -> Option<Id> {
-    if !shell.theme.nav_draggable() || shell.settings_ui.open || shell.full_open
-        || !NAV_IDS.iter().any(|name| ui.released_from(id(name))) {
+    if !shell.theme.nav_draggable() || shell.settings_ui.open || shell.full_open || !PLACES.iter().any(|(name, ..)| ui.released_from(id(name))) {
         return None;
     }
     let (x, y) = ui.input.pointer?;
-    NAV_IDS.into_iter().map(id).find(|key| ui.rect(*key).is_some_and(|rect| rect.contains(x, y)))
+    PLACES.into_iter().map(|(name, ..)| id(name)).find(|key| ui.rect(*key).is_some_and(|rect| rect.contains(x, y)))
 }
 
-use crate::pages::Opened;
-use crate::theme::{
-    bold, font, BORDER_SUBTLE, PANEL, PANEL_RADIUS, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY,
-};
-use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Ui};
-use crate::widgets::{bounce, hover};
-
-pub(super) fn sidebar(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect, expand_t: f32) {
-    let expanded = expand_t >= 0.35;
-    let label_alpha = ((expand_t - 0.25) / 0.75).clamp(0.0, 1.0);
-    let top_pad = if shell.mac { 36.0 } else { 12.0 };
-
-    let logo = id("corner-logo");
-    let toggle = id("corner-toggle");
-    let toggle_lit = hover(ui, toggle);
-    let toggle_press = bounce(ui, toggle, 1.0, 0.94);
-    let toggle_icon = if shell.sidebar_open { "sidebar" } else { "sidebarExpand" };
-
-    let logo_el = row()
-        .id(logo)
-        .h(32.0)
-        .gap(8.0)
-        .px(if expanded { 6.0 } else { 0.0 })
-        .align_center()
-        .justify_center()
-        .child(icon("hummoth", 22.0, Color::WHITE.with_alpha(0.94)))
-        .child_if(label_alpha > 0.02, || text("Hummoth", bold(15.0, TEXT).lines(1)).opacity(label_alpha));
-
-    let toggle_el = row()
-        .id(toggle)
-        .size(32.0, 32.0)
-        .radius(8.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(toggle_lit))
-        .scale(toggle_press)
-        .child(icon(toggle_icon, 16.0, TEXT_SECONDARY.lerp(TEXT, toggle_lit)));
-
-    let header = if expanded {
-        row().w_full().justify_between().align_center().child(logo_el).child(toggle_el)
-    } else {
-        col().w_full().align_center().gap(6.0).child(logo_el).child(toggle_el)
-    };
-
-    let nav = col()
-        .w_full()
-        .gap(4.0)
-        .child(nav_row(shell, ui, id("nav-home"), "Home", if shell.tab == Tab::Home { "homeFilled" } else { "home" }, shell.tab == Tab::Home, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-search"), "Search", if shell.tab == Tab::Search { "searchFilled" } else { "search" }, shell.tab == Tab::Search, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-library"), "Library", if shell.tab == Tab::Library { "libraryFilled" } else { "library" }, shell.tab == Tab::Library, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-local"), "Local", if shell.tab == Tab::Local { "folderFilled" } else { "folder" }, shell.tab == Tab::Local, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-downloads"), "Downloads", "download", shell.tab == Tab::Downloads, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-stats"), "Stats", "chart", shell.tab == Tab::Stats, expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-dj"), "Hummoth DJ", "graphicEq", shell.dj.on(), expanded, label_alpha))
-        .child(nav_row(shell, ui, id("nav-together"), "Listen together", "artist", shell.together.in_room(), expanded, label_alpha));
-
-    let mut playlists = col()
-        .scroll_y(id("rail-scroll"))
-        .no_scrollbar()
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .gap(4.0)
-        .pad(2.0, 0.0, 2.0, 0.0)
-        .child(liked_button(ui, expanded, label_alpha));
-
-    let showing = shell.route.as_ref().and_then(|r| match &r.opened.id {
-        CollectionId::Playlist(id) => Some(id.clone()),
-        _ => None,
-    });
-    let mut to_open = None;
-    for (i, entry) in rail_playlists(shell).into_iter().enumerate() {
-        let me = id_at("rail-playlist", i);
-        if ui.clicked(me) {
-            to_open = Some(Opened {
-                id: CollectionId::Playlist(entry.id.clone()),
-                title: entry.name.clone(),
-                cover: entry.art.clone(),
-            });
-        }
-        if ui.context_clicked(me) {
-            super::sheet::open_item(shell, crate::pages::library::playlist_item(&entry.id, &entry.name), me, None);
-        }
-        let art = entry.art.as_deref().and_then(|u| shell.covers(scene.scale()).get(u, 34.0, 34.0));
-        playlists = playlists.child(playlist_button(ui, me, &entry, art, showing.as_deref() == Some(entry.id.as_str()), expanded, label_alpha));
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, rect: Rect) {
+    let top = if shell.mac { 52.0 } else { 34.0 };
+    let open = place(shell);
+    let glide = if super::settings_prefs::animations_enabled(&shell.settings) { 0.42 } else { 0.0 };
+    let at = ui.anim(id("rail-at"), open as f32, glide, Curve::Ios);
+    if let Some(bar) = shell.theme.bar(rect, |i| rect.y + top + i * (ITEM_H + GAP), at, ITEM_H) {
+        ui.render(scene, text_system, bar, rect);
     }
-    let playlists = playlists.child(new_button(ui, expanded, label_alpha));
-    if let Some(opened) = to_open {
-        shell.open(opened, None);
+    let mut names = col().w_full().h_full().pad(top, 0.0, 0.0, 0.0).gap(GAP);
+    for (i, (key, glyph, name)) in PLACES.into_iter().enumerate() {
+        names = names.child(item(shell, ui, id(key), glyph, name, i == open));
     }
-
-    let gear = id("rail-settings");
-    let gear_lit = hover(ui, gear);
-    let gear_press = bounce(ui, gear, 1.0, 0.95);
-    let gear_on = shell.settings_ui.open;
-    let gear_btn = footer_row(
-        gear,
-        expanded,
-        label_alpha,
-        if gear_on { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(gear_lit) },
-        gear_press,
-        icon("settings", 16.0, if gear_on { TEXT } else { TEXT_SECONDARY.lerp(TEXT, gear_lit) }),
-        "Settings",
-        if gear_on { TEXT } else { TEXT_SECONDARY.lerp(TEXT, gear_lit) },
-    );
-
-    let profile = id("rail-profile");
-    let profile_lit = hover(ui, profile);
-    let profile_press = bounce(ui, profile, 1.0, 0.95);
-    let profile_name = super::settings_prefs::profile_name(&shell.settings);
-    let profile_label = if profile_name.is_empty() { "Profile".to_string() } else { profile_name };
-    let avatar = match shell.profiles.avatar_tex {
-        Some(tex) => image(tex).size(26.0, 26.0).radius(13.0),
-        None => row()
-            .size(26.0, 26.0)
-            .radius(13.0)
-            .center()
-            .bg(SURFACE)
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("profile", 13.0, TEXT)),
-    };
-    let profile_btn = row()
-        .id(profile)
-        .w_full()
-        .h(36.0)
-        .px(if expanded { 9.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(profile_lit))
-        .scale(profile_press)
-        .child(avatar)
-        .child_if(expanded, || text_raw(profile_label, font(13.0, TEXT_SECONDARY.lerp(TEXT, profile_lit)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha));
-
-    let footer = col().w_full().gap(4.0).child(gear_btn).child(profile_btn);
-
-    let glass = shell.theme.paint_glass(super::module_theme::accent(shell, ""), false);
-    let mut rail = col()
-        .w_full()
-        .h_full()
-        .pad(top_pad, 8.0, 10.0, 8.0)
-        .radius(PANEL_RADIUS)
-        .bg(if glass.is_some() { Color::TRANSPARENT } else { PANEL })
-        .stroke(1.0, BORDER_SUBTLE)
-        .clip();
-    if let Some(glass) = glass {
-        rail = rail.child(paint(move |p, rect| glass(p.scene, rect)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
-    }
-    let selected = [Tab::Home, Tab::Search, Tab::Library, Tab::Local, Tab::Downloads, Tab::Stats].iter().position(|tab| *tab == shell.tab);
-    let nav_top = top_pad + if expanded { 32.0 } else { 70.0 } + 21.0;
-    if let Some(bar) = selected.and_then(|index| shell.theme.bar(index, nav_top)) {
-        rail = rail.child(bar);
-    }
-    let rail = rail.child(header)
-        .child(divider())
-        .child(nav)
-        .child(divider())
-        .child(playlists)
-        .child(divider())
-        .child(footer);
-    ui.render(scene, text_system, rail, rect);
+    ui.render(scene, text_system, names, rect);
+    let look = super::moth::colours(scene);
+    let y = rect.y + top + ITEM_H * 0.5 + at * (ITEM_H + GAP);
+    scene.soft(Rect::new(rect.x + 4.0, y - 10.0, 20.0, 20.0), 10.0, 12.0, look.figure.with_alpha(0.4));
+    scene.fill(Rect::new(rect.x + 11.5, y - 2.5, 5.0, 5.0), 2.5, look.figure);
+    scene.fill(Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.h), 0.0, LINE);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn nav_row<'a>(shell: &Shell, ui: &mut Ui, me: Id, label: &'static str, glyph: &'static str, selected: bool, expanded: bool, label_alpha: f32) -> El<'a> {
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let pose = shell.theme.nav_pose(ui, me, selected, super::settings_prefs::animations_enabled(&shell.settings));
-    let target = shell.theme.nav_draggable() && ui.hovered(me) && NAV_IDS.iter().any(|key| ui.dragging(id(key)));
-    let bg = if target || selected { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
-    let fg = if selected { TEXT } else { TEXT_SECONDARY.lerp(TEXT, h) };
-    row()
+fn item<'a>(shell: &Shell, ui: &mut Ui, me: Id, glyph: &'static str, name: &'static str, on: bool) -> El<'a> {
+    let lit = hover(ui, me).max(if on { 1.0 } else { 0.0 });
+    let press = bounce(ui, me, 1.0, 0.93);
+    let pose = shell.theme.nav_pose(ui, me, on, super::settings_prefs::animations_enabled(&shell.settings));
+    let colour = TEXT_SECONDARY.lerp(TEXT, lit);
+    col()
         .id(me)
         .w_full()
-        .h(36.0)
-        .px(if expanded { 10.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
+        .h(ITEM_H)
+        .gap(6.0)
         .align_center()
         .justify_center()
         .no_shrink()
-        .bg(bg)
         .scale(press)
-        .child(row().size(20.0, 20.0).center().no_shrink().child(icon(glyph, 17.0, fg).scale(pose.scale).offset(pose.x, pose.y).opacity(pose.opacity)))
-        .child_if(expanded, || text(label, bold(13.0, fg).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn footer_row<'a>(me: Id, expanded: bool, label_alpha: f32, bg: Color, scale: f32, glyph: El<'a>, label: &'static str, fg: Color) -> El<'a> {
-    row()
-        .id(me)
-        .w_full()
-        .h(36.0)
-        .px(if expanded { 10.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(bg)
-        .scale(scale)
-        .child(row().size(20.0, 20.0).center().no_shrink().child(glyph))
-        .child_if(expanded, || text(label, font(13.0, fg).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-fn divider<'a>() -> El<'a> {
-    div().w_full().h(1.0).no_shrink().margin(10.0, 0.0, 10.0, 0.0).bg(BORDER_SUBTLE)
-}
-
-// one playlist in the rail, its cover or a picked picture, else its first letter
-struct RailPlaylist {
-    id: String,
-    name: String,
-    art: Option<String>,
-}
-
-fn rail_playlists(shell: &Shell) -> Vec<RailPlaylist> {
-    let Some(snap) = shell.library.snapshot() else { return Vec::new() };
-    let mine = snap.playlists.iter();
-    let kept = snap.device_playlists.iter().filter(|p| p.in_my_playlists);
-    mine.chain(kept)
-        .map(|p| {
-            // a picked picture is a path on disk; a drawn style key has no picture, so the songs' covers stand in
-            let picked = p.cover.as_deref().filter(|c| std::path::Path::new(c).is_absolute()).map(str::to_string);
-            RailPlaylist {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                art: picked.or_else(|| p.covers.first().cloned()),
-            }
-        })
-        .collect()
-}
-
-fn playlist_button<'a>(ui: &mut Ui, me: Id, p: &RailPlaylist, art: Option<crate::gfx::ImageId>, open: bool, expanded: bool, label_alpha: f32) -> El<'a> {
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let face = match art {
-        Some(img) => image(img).size(34.0, 34.0).radius(8.0),
-        None => {
-            let letter: String = p.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-            row()
-                .size(34.0, 34.0)
-                .radius(8.0)
-                .center()
-                .bg(SURFACE)
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(text(letter, bold(13.0, Color::WHITE.with_alpha(0.84))))
-        }
-    };
-    let face = face.stroke(if open { 1.5 } else { 0.0 }, if open { Color::WHITE.with_alpha(0.75) } else { Color::TRANSPARENT });
-    row()
-        .id(me)
-        .w_full()
-        .h(42.0)
-        .px(if expanded { 5.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(if open { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) })
-        .scale(press)
-        .child(face)
-        .child_if(expanded, || text_raw(p.name.clone(), font(13.0, if open { TEXT } else { TEXT_SECONDARY.lerp(TEXT, h) }).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-fn liked_button<'a>(ui: &mut Ui, expanded: bool, label_alpha: f32) -> El<'a> {
-    let me = id("rail-liked");
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let badge = row()
-        .size(34.0, 34.0)
-        .radius(8.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("heartFilled", 15.0, TEXT));
-    row()
-        .id(me)
-        .w_full()
-        .h(42.0)
-        .px(if expanded { 5.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(badge)
-        .child_if(expanded, || text("Liked songs", font(13.0, TEXT_SECONDARY.lerp(TEXT, h)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
-}
-
-fn new_button<'a>(ui: &mut Ui, expanded: bool, label_alpha: f32) -> El<'a> {
-    let me = id("rail-new");
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.96);
-    let plus_box = row()
-        .size(34.0, 34.0)
-        .radius(8.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon("plus", 15.0, TEXT_SECONDARY.lerp(TEXT, h)));
-    row()
-        .id(me)
-        .w_full()
-        .h(42.0)
-        .px(if expanded { 5.0 } else { 0.0 })
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .justify_center()
-        .no_shrink()
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(plus_box)
-        .child_if(expanded, || text("New playlist", font(13.0, TEXT_TERTIARY.lerp(TEXT, h)).lines(1)).grow(1.0).min_w(0.0).opacity(label_alpha))
+        .child(div().scale(pose.scale).offset(pose.x, pose.y).opacity(pose.opacity).child(icon(glyph, 23.0, colour)))
+        .child(text(name, bold(14.0, colour).lines(1)))
 }

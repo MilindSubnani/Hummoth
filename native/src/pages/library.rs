@@ -1,33 +1,24 @@
-// the library tab, the phone's and the tv's together, filter chips, a listening stats card, category cards with covers peeking out, pinned playlists and the chosen list, with covers picked per playlist
+// the library: the ways into it, then its playlists, loved songs, best bits, what played lately and what other devices share
 
 use super::artwork::{self, Art, CoverChoice, CoverStyle, Shape};
-use super::shelves::Frame;
+use super::shelves::{song_row, Frame};
 use super::{Covers, Opened};
 use crate::backend::{Backend, CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
 use crate::gfx::Color;
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_GLASS, BORDER_SUBTLE, HOVER, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, Ui};
-use crate::widgets::{bounce, filter_capsule, hover};
+use crate::shell::bits::Bit;
+use crate::theme::{bold, font, title, ACCENT, HOVER, LIFT, LINE, PANEL, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, row, sub, text, text_raw, Curve, El, Id, Ui};
+use crate::widgets::{bounce, filter_capsule, go_with, hover, icon_button, list_row};
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
 use mochy_core::youtube::models::{PlaylistItem, SongItem, YTItem};
 
-// compact bento tile measurements
-const TILE_W: f32 = 152.0;
-const TILE_PAD: f32 = 6.0;
-const ART_SIZE: f32 = TILE_W - TILE_PAD * 2.0;
-const ART_RADIUS: f32 = 10.0;
-const TILE_GAP: f32 = 12.0;
+const TILE_GAP: f32 = 18.0;
 
-// cover picker popover measurements and dark panel colours
-const PANEL_BG: Color = PANEL;
-const PANEL_TILE: Color = SURFACE;
-const PANEL_LIT: Color = SURFACE_HOVER;
-const PICKER_PAD: f32 = 14.0;
-const PREVIEW_GAP: f32 = 10.0;
+// the cover picker's sheet
 const PREVIEW_SIZE: f32 = 134.0;
+const PREVIEW_GAP: f32 = 14.0;
+const PICKER_PAD: f32 = 24.0;
 const PICKER_W: f32 = PICKER_PAD * 2.0 + PREVIEW_SIZE * 2.0 + PREVIEW_GAP;
-const PICKER_ROW_H: f32 = 40.0;
-const PICKER_EST_H: f32 = 456.0;
 
 // turns a stored playlist cover value into a drawn style or a picked file path
 pub fn parse_cover_choice(raw: Option<&str>) -> Option<CoverChoice> {
@@ -58,17 +49,15 @@ pub enum LibraryAction {
     NewPlaylist,
     // brings one over from another service
     Import,
-    // the listening stats, from the recap card
-    Stats,
-    // a room to listen in with others
-    Dj,
-    Together,
+    // the best bits from this one on, and one of them let go
+    PlayBits(usize),
+    ForgetBit(usize),
     TogglePin(String),
     Delete(String),
 }
 
-// the chips along the top, the phone's library tabs
-pub const FILTERS: [&str; 5] = ["All", "Playlists", "Liked", "History", "From devices"];
+// the words along the top
+pub const FILTERS: [&str; 5] = ["Playlists", "Loved", "Best bits", "Played lately", "From devices"];
 
 #[derive(Default)]
 pub struct LibraryPage {
@@ -114,7 +103,7 @@ impl LibraryPage {
     // applies a library action, sending cover updates to the backend and handing back any playlist to open
     pub fn handle(&mut self, action: LibraryAction, backend: &Backend) -> Option<Opened> {
         match action {
-            LibraryAction::None | LibraryAction::Stats | LibraryAction::Together | LibraryAction::Dj => None,
+            LibraryAction::None | LibraryAction::PlayBits(_) | LibraryAction::ForgetBit(_) => None,
             LibraryAction::Open(opened) => {
                 self.picker = None;
                 Some(opened)
@@ -162,376 +151,192 @@ impl LibraryPage {
         }
     }
 
-    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame) -> (El<'a>, LibraryAction) {
+    pub fn view<'a>(&'a mut self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, bits: &'a [Bit], playing: Option<&str>) -> (El<'a>, LibraryAction) {
         let mut action = LibraryAction::None;
         for i in 0..FILTERS.len() {
             if ui.clicked(id_at("lib-chip", i)) {
                 action = LibraryAction::Filter(i);
             }
         }
-        // the new playlist field is the one thing here that types, so it goes before the page borrows the rest
-        if ui.clicked(id("lib-new")) || ui.clicked(id("lib-new-header")) {
+        if ui.clicked(id("lib-new-header")) {
             action = LibraryAction::NewPlaylist;
         }
         if ui.clicked(id("lib-import")) {
             action = LibraryAction::Import;
         }
         let this: &'a Self = self;
-        let mut page = col().scroll_y(id("library")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x);
-        let subtitle = match &this.snapshot {
-            None => "Loading your library…".to_string(),
-            Some(snap) => library_summary(snap),
-        };
-        let new_h_id = id("lib-new-header");
-        let new_h_lit = hover(ui, new_h_id);
-        let new_h_press = bounce(ui, new_h_id, 1.0, 0.96);
-        let header_row = col()
-            .w_full()
-            .gap(4.0)
-            .child(text("Library", bold(26.0, TEXT)))
-            .child(text(subtitle, font(13.0, TEXT_SECONDARY).lines(1)));
-        let new_btn = row()
-            .id(new_h_id)
-            .h(38.0)
-            .px(16.0)
-            .gap(6.0)
-            .radius(19.0)
-            .align_center()
-            .no_shrink()
-            .bg(SURFACE.lerp(SURFACE_HOVER, new_h_lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .scale(new_h_press)
-            .child(icon("plus", 13.0, TEXT))
-            .child(text("New playlist", bold(13.0, TEXT)));
-        let toolbar = row()
-            .w_full()
-            .wrap()
-            .justify_between()
-            .align_center()
-            .gap(10.0)
-            .margin(16.0, 0.0, 0.0, 0.0)
-            .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter))
-            .child(
-                row()
-                    .gap(10.0)
-                    .align_center()
-                    .child(super::downloads::button(ui, id("library-downloads"), "Downloads"))
-                    .child(super::downloads::button(ui, id("lib-import"), "Import"))
-                    .child(new_btn),
-            );
-        page = page.child(header_row).child(toolbar);
-        let Some(snap) = &this.snapshot else {
-            return (div().w_full().h_full().child(page.child(skeleton_grid())), action);
-        };
         let width = frame.width - frame.content_x - frame.gutter;
+        let wide = frame.width >= 600.0;
+        let head = row().w_full().h(48.0).no_shrink().child(text("Library", title(if wide { 38.0 } else { 31.0 }, TEXT)).grow(1.0)).child(icon_button(ui, id("lib-new-header"), "plus", (24.0, 24.0), 44.0, 1.0).margin(0.0, -10.0, 0.0, 0.0));
+        let mut page = col().scroll_y(id("library")).no_scrollbar().w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
+            .child(head)
+            .child(ways(ui, wide))
+            .child(filter_capsule(ui, "lib-chip", &FILTERS, this.filter).margin(14.0, 0.0, 20.0, 0.0));
+        let empty = |words: &'static str| text(words, font(16.0, TEXT_SECONDARY)).max_w(420.0);
+        let per_row = ((width + TILE_GAP) / (156.0 + TILE_GAP)).floor().max(2.0);
+        let size = ((width - TILE_GAP * (per_row - 1.0)) / per_row).floor();
+        let tiles = || row().w_full().wrap().align_start().gap(TILE_GAP);
+        let Some(snap) = &this.snapshot else {
+            let block = |w: f32, h: f32, r: f32| div().size(w, h).no_shrink().radius(r).bg(LIFT);
+            let waiting = (0..6).map(|i| col().w(size).gap(12.0).opacity(1.0 - i as f32 * 0.14).child(block(size, size, crate::theme::cover_corner(8.0))).child(block(size * 0.7, 12.0, 6.0)));
+            return (div().w_full().h_full().child(page.child(tiles().children(waiting))), action);
+        };
         match this.filter {
             0 => {
-                if ui.clicked(id("lib-stats")) {
-                    action = LibraryAction::Stats;
-                }
-                page = page.child(stats_card(ui, covers, snap, width).margin(18.0, 0.0, 0.0, 0.0));
-                page = page.child(category_cards(ui, snap, &mut action).margin(12.0, 0.0, 0.0, 0.0));
-                let pinned: Vec<(usize, &PlaylistSummary)> = snap.playlists.iter().enumerate().filter(|(_, p)| p.is_pinned).collect();
-                if !pinned.is_empty() {
-                    let mut tiles = row().wrap().align_start().gap(TILE_GAP);
-                    for (i, p) in pinned.into_iter().take(12) {
-                        tiles = tiles.child(this.tile(ui, covers, p, i, &mut action));
-                    }
-                    page = page.child(heading("Pinned")).child(tiles);
-                }
-                if !snap.recent_songs.is_empty() {
-                    page = page.child(heading("Played lately")).child(song_list(ui, covers, &snap.recent_songs, 8, width, "lib-recent", "lib-recent-more", &mut action));
-                }
-            }
-            1 => {
-                let mut tiles = row().wrap().align_start().gap(TILE_GAP).margin(18.0, 0.0, 0.0, 0.0);
-                tiles = tiles.child(liked_tile(ui, covers, snap, &mut action)).child(new_tile(ui));
-                for (i, p) in snap.playlists.iter().enumerate() {
-                    tiles = tiles.child(this.tile(ui, covers, p, i, &mut action));
+                let mut grid = tiles();
+                let order = |pinned: bool| snap.playlists.iter().enumerate().filter(move |(_, p)| p.is_pinned == pinned);
+                for (i, p) in order(true).chain(order(false)) {
+                    grid = grid.child(this.tile(ui, covers, p, i, size, &mut action));
                 }
                 // a device's playlists the listener chose to keep among their own, still read-only and labelled with the device
                 for (i, p) in snap.device_playlists.iter().enumerate().filter(|(_, p)| p.in_my_playlists) {
-                    let choice = this.device_choices.get(i).and_then(Option::as_ref);
-                    tiles = tiles.child(device_tile(ui, covers, p, choice, i, &mut action));
+                    grid = grid.child(device_tile(ui, covers, p, this.device_choices.get(i).and_then(Option::as_ref), i, size, &mut action));
                 }
-                page = page.child(tiles);
+                page = page.child(grid.child(liked_tile(ui, covers, snap, size, &mut action)));
             }
-            2 => {
-                if ui.clicked(id("lib-liked-play")) && !snap.liked_songs.is_empty() {
+            1 if snap.liked_songs.is_empty() => page = page.child(empty("Songs you love show up here.")),
+            1 => {
+                if ui.clicked(id("lib-liked-play")) {
                     action = LibraryAction::Play(snap.liked_songs.clone(), 0);
                 }
-                let play = row()
-                    .id(id("lib-liked-play"))
-                    .self_start()
-                    .h(34.0)
-                    .px(16.0)
-                    .gap(7.0)
-                    .radius(17.0)
-                    .align_center()
-                    .bg(ACCENT)
-                    .margin(18.0, 0.0, 12.0, 0.0)
-                    .child(icon("play", 12.0, ACCENT_INK))
-                    .child(text("Play all", bold(13.0, ACCENT_INK)));
-                page = page.child_if(!snap.liked_songs.is_empty(), || play).child(song_list(ui, covers, &snap.liked_songs, 500, width, "lib-liked-row", "lib-liked-more", &mut action));
-                if snap.liked_songs.is_empty() {
-                    page = page.child(text("Songs you like show up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
-                }
+                let play = row().margin(0.0, 0.0, 10.0, 0.0).child(go_with(ui, id("lib-liked-play"), Some("play"), "Play all", true));
+                page = page.child(play).child(song_list(ui, covers, &snap.liked_songs, 500, wide, "lib-liked-row", "lib-liked-more", playing, &mut action));
             }
-            3 => {
-                page = page.child(song_list(ui, covers, &snap.recent_songs, 200, width, "lib-history", "lib-history-more", &mut action).margin(18.0, 0.0, 0.0, 0.0));
-                if snap.recent_songs.is_empty() {
-                    page = page.child(text("What you play shows up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
+            2 if bits.is_empty() => page = page.child(empty("While a song plays, open More and choose Keep the best bit. The parts you keep play here one after another.")),
+            2 => {
+                if ui.clicked(id("lib-bits-play")) {
+                    action = LibraryAction::PlayBits(0);
                 }
+                page = page.child(row().margin(0.0, 0.0, 18.0, 0.0).child(go_with(ui, id("lib-bits-play"), Some("play"), "Play all the best bits", true)));
+                let mut grid = tiles();
+                for (i, bit) in bits.iter().enumerate() {
+                    let (me, away) = (id_at("lib-bit", i), id_at("lib-bit-away", i));
+                    if ui.clicked(away) {
+                        action = LibraryAction::ForgetBit(i);
+                    } else if ui.clicked(me) {
+                        action = LibraryAction::PlayBits(i);
+                    }
+                    let art = artwork::artwork(covers, Art::Picture(&bit.song.thumbnail), Shape::Round, size, size).child(corner_button(ui, me, away, "close", false));
+                    grid = grid.child(tile_frame(ui, me, size, art, bit.song.title.clone(), bit.span(), false));
+                }
+                page = page.child(grid);
             }
+            3 if snap.recent_songs.is_empty() => page = page.child(empty("What you play shows up here.")),
+            3 => page = page.child(song_list(ui, covers, &snap.recent_songs, 200, wide, "lib-history", "lib-history-more", playing, &mut action)),
+            _ if snap.device_playlists.is_empty() => page = page.child(empty("Pair your phone in Settings, under Devices, and its playlists show up here.")),
             _ => {
-                let mut remote = row().wrap().align_start().gap(TILE_GAP).margin(18.0, 0.0, 0.0, 0.0);
-                for (i, playlist) in snap.device_playlists.iter().enumerate() {
-                    let choice = this.device_choices.get(i).and_then(Option::as_ref);
-                    remote = remote.child(device_tile(ui, covers, playlist, choice, i, &mut action));
+                let mut grid = tiles();
+                for (i, p) in snap.device_playlists.iter().enumerate() {
+                    grid = grid.child(device_tile(ui, covers, p, this.device_choices.get(i).and_then(Option::as_ref), i, size, &mut action));
                 }
-                page = page.child(remote);
-                if snap.device_playlists.is_empty() {
-                    page = page.child(text("Pair your phone in Settings, Device integration, and its playlists show up here.", font(14.0, TEXT_TERTIARY)).margin(18.0, 0.0, 0.0, 4.0));
-                }
+                page = page.child(grid);
             }
         }
 
         let active = this.active_picker();
         let open = ui.flag(id("cover-picker-open"), active.is_some(), 0.2);
         let armed = this.delete_armed.as_deref();
-        let overlay = active.map(|(index, playlist, choice)| cover_picker(ui, covers, frame, index, playlist, choice, open.max(0.01), armed == Some(playlist.id.as_str()), &mut action));
+        let overlay = active.map(|(playlist, choice)| cover_picker(ui, covers, playlist, choice, open.max(0.01), armed == Some(playlist.id.as_str()), &mut action));
         (div().w_full().h_full().child(page).child_opt(overlay), action)
     }
 
-    fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, action: &mut LibraryAction) -> El<'a> {
+    fn tile<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, i: usize, size: f32, action: &mut LibraryAction) -> El<'a> {
         let choice = self.choices.get(i).and_then(Option::as_ref);
         let open_here = self.picker.as_deref() == Some(playlist.id.as_str());
-        playlist_tile(ui, covers, playlist, choice, i, open_here, action)
+        playlist_tile(ui, covers, playlist, choice, i, size, open_here, action)
     }
 
-    fn active_picker(&self) -> Option<(usize, &PlaylistSummary, Option<&CoverChoice>)> {
+    fn active_picker(&self) -> Option<(&PlaylistSummary, Option<&CoverChoice>)> {
         let target = self.picker.as_deref()?;
         let snap = self.snapshot.as_ref()?;
         let index = snap.playlists.iter().position(|p| p.id == target)?;
         let choice = self.choices.get(index).and_then(Option::as_ref);
-        Some((index, &snap.playlists[index], choice))
+        Some((&snap.playlists[index], choice))
     }
 }
 
-fn heading<'a>(words: &'static str) -> El<'a> {
-    text(words, bold(18.0, TEXT_SECONDARY)).margin(22.0, 0.0, 10.0, 0.0)
-}
-
-// compact bento recap card: plays, minutes, top artists and small stacked covers
-fn stats_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, width: f32) -> El<'a> {
-    let recap = &snap.recap;
-    let hours = recap.minutes / 60;
-    let time = if hours > 0 { format!("{hours}h {}m", recap.minutes % 60) } else { format!("{}m", recap.minutes) };
-    let big = |value: String, label: &'static str| col().gap(2.0).child(text(value, bold(26.0, TEXT))).child(text(label, font(12.0, TEXT_SECONDARY)));
-    let artists = recap.top_artists.iter().take(3).map(|a| a.name.as_str()).collect::<Vec<_>>().join(" · ");
-    let mut stack = row().gap(-12.0).align_center();
-    for entry in recap.top_songs.iter().take(5) {
-        let art = covers.get(&entry.song.thumbnail, 52.0, 52.0);
-        let tile = match art {
-            Some(img) => crate::ui::image(img).size(52.0, 52.0).radius(crate::theme::cover_corner(10.0)),
-            None => div().size(52.0, 52.0).radius(crate::theme::cover_corner(10.0)).bg(SURFACE_HOVER),
-        };
-        stack = stack.child(tile.stroke(2.0, SURFACE));
-    }
-    let wide = width > 680.0;
-    let numbers = row().gap(28.0).child(big(recap.plays.to_string(), "plays")).child(big(time, "listened"));
-    let words = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .child(text(crate::i18n::tr(format!("{} so far", crate::i18n::recap_month(&recap.month_label)).into()), bold(12.0, TEXT_SECONDARY)))
-        .child(numbers)
-        .child_if(!artists.is_empty(), || text(crate::i18n::tr(format!("Most played: {artists}").into()), font(12.5, TEXT_SECONDARY).lines(1)));
-    let body = if wide { row().w_full().gap(20.0).align_center().child(words).child(stack) } else { row().w_full().child(words) };
-    let lit = hover(ui, id("lib-stats"));
-    col().id(id("lib-stats")).w_full().p(16.0).radius(14.0).bg(SURFACE.lerp(SURFACE_HOVER, lit)).stroke(1.0, BORDER_SUBTLE).child(body)
-}
-
-// 4 compact bento shortcut cards
-fn category_cards<'a>(ui: &mut Ui, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
-    let cards: [(&'static str, &'static str, String, LibraryAction); 6] = [
-        ("heartFilled", "Liked songs", song_count(snap.liked_songs.len()), LibraryAction::Filter(2)),
-        ("libraryFilled", "Playlists", format!("{} playlists", snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count()), LibraryAction::Filter(1)),
-        ("clock", "Played lately", song_count(snap.recent_songs.len()), LibraryAction::Filter(3)),
-        ("phone", "From devices", format!("{} playlists", snap.device_playlists.len()), LibraryAction::Filter(4)),
-        ("graphicEq", "Hummoth DJ", "Live mixes".into(), LibraryAction::Dj),
-        ("artist", "Listen together", "2 to 6 people".into(), LibraryAction::Together),
-    ];
-    let mut grid = row().w_full().gap(10.0).wrap();
-    for (k, (glyph, title, count, opens)) in cards.into_iter().enumerate() {
-        let me = id_at("lib-cat", k);
-        if ui.clicked(me) {
-            *action = opens;
+// what else brings music in, each a line of its own
+fn ways<'a>(ui: &mut Ui, wide: bool) -> El<'a> {
+    let all = [("library-downloads", "download", "Downloads"), ("library-local", "folder", "On this device"), ("lib-import", "down", "Import"), ("library-together", "artist", "Listen together")];
+    let across = if wide { 4 } else { 2 };
+    let mut out = col().w_full().margin(14.0, 0.0, 0.0, 0.0);
+    for pair in all.chunks(across) {
+        let mut line = row().w_full().gap(if wide { 14.0 } else { 22.0 });
+        for (me, glyph, name) in pair {
+            let me = id(me);
+            let (lit, press) = (hover(ui, me), bounce(ui, me, 1.0, 0.97));
+            line = line.child(
+                row().id(me).w(0.0).grow(1.0).min_w(0.0).h(54.0).gap(if wide { 9.0 } else { 12.0 }).scale(press)
+                    .child(icon(glyph, 21.0, ACCENT))
+                    .child(text(*name, bold(15.0, TEXT.with_alpha(0.86 + 0.14 * lit)).lines(1)).grow(1.0).min_w(0.0))
+                    .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(LINE)),
+            );
         }
-        let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.97);
-        grid = grid.child(
-            row()
-                .id(me)
-                .w(0.0)
-                .grow(1.0)
-                .min_w(160.0)
-                .h(76.0)
-                .px(12.0)
-                .gap(10.0)
-                .align_center()
-                .radius(14.0)
-                .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-                .stroke(1.0, BORDER_SUBTLE)
-                .scale(press)
-                .child(row().size(36.0, 36.0).radius(10.0).center().no_shrink().bg(SURFACE_HOVER).child(icon(glyph, 16.0, TEXT)))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(text(title, bold(13.5, TEXT).lines(1)))
-                        .child(text(crate::i18n::tr(count.into()), font(12.0, TEXT_SECONDARY).lines(1))),
-                ),
-        );
+        out = out.child(line);
     }
-    grid
+    out
 }
 
-// unified 48px track table rows with optional album column on wide viewports and ••• menu
+// a list of songs, two across where there's room
 #[allow(clippy::too_many_arguments)]
-fn song_list<'a>(
-    ui: &mut Ui,
-    covers: &mut Covers<'_>,
-    songs: &'a [SongItem],
-    max: usize,
-    width: f32,
-    key: &'static str,
-    more_key: &'static str,
-    action: &mut LibraryAction,
-) -> El<'a> {
-    let show_album = width >= 720.0;
-    let album_w = (width * 0.24).clamp(130.0, 220.0);
-    let mut list = col().w_full().gap(2.0);
+fn song_list<'a>(ui: &mut Ui, covers: &mut Covers<'_>, songs: &'a [SongItem], max: usize, wide: bool, key: &'static str, more_key: &'static str, playing: Option<&str>, action: &mut LibraryAction) -> El<'a> {
+    let mut list = Vec::new();
     for (i, song) in songs.iter().enumerate().take(max) {
-        let me = id_at(key, i);
-        let more = id_at(more_key, i);
-        let lit = hover(ui, me).max(hover(ui, more));
-        let m_lit = hover(ui, more);
+        let (me, more) = (id_at(key, i), id_at(more_key, i));
         if ui.clicked(me) {
             *action = LibraryAction::Play(songs.to_vec(), i);
         }
         if ui.context_clicked(me) || ui.clicked(more) {
             *action = LibraryAction::Menu(YTItem::Song(song.clone()));
         }
-        let art = match covers.get(&song.thumbnail, 40.0, 40.0) {
-            Some(img) => crate::ui::image(img).size(40.0, 40.0).radius(crate::theme::cover_corner(8.0)).no_shrink(),
-            None => div().size(40.0, 40.0).radius(crate::theme::cover_corner(8.0)).bg(SURFACE).no_shrink(),
-        };
-        let album_name = song.album.as_ref().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("");
-        let dur = song.duration.filter(|&d| d > 0).map(|d| format!("{}:{:02}", d / 60, d % 60));
-        list = list.child(
-            row()
-                .id(me)
-                .w_full()
-                .h(48.0)
-                .px(6.0)
-                .gap(10.0)
-                .radius(10.0)
-                .align_center()
-                .bg(SURFACE_HOVER.with_alpha(lit))
-                .child(row().w(26.0).no_shrink().justify_center().child(text((i + 1).to_string(), font(11.5, TEXT_TERTIARY))))
-                .child(art)
-                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(song.title.as_str(), font(13.5, TEXT).lines(1))).child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1))))
-                .child_if(show_album, || {
-                    row()
-                        .w(album_w)
-                        .no_shrink()
-                        .min_w(0.0)
-                        .clip()
-                        .child(text(album_name.to_string(), font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0))
-                })
-                .child(
-                    row()
-                        .w(44.0)
-                        .no_shrink()
-                        .justify_end()
-                        .child_opt(dur.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink())),
-                )
-                .child(
-                    row()
-                        .id(more)
-                        .size(28.0, 28.0)
-                        .radius(8.0)
-                        .center()
-                        .no_shrink()
-                        .opacity(lit)
-                        .bg(SURFACE_HOVER.with_alpha(m_lit))
-                        .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit))),
-                ),
-        );
+        let time = song.duration.filter(|&d| d > 0).map(|d| text(format!("{}:{:02}", d / 60, d % 60), font(14.0, TEXT_SECONDARY)));
+        list.push(song_row(ui, covers, me, Some(more), song, None, playing == Some(song.id.as_str()), time));
     }
-    list
+    columns(list, if wide { 2 } else { 1 })
 }
 
-// the first tile of the playlists grid, a name to type and a button to make it
-// a dashed tile with a plus that opens the sheet for making a playlist, like the phone's
-fn new_tile<'a>(ui: &mut Ui) -> El<'a> {
-    let me = id("lib-new");
+// rows dealt out side by side, reading across
+pub fn columns<'a>(all: Vec<El<'a>>, across: usize) -> El<'a> {
+    if across < 2 {
+        return col().w_full().children(all);
+    }
+    let mut out = col().w_full();
+    let mut all = all.into_iter().peekable();
+    while all.peek().is_some() {
+        let mut line: Vec<El<'a>> = all.by_ref().take(across).map(|el| div().flex_col().w(0.0).grow(1.0).min_w(0.0).child(el)).collect();
+        line.resize_with(across, || div().w(0.0).grow(1.0));
+        out = out.child(row().w_full().gap(28.0).children(line));
+    }
+    out
+}
+
+// a cover with its name and a quieter line under it, which every tile here is
+fn tile_frame<'a>(ui: &mut Ui, me: Id, size: f32, art: El<'a>, name: String, under: String, pinned: bool) -> El<'a> {
+    let press = bounce(ui, me, 1.0, 0.97);
+    let under = row().gap(6.0).child_if(pinned, || icon("pin", 14.0, ACCENT)).child(text(under, font(14.5, TEXT_SECONDARY).lines(1)));
+    col().id(me).w(size).no_shrink().scale(press).child(art).child(col().w_full().h(58.0).pad(13.0, 0.0, 0.0, 0.0).child(text_raw(name, bold(15.5, TEXT).lines(1))).child(under))
+}
+
+// the button in a tile's corner, there under the pointer and always on a phone
+fn corner_button<'a>(ui: &mut Ui, tile: Id, me: Id, glyph: &'static str, held: bool) -> El<'a> {
+    let over = ui.pointer_in(tile) || held || crate::system::MOBILE;
+    let shown = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
     let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.97);
-    col()
-        .id(me)
-        .w(TILE_W)
-        .no_shrink()
-        .p(TILE_PAD)
-        .gap(8.0)
-        .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(lit))
-        .scale(press)
-        .child(
-            col()
-                .size(ART_SIZE, ART_SIZE)
-                .radius(crate::theme::cover_corner(ART_RADIUS))
-                .center()
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(row().size(40.0, 40.0).radius(20.0).center().bg(SURFACE.lerp(SURFACE_HOVER, lit)).child(icon("plus", 16.0, TEXT))),
-        )
-        .child(text("New playlist", font(13.0, TEXT).lines(1)))
+    let press = bounce(ui, me, 1.05, 0.9);
+    row().id(me).absolute(Some(8.0), Some(8.0), None, None).size(36.0, 36.0).radius(18.0).center().bg(Color::BLACK.with_alpha(0.5 + 0.25 * lit)).opacity(shown).scale(press).child(icon(glyph, 17.0, TEXT))
 }
 
-fn liked_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, action: &mut LibraryAction) -> El<'a> {
+fn liked_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, snap: &'a LibrarySnapshot, size: f32, action: &mut LibraryAction) -> El<'a> {
     let me = id("lib-liked");
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.97);
     if ui.context_clicked(me) {
         *action = LibraryAction::Menu(playlist_item(LOCAL_LIKED_ID, "Liked songs"));
     }
     if ui.clicked(me) {
         let cover = snap.liked_songs.first().map(|s| s.thumbnail.clone()).filter(|u| !u.is_empty());
-        *action = LibraryAction::Open(Opened {
-            id: CollectionId::Playlist(LOCAL_LIKED_ID.to_string()),
-            title: "Liked songs".into(),
-            cover,
-        });
+        *action = LibraryAction::Open(Opened { id: CollectionId::Playlist(LOCAL_LIKED_ID.to_string()), title: "Liked songs".into(), cover });
     }
-    let art = artwork::artwork(covers, artwork::liked_art(&snap.liked_songs), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE);
-    col()
-        .id(me)
-        .w(TILE_W)
-        .no_shrink()
-        .p(TILE_PAD)
-        .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(art)
-        .child(
-            col()
-                .margin(8.0, 0.0, 0.0, 0.0)
-                .min_w(0.0)
-                .child(text("Liked songs", font(13.0, TEXT).lines(1)))
-                .child(text(song_count(snap.liked_songs.len()), font(11.5, TEXT_SECONDARY).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
-        )
+    let art = artwork::artwork(covers, artwork::liked_art(&snap.liked_songs), Shape::Rounded(crate::theme::cover_corner(8.0)), size, size);
+    tile_frame(ui, me, size, art, crate::i18n::tr_str("Liked songs").into(), song_count(snap.liked_songs.len()), false)
 }
 
 // a playlist of yours as an item, which is all its sheet needs to know
@@ -539,126 +344,47 @@ pub(crate) fn playlist_item(id: &str, name: &str) -> YTItem {
     YTItem::Playlist(PlaylistItem { id: id.to_string(), title: name.to_string(), author: None, song_count_text: None, thumbnail: None })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn playlist_tile<'a>(
-    ui: &mut Ui,
-    covers: &mut Covers<'_>,
-    playlist: &'a PlaylistSummary,
-    choice: Option<&'a CoverChoice>,
-    index: usize,
-    picker_here: bool,
-    action: &mut LibraryAction,
-) -> El<'a> {
-    let me = id_at("lib-playlist", index);
-    let more = id_at("lib-more", index);
-    // pointer_in keeps the tile lit while the cursor moves onto its corner menu button
-    let over = ui.pointer_in(me) || picker_here;
-    let h = ui.anim(sub(me, 2), if over { 1.0 } else { 0.0 }, HOVER, Curve::Ease);
-    let press = bounce(ui, me, 1.0, 0.97);
-    let more_h = hover(ui, more);
-    let more_press = bounce(ui, more, 1.06, 0.9);
+fn opened(playlist: &PlaylistSummary, choice: Option<&CoverChoice>) -> LibraryAction {
+    let cover = match choice {
+        Some(CoverChoice::Picked(path)) => Some(path.clone()),
+        _ => playlist.covers.first().cloned(),
+    };
+    LibraryAction::Open(Opened { id: CollectionId::Playlist(playlist.id.clone()), title: playlist.name.clone(), cover })
+}
 
+#[allow(clippy::too_many_arguments)]
+fn playlist_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, choice: Option<&'a CoverChoice>, index: usize, size: f32, picker_here: bool, action: &mut LibraryAction) -> El<'a> {
+    let (me, more) = (id_at("lib-playlist", index), id_at("lib-more", index));
     if ui.context_clicked(me) {
         *action = LibraryAction::Menu(playlist_item(&playlist.id, &playlist.name));
     }
     if ui.clicked(more) {
         *action = LibraryAction::OpenPicker(playlist.id.clone());
     } else if ui.clicked(me) {
-        let cover = match choice {
-            Some(CoverChoice::Picked(path)) => Some(path.clone()),
-            _ => playlist.covers.first().cloned(),
-        };
-        *action = LibraryAction::Open(Opened {
-            id: CollectionId::Playlist(playlist.id.clone()),
-            title: playlist.name.clone(),
-            cover,
-        });
+        *action = opened(playlist, choice);
     }
-
-    let more_btn = row()
-        .id(more)
-        .absolute(Some(8.0), Some(8.0), None, None)
-        .size(30.0, 30.0)
-        .radius(15.0)
-        .center()
-        .bg(Color::BLACK.with_alpha(0.56 + 0.24 * more_h))
-        .stroke(0.75, Color::WHITE.with_alpha(0.14))
-        .opacity(if picker_here { 1.0 } else { h })
-        .scale(more_press)
-        .child(icon("more", 15.0, TEXT));
-
-    let art = div()
-        .size(ART_SIZE, ART_SIZE)
-        .no_shrink()
-        .child(artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE))
-        .child(more_btn);
-
-    let sub_row = row()
-        .gap(5.0)
-        .margin(2.0, 0.0, 0.0, 0.0)
-        .child_if(playlist.is_pinned, || icon("pin", 11.0, TEXT_SECONDARY))
-        .child(text(song_count(playlist.song_ids.len()), font(11.5, TEXT_SECONDARY).lines(1)));
-
-    col()
-        .id(me)
-        .w(TILE_W)
-        .no_shrink()
-        .p(TILE_PAD)
-        .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(art)
-        .child(col().margin(8.0, 0.0, 0.0, 0.0).min_w(0.0).child(text_raw(playlist.name.as_str(), font(13.0, TEXT).lines(1))).child(sub_row))
+    let art = artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(crate::theme::cover_corner(8.0)), size, size).child(corner_button(ui, me, more, "more", picker_here));
+    tile_frame(ui, me, size, art, playlist.name.clone(), song_count(playlist.song_ids.len()), playlist.is_pinned)
 }
 
-fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, choice: Option<&'a CoverChoice>, index: usize, action: &mut LibraryAction) -> El<'a> {
+fn device_tile<'a>(ui: &mut Ui, covers: &mut Covers<'_>, playlist: &'a PlaylistSummary, choice: Option<&'a CoverChoice>, index: usize, size: f32, action: &mut LibraryAction) -> El<'a> {
     let me = id_at("lib-device-playlist", index);
     if ui.context_clicked(me) {
         *action = LibraryAction::Menu(playlist_item(&playlist.id, &playlist.name));
     }
-    let h = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
-        let cover = match choice {
-            Some(CoverChoice::Picked(path)) => Some(path.clone()),
-            _ => playlist.covers.first().cloned(),
-        };
-        *action = LibraryAction::Open(Opened {
-            id: CollectionId::Playlist(playlist.id.clone()),
-            title: playlist.name.clone(),
-            cover,
-        });
+        *action = opened(playlist, choice);
     }
-    let art = artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(ART_RADIUS), ART_SIZE, ART_SIZE);
-    let detail = match playlist.device_name.as_deref() {
-        Some(device) => format!("{device} · {}", song_count(playlist.song_ids.len())),
-        None => song_count(playlist.song_ids.len()),
-    };
-    col()
-        .id(me)
-        .w(TILE_W)
-        .no_shrink()
-        .p(TILE_PAD)
-        .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .scale(press)
-        .child(art)
-        .child(
-            col()
-                .margin(8.0, 0.0, 0.0, 0.0)
-                .min_w(0.0)
-                .child(text_raw(playlist.name.as_str(), font(13.0, TEXT).lines(1)))
-                .child(text(detail, font(11.5, TEXT_SECONDARY).lines(1)).margin(2.0, 0.0, 0.0, 0.0)),
-        )
+    let count = song_count(playlist.song_ids.len());
+    let under = playlist.device_name.as_deref().map_or(count.clone(), |device| format!("{device} · {count}"));
+    let art = artwork::artwork(covers, artwork::summary_art(playlist, choice), Shape::Rounded(crate::theme::cover_corner(8.0)), size, size);
+    tile_frame(ui, me, size, art, playlist.name.clone(), under, false)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn cover_picker<'a>(
     ui: &mut Ui,
     covers: &mut Covers<'_>,
-    frame: &Frame,
-    index: usize,
     playlist: &'a PlaylistSummary,
     choice: Option<&'a CoverChoice>,
     open: f32,
@@ -688,39 +414,9 @@ fn cover_picker<'a>(
         *action = LibraryAction::SetCover { playlist_id: playlist.id.clone(), cover: None };
     }
 
-    let anchor = ui.rect(id_at("lib-more", index)).or_else(|| ui.rect(id_at("lib-playlist", index)));
-    let bounds = ui.rect(id("library"));
-    let view_w = bounds.map_or(frame.width, |r| r.w);
-    let view_h = bounds.map_or(720.0, |r| r.h);
-    let (left, top) = match anchor {
-        Some(r) => {
-            let x = (r.right() - PICKER_W).clamp(16.0, (view_w - PICKER_W - 16.0).max(16.0));
-            let y = (r.bottom() + 8.0).clamp(84.0, (view_h - PICKER_EST_H - 20.0).max(84.0));
-            (x, y)
-        }
-        None => (((view_w - PICKER_W) * 0.5).max(16.0), 120.0),
-    };
-
-    let close_h = hover(ui, close);
-    let head = row()
-        .justify_between()
-        .gap(8.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(text("Playlist cover", bold(15.0, TEXT).lines(1)))
-                .child(text_raw(playlist.name.as_str(), font(12.0, TEXT_SECONDARY).lines(1)).margin(1.0, 0.0, 0.0, 0.0)),
-        )
-        .child(
-            row()
-                .id(close)
-                .size(28.0, 28.0)
-                .radius(14.0)
-                .center()
-                .bg(Color::WHITE.with_alpha(0.08 + 0.1 * close_h))
-                .child(icon("close", 12.0, Color::WHITE.with_alpha(0.85))),
-        );
+    let head = row().w_full().h(48.0).no_shrink()
+        .child(col().grow(1.0).min_w(0.0).child(text("Playlist cover", title(19.0, TEXT).lines(1))).child(text_raw(playlist.name.as_str(), font(14.5, TEXT_SECONDARY).lines(1))))
+        .child(icon_button(ui, close, "close", (18.0, 18.0), 44.0, 1.0).margin(0.0, -12.0, 0.0, 0.0));
 
     let top_art = playlist.covers.first().map(String::as_str);
     let mut grid = row().wrap().gap(PREVIEW_GAP);
@@ -736,7 +432,7 @@ fn cover_picker<'a>(
         }
         let art = Art::Generated { style, title: &playlist.name, seed: &playlist.id, artwork: top_art };
         let preview = artwork::artwork(covers, art, Shape::Rounded(12.0), PREVIEW_SIZE, PREVIEW_SIZE)
-            .stroke(if selected { 2.0 } else { 0.75 }, if selected { ACCENT } else { Color::WHITE.with_alpha(0.08) });
+            .stroke(if selected { 2.0 } else { 0.0 }, ACCENT);
         grid = grid.child(
             col()
                 .id(preview_id)
@@ -744,74 +440,37 @@ fn cover_picker<'a>(
                 .gap(5.0)
                 .scale(press)
                 .child(preview)
-                .child(text(style_label(style), font(11.5, if selected { TEXT } else { TEXT_SECONDARY }).lines(1))),
+                .child(text(style_label(style), bold(14.0, if selected { TEXT } else { TEXT_SECONDARY }).lines(1))),
         );
     }
 
     let using_picked = matches!(choice, Some(CoverChoice::Picked(_)));
     let using_songs = choice.is_none();
-    let actions = col()
-        .radius(14.0)
-        .bg(PANEL_TILE)
-        .clip()
-        .child(picker_row(ui, pick_picture, "album", "Choose a picture…", using_picked))
-        .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
-        .child(picker_row(ui, clear_cover, "music", "Use the songs' covers", using_songs))
-        .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
-        .child(picker_row(ui, pin, "pin", if playlist.is_pinned { "Unpin" } else { "Pin to the top" }, false))
-        .child(div().h(1.0).w_full().bg(Color::WHITE.with_alpha(0.06)))
-        .child(picker_row(ui, delete, "close", if delete_armed { "Press again to delete" } else { "Delete playlist" }, delete_armed));
+    let tick = |on: bool| on.then(|| icon("check", 18.0, ACCENT));
+    let does = col().w_full()
+        .child(list_row(ui, pick_picture, Some("album"), "Choose a picture", None, tick(using_picked)))
+        .child(list_row(ui, clear_cover, Some("music"), "Use the songs' covers", None, tick(using_songs)))
+        .child(list_row(ui, pin, Some("pin"), if playlist.is_pinned { "Unpin" } else { "Pin to the top" }, None, None))
+        .child(list_row(ui, delete, Some("trash"), if delete_armed { "Press again to delete" } else { "Delete playlist" }, None, None));
 
     let panel = col()
-        .absolute(Some(top), None, None, Some(left))
+        .id(id("cover-picker-panel"))
+        .scroll_y(id("cover-picker-scroll"))
+        .no_scrollbar()
         .w(PICKER_W)
+        .max_h(ui.rect(id("library")).map_or(600.0, |r| r.h * 0.9))
         .p(PICKER_PAD)
-        .gap(12.0)
-        .radius(16.0)
-        .bg(PANEL_BG)
-        .stroke(1.0, BORDER_GLASS)
-        .shadow(16.0, 40.0, Color::BLACK.with_alpha(0.5))
+        .gap(16.0)
+        .radius(26.0)
+        .bg(PANEL)
+        .shadow(16.0, 60.0, Color::BLACK.with_alpha(0.5))
         .opacity(open)
-        .scale(0.95 + 0.05 * open)
+        .scale(0.96 + 0.04 * open)
         .child(head)
         .child(grid)
-        .child(actions);
-
-    div()
-        .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .child(div().id(scrim).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).bg(Color::BLACK.with_alpha(0.32 * open)))
-        .child(panel)
-}
-
-fn picker_row<'a>(ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, label: &'static str, active: bool) -> El<'a> {
-    let lit = hover(ui, me);
-    row()
-        .id(me)
-        .h(PICKER_ROW_H)
-        .px(12.0)
-        .gap(10.0)
-        .align_center()
-        .bg(if active { PILL_ACTIVE } else { PANEL_LIT.with_alpha(lit) })
-        .child(icon(glyph, 16.0, if active { TEXT } else { Color::WHITE.with_alpha(0.85) }))
-        .child(text(label, font(13.5, TEXT)).grow(1.0).min_w(0.0))
-        .child_if(active, || icon("check", 14.0, ACCENT))
-}
-
-fn skeleton_grid<'a>() -> El<'a> {
-    let block = |w: f32, h: f32, r: f32| div().size(w, h).no_shrink().radius(r).bg(SURFACE);
-    let mut grid = row().wrap().align_start().gap(TILE_GAP).margin(22.0, 0.0, 0.0, 0.0);
-    for _ in 0..6 {
-        grid = grid.child(
-            col()
-                .w(TILE_W)
-                .p(TILE_PAD)
-                .gap(8.0)
-                .child(block(ART_SIZE, ART_SIZE, ART_RADIUS))
-                .child(block(112.0, 12.0, 6.0))
-                .child(block(68.0, 10.0, 5.0)),
-        );
-    }
-    grid
+        .child(does);
+    let cover = || div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    cover().child(cover().id(scrim).bg(Color::BLACK.with_alpha(0.66 * open))).child(cover().center().child(panel))
 }
 
 fn style_label(style: CoverStyle) -> &'static str {
@@ -830,25 +489,6 @@ fn song_count(count: usize) -> String {
         n => format!("{n} songs"),
     };
     crate::i18n::tr((label).into()).into_owned()
-}
-
-fn library_summary(snap: &LibrarySnapshot) -> String {
-    let playlists = match snap.playlists.len() + snap.device_playlists.iter().filter(|p| p.in_my_playlists).count() {
-        0 => None,
-        1 => Some("1 playlist".to_string()),
-        n => Some(format!("{n} playlists")),
-    };
-    let liked = match snap.liked_songs.len() {
-        0 => None,
-        1 => Some("1 liked song".to_string()),
-        n => Some(format!("{n} liked songs")),
-    };
-    match (playlists.map(|p| crate::i18n::tr((p).into()).into_owned()), liked.map(|l| crate::i18n::tr((l).into()).into_owned())) {
-        (Some(p), Some(l)) => format!("{p} · {l}"),
-        (Some(p), None) => p,
-        (None, Some(l)) => l,
-        (None, None) => crate::i18n::tr_str("Your playlists and liked songs").into(),
-    }
 }
 
 #[cfg(test)]

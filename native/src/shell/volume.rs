@@ -1,35 +1,17 @@
 // the full player's volume, a speaker disc that opens into a tall pill slider when it's tapped or dragged, with the level beside it
 
-use super::settings_prefs::blur_enabled;
 use super::Shell;
 use crate::gfx::Color;
-use crate::theme::{bold, ACCENT, BORDER_GLASS, GLASS_BLUR, GLASS_SATURATION, GLASS_TINT, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
-use crate::ui::{div, icon, id, row, sub, text, Curve, El, Id, Ui};
-use crate::widgets::{bounce, hover};
-
-// the folded disc is as wide as the corner buttons under it, and the open pill stands tall above them
-const WIDTH: f32 = 36.0;
-const OPEN_HEIGHT: f32 = 168.0;
-
-// how long the pill stays open after the last touch before it folds back into the speaker
-const FOLD_AFTER: f32 = 2.2;
+use crate::theme::{bold, font, ACCENT, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
+use crate::ui::{div, icon, id, row, text, El, Ui};
+use crate::widgets::hover;
 
 // a drag on a steered phone's volume goes over this often, so it isn't a request every frame
 const SEND_EVERY: f32 = 0.12;
 // the dragged level stays on the slider this long after letting go, until the phone's own answer catches up
 const HOLD_WANTED: f32 = 1.5;
-// the device output page's flat bar
-const BAR_HEIGHT: f32 = 22.0;
 
 pub(crate) struct VolumeUi {
-    open: bool,
-    touched_at: f32,
-    // when the player last drew it, so a pill left open as the player closed comes back folded
-    drawn_at: f32,
-    // where the pointer and the volume were when a drag began on the folded speaker, so it nudges from there instead of jumping
-    nudge: Option<(f32, f32)>,
-    // the volume moved in this drag and gets saved once it's let go
-    unsaved: bool,
     // the saved volume has been read once, after that this window's own changes win over late settings replies
     restored: bool,
     // where a steered phone's volume was dragged to, when it last went over, and how long to keep showing it
@@ -49,11 +31,6 @@ pub(crate) struct VolumeUi {
 impl Default for VolumeUi {
     fn default() -> Self {
         Self {
-            open: false,
-            touched_at: 0.0,
-            drawn_at: 0.0,
-            nudge: None,
-            unsaved: false,
             restored: false,
             wanted: None,
             sent_at: 0.0,
@@ -135,112 +112,23 @@ impl Shell {
     }
 }
 
-// the speaker or the open pill, plus the level as a percentage beside it while it's open
-pub(super) fn control<'a>(shell: &mut Shell, ui: &mut Ui, animate: bool) -> El<'a> {
-    let me = id("fp-volume");
-    let now = ui.time();
-    let pointer_y = ui.input.pointer.map(|p| p.1);
-    let dragging = ui.dragging(me);
-    let reopened = now - shell.volume.drawn_at > 0.25;
-    shell.volume.drawn_at = now;
-    if reopened {
-        shell.volume.open = false;
-    }
-    if ui.input.pressed && ui.hovered(me) {
-        shell.volume.nudge = if shell.volume.open { None } else { pointer_y.map(|y| (y, shell.shown_volume())) };
-        shell.volume.open = true;
-    }
-    if dragging {
-        if let Some(level) = dragged_level(ui, me, shell.volume.nudge, pointer_y) {
-            if (level - shell.shown_volume()).abs() > 0.001 {
-                shell.move_volume(level, now);
-                shell.volume.unsaved = true;
-            }
-        }
-    } else if shell.volume.unsaved {
-        shell.volume.unsaved = false;
-        shell.settle_volume(now);
-    } else if now > shell.volume.wanted_until {
-        shell.volume.wanted = None;
-    }
-    if dragging || (shell.volume.open && ui.pointer_in(me)) {
-        shell.volume.touched_at = now;
-    }
-    if shell.volume.open && !dragging && now - shell.volume.touched_at > FOLD_AFTER {
-        shell.volume.open = false;
-    }
-
-    let level = shell.shown_volume();
-    let t = ui.anim(sub(me, 20), if shell.volume.open { 1.0 } else { 0.0 }, if animate && !reopened { 0.34 } else { 0.0 }, Curve::Ios);
-    let held = ui.anim(sub(me, 21), if dragging { 1.0 } else { 0.0 }, 0.2, Curve::Ease);
-    let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.92);
-    let height = WIDTH + (OPEN_HEIGHT - WIDTH) * t;
-    let speaker = if level <= 0.001 { "mute" } else { "volume" };
-    let glass_on = blur_enabled(&shell.settings);
-
-    let mut pill = div()
-        .id(me)
-        .size(WIDTH, height)
-        .radius(WIDTH * 0.5)
-        .no_shrink()
-        .clip()
-        .bg(if glass_on { GLASS_TINT.lerp(Color::WHITE, 0.08 * lit) } else { SURFACE.lerp(SURFACE_HOVER, lit) })
-        .stroke(1.0, BORDER_GLASS)
-        .scale(press + (1.0 - press) * t)
-        .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(height * level).bg(Color::WHITE.with_alpha((0.3 + 0.2 * held) * t)))
-        .child_if(t < 0.99, || row().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(WIDTH).center().child(icon(speaker, 15.0, Color::WHITE.with_alpha(1.0 - t))));
-    if glass_on {
-        pill = pill.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
-    let percent = format!("{}%", (level * 100.0).round() as i32);
-    row()
-        .gap(10.0)
-        .align_center()
-        .child_if(t > 0.01, || text(percent, bold(15.0, Color::WHITE.with_alpha(0.7 * t))))
-        .child(pill)
-}
-
-// the same volume as a flat bar on the device output page, the level goes right under the pointer
+// the same volume as a slider on the play on page
 pub(super) fn bar<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let me = id("po-volume");
     let now = ui.time();
-    if ui.dragging(me) {
-        let spot = ui.rect(me).zip(ui.input.pointer).map(|(r, (x, _))| ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0));
-        if let Some(level) = spot.filter(|l| (l - shell.shown_volume()).abs() > 0.001) {
-            shell.move_volume(level, now);
-            shell.volume.bar_unsaved = true;
-        }
-    } else if shell.volume.bar_unsaved {
-        shell.volume.bar_unsaved = false;
+    let level = shell.shown_volume();
+    let (track, moved) = crate::widgets::slider(ui, me, level, 0.0, 1.0, 0.0);
+    if let Some(level) = moved {
+        shell.move_volume(level, now);
+        shell.volume.bar_unsaved = true;
+    } else if !ui.dragging(me) && std::mem::take(&mut shell.volume.bar_unsaved) {
         shell.settle_volume(now);
-    } else if now > shell.volume.wanted_until {
+    } else if !ui.dragging(me) && now > shell.volume.wanted_until {
         shell.volume.wanted = None;
     }
-    let level = shell.shown_volume();
-    let lit = hover(ui, me);
-    let speaker = if level <= 0.001 { "mute" } else { "volume" };
-    row()
-        .w_full()
-        .gap(10.0)
-        .align_center()
-        .child(icon(speaker, 14.0, Color::WHITE.with_alpha(0.7)))
-        .child(
-            div()
-                .id(me)
-                .grow(1.0)
-                .h(BAR_HEIGHT)
-                .radius(BAR_HEIGHT * 0.5)
-                .clip()
-                .bg(Color::WHITE.with_alpha(0.12 + 0.05 * lit))
-                .child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(level).bg(Color::WHITE.with_alpha(0.85))),
-        )
-        .child(text(format!("{}%", (level * 100.0).round() as i32), bold(12.5, Color::WHITE.with_alpha(0.7))).w(38.0))
-}
-
-// true while the pill is open, so the corner buttons stay up around it
-pub(super) fn is_open(shell: &Shell) -> bool {
-    shell.volume.open
+    let level = moved.unwrap_or(level);
+    let percent = text(format!("{}%", (level * 100.0).round() as i32), font(15.0, TEXT_SECONDARY));
+    crate::ui::col().w_full().no_shrink().child(row().w_full().justify_between().child(text("Volume", bold(16.0, TEXT))).child(percent)).child(track)
 }
 
 // compact horizontal mute button + slider for the docked bottom player bar
@@ -317,22 +205,4 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                         ),
                 ),
         )
-}
-
-// seconds until an open pill folds itself away, so the event loop wakes for it
-pub(super) fn fold_in(shell: &Shell, time: f32) -> Option<f32> {
-    shell.volume.open.then(|| (FOLD_AFTER - (time - shell.volume.touched_at)).max(0.05))
-}
-
-// a drag that began on the folded speaker moves the level by how far it travels, one on the open pill puts it right under the pointer
-fn dragged_level(ui: &Ui, me: Id, nudge: Option<(f32, f32)>, pointer_y: Option<f32>) -> Option<f32> {
-    let y = pointer_y?;
-    let level = match nudge {
-        Some((from_y, from_level)) => from_level + (from_y - y) / OPEN_HEIGHT,
-        None => {
-            let r = ui.rect(me)?;
-            (r.y + r.h - y) / r.h.max(1.0)
-        }
-    };
-    Some(level.clamp(0.0, 1.0))
 }

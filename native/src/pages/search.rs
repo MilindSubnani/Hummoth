@@ -2,13 +2,13 @@
 
 use super::artwork::{self, CoverChoice};
 use super::library::parse_cover_choice;
-use super::shelves::Frame;
+use super::shelves::{Frame, SONG_ROW};
 use super::Covers;
 use crate::backend::SearchOutcome;
 use crate::gfx::{Color, Fill, Rect};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BORDER_SUBTLE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
+use crate::theme::{bold, font, title, ACCENT, ACCENT_INK, LIFT, LINE, SURFACE_HOVER, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, paint, row, sub, text, text_raw, Curve, El, Painter, Ui};
-use crate::widgets::{bounce, filter_capsule, hover, text_field, TextFieldOpts};
+use crate::widgets::{bounce, filter_capsule, go, heading, hover, icon_button, page_top, text_field, word_button, TextFieldOpts};
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
 use mochy_core::local::LocalTrack;
 use mochy_core::youtube::models::{MoodSection, PlaylistItem, SearchSuggestions, SongItem, YTItem};
@@ -16,7 +16,16 @@ use mochy_core::youtube::search::{fold_phrase, parse_youtube_url, search_words};
 use std::collections::{HashMap, HashSet};
 
 pub const FIELD: &str = "search-field";
-const BADGE_BG: Color = Color::rgba(1.0, 1.0, 1.0, 0.14);
+
+// a mood's row, the ball in it, and what sits between the groups of them
+const MOOD_ROW: f32 = 74.0;
+const MOOD_HEAD: f32 = 40.0;
+const MOOD_GAP: f32 = 24.0;
+const BALL: f32 = 40.0;
+
+fn mood_columns(usable: f32) -> usize {
+    if usable >= 560.0 { 4 } else { 2 }
+}
 
 // short settle delays so autocomplete feels instant while full search avoids wasted requests
 const SETTLE: f32 = 0.28;
@@ -36,7 +45,6 @@ const FILTER_LABELS: [&str; 6] = ["All", "Songs", "Videos", "Albums", "Artists",
 // a category opened from the genre cards, shown as a page of its playlists
 pub struct Category {
     pub title: String,
-    pub color: Color,
     pub browse_id: String,
     pub items: Option<Result<Vec<YTItem>, String>>,
 }
@@ -56,8 +64,6 @@ pub struct SearchPage {
     pub shown: Option<(String, usize)>,
     pub results: Option<Result<SearchOutcome, String>>,
     pub loading: bool,
-    // the microphone is listening for a song
-    pub hearing: bool,
     pub loading_more: bool,
     pub filter: usize,
     pub moods: Option<Result<Vec<MoodSection>, String>>,
@@ -92,7 +98,7 @@ pub enum SearchAction {
     // names the song playing nearby
     Hear,
     PrefetchMoodCovers { browse_id: String, params: Option<String> },
-    OpenCategory { browse_id: String, params: Option<String>, title: String, color: Color },
+    OpenCategory { browse_id: String, params: Option<String>, title: String },
     CloseCategory,
     Forget(usize),
 }
@@ -154,20 +160,20 @@ impl SearchPage {
     fn prefetch_visible_moods(&mut self, ui: &Ui, frame: &Frame, has_history: bool, actions: &mut Vec<SearchAction>) {
         let Some(Ok(sections)) = &self.moods else { return; };
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-        let cols = if usable >= 920.0 { 4 } else if usable >= 640.0 { 3 } else { 2 };
+        let cols = mood_columns(usable);
         let scroll_y = ui.scroll_offset(id("search"));
         let view_h = ui.rect(id("search")).map_or(720.0, |r| r.h);
         let vis_top = scroll_y - 120.0;
         let vis_bot = scroll_y + view_h + 260.0;
-        let mut y = frame.top + 34.0 + 16.0 + 42.0 + 16.0 + if has_history { 76.0 } else { 0.0 };
+        let mut y = frame.top + 140.0 + if has_history { 90.0 } else { 0.0 };
         for (sec_idx, section) in sections.iter().take(3).enumerate() {
             if sec_idx > 0 {
-                y += 22.0;
+                y += MOOD_GAP;
             }
-            y += 32.0;
+            y += MOOD_HEAD;
             for chunk in section.items.chunks(cols) {
                 let row_top = y;
-                let row_bot = y + 84.0;
+                let row_bot = y + MOOD_ROW;
                 if row_bot >= vis_top && row_top <= vis_bot {
                     for item in chunk {
                         if item.browse_id.is_empty() {
@@ -179,7 +185,7 @@ impl SearchPage {
                         }
                     }
                 }
-                y += 94.0;
+                y += MOOD_ROW;
             }
         }
     }
@@ -224,17 +230,10 @@ impl SearchPage {
             id(FIELD),
             &mut self.query,
             TextFieldOpts {
-                placeholder: "Songs, artists, albums, playlists, or a YouTube link",
+                placeholder: "Songs, artists or a YouTube link",
                 max_len: 160,
                 icon: Some("search"),
                 clearable: true,
-                height: 42.0,
-                radius: 21.0,
-                px: 16.0,
-                icon_size: 16.0,
-                border: true,
-                font_size: 14.5,
-                bg: Some(SURFACE),
                 ..TextFieldOpts::default()
             },
         );
@@ -242,26 +241,10 @@ impl SearchPage {
             self.typed_at = now;
         }
         let hear = id("search-hear");
-        if ui.clicked(hear) && !self.hearing {
+        if ui.clicked(hear) {
             actions.push(SearchAction::Hear);
         }
-        let lit = hover(ui, hear);
-        // breathes while it listens
-        let glow = if self.hearing { 0.35 + 0.25 * (now * 4.0).sin() } else { 0.0 };
-        if self.hearing {
-            ui.keep_moving();
-        }
-        let listen = row()
-            .id(hear)
-            .h(42.0)
-            .px(14.0)
-            .gap(8.0)
-            .radius(21.0)
-            .no_shrink()
-            .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, lit).lerp(Color::hex(0xff5a5f), glow))
-            .child(icon("mic", 16.0, TEXT))
-            .child_if(self.hearing, || text("Listening…", bold(13.0, TEXT)));
+        let listen = icon_button(ui, hear, "mic", (22.0, 22.0), 44.0, 1.0);
 
         let mut forced_submit = submitted;
         self.handle_interactive_clicks(ui, history, now, &mut forced_submit, &mut actions);
@@ -324,9 +307,10 @@ impl SearchPage {
 
         let this: &'a Self = self;
         let usable = (frame.width - frame.content_x - frame.gutter).max(240.0);
-        let title = text("Search", bold(26.0, TEXT));
-        let search_bar = row().w_full().max_w(620.0).gap(10.0).align_center().child(div().grow(1.0).min_w(0.0).child(field)).child(listen);
-        let mut body = col().w_full().gap(16.0).child(title).child(search_bar);
+        let wide = frame.width >= 600.0;
+        let head = text("Search", title(if wide { 38.0 } else { 31.0 }, TEXT));
+        let bar = row().w_full().gap(8.0).child(div().grow(1.0).min_w(0.0).child(field)).child(listen);
+        let mut body = col().w_full().gap(18.0).child(head).child(bar);
         let mode_fade = fade_progress(ui, this.mode_at, 0.22);
         if query.is_empty() {
             let cats_fade = fade_progress(ui, this.moods_at, 0.26) * mode_fade;
@@ -343,7 +327,7 @@ impl SearchPage {
                 .child(filter_capsule(ui, "search-chip", &FILTER_LABELS, this.filter).opacity(mode_fade))
                 .child(this.results_view(ui, covers, usable, &query, mode_fade));
         }
-        let page = col().scroll_y(id("search")).w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x).child(body);
+        let page = col().scroll_y(id("search")).no_scrollbar().w_full().h_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x).child(body);
         (page, actions)
     }
 
@@ -433,7 +417,7 @@ impl SearchPage {
     }
 
     fn results_view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, width: f32, query: &str, mode_fade: f32) -> El<'a> {
-        let mut list = col().w(width).gap(4.0);
+        let mut list = col().w(width);
         let loading_dim = ui.flag(id("search-loading-dim"), self.loading, 0.22);
         let arrive = fade_progress(ui, self.results_at, 0.24);
         let top_id = self
@@ -450,7 +434,7 @@ impl SearchPage {
                 }
                 if let Some((_, sug)) = &self.suggestions {
                     if !sug.items.is_empty() {
-                        list = list.child(text("Instant matches", bold(16.0, TEXT_SECONDARY)).margin(8.0, 0.0, 4.0, 2.0));
+                        list = list.child(heading("Instant matches").margin(18.0, 0.0, 4.0, 0.0));
                         for (i, item) in sug.items.iter().take(5).enumerate() {
                             list = list.child(result_row(ui, covers, item, id_at("search-instant", i), id_at("search-instant-more", i)));
                         }
@@ -459,7 +443,7 @@ impl SearchPage {
                 let pulse = 0.55 + 0.35 * (ui.time() * 3.2).sin().abs();
                 ui.keep_moving();
                 return list
-                    .child(text("Searching...", font(13.5, TEXT_SECONDARY)).opacity(pulse).margin(8.0, 0.0, 0.0, 2.0))
+                    .child(text("Searching...", font(15.5, TEXT_SECONDARY)).opacity(pulse).margin(8.0, 0.0, 0.0, 2.0))
                     .opacity(mode_fade)
                     .offset(0.0, 6.0 * (1.0 - mode_fade));
             }
@@ -469,7 +453,7 @@ impl SearchPage {
                 }
                 let alpha = mode_fade * arrive;
                 return list
-                    .child(text(crate::i18n::tr(message.clone().into()), font(13.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 2.0))
+                    .child(text(crate::i18n::tr(message.clone().into()), font(15.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 2.0))
                     .opacity(alpha)
                     .offset(0.0, 6.0 * (1.0 - alpha));
             }
@@ -489,20 +473,18 @@ impl SearchPage {
                         .grow(38.0)
                         .w(0.0)
                         .min_w(250.0)
-                        .gap(8.0)
-                        .child(text("Top result", bold(16.0, TEXT_SECONDARY)))
+                        .child(row().h(44.0).child(heading("Top result")))
                         .child(top_card(ui, covers, top));
                     let mut right = col()
                         .grow(62.0)
                         .w(0.0)
                         .min_w(0.0)
-                        .gap(2.0)
                         .child(section_header(ui, &songs_sec.title, songs_sec.items.len() > 4));
                     for item in songs_sec.items.iter().take(4) {
                         right = right.child(result_row(ui, covers, item, id_at("search-row", index), id_at("search-more", index)));
                         index += 1;
                     }
-                    list = list.child(row().w_full().gap(16.0).align_start().margin(0.0, 0.0, 10.0, 0.0).child(left).child(right));
+                    list = list.child(row().w_full().gap(28.0).align_start().margin(0.0, 0.0, 10.0, 0.0).child(left).child(right));
                 } else if let Some(top) = &found.top {
                     list = list.child(top_card(ui, covers, top).margin(0.0, 0.0, 10.0, 0.0));
                 }
@@ -528,7 +510,7 @@ impl SearchPage {
                     list = list.child(load_more_button(ui, self.loading_more).margin(12.0, 0.0, 0.0, 0.0));
                 }
                 if index == 0 && found.top.is_none() && self.library_hits.is_empty() {
-                    list = list.child(text("Nothing came up. Try other words.", font(14.0, TEXT_SECONDARY)));
+                    list = list.child(text("Nothing came up. Try other words.", font(15.5, TEXT_SECONDARY)));
                 }
             }
         }
@@ -545,114 +527,56 @@ impl SearchPage {
         if items.peek().is_none() {
             return col();
         }
-        let mut block = col().w_full().gap(4.0).child(
-            row()
-                .gap(7.0)
-                .align_center()
-                .margin(6.0, 0.0, 4.0, 4.0)
-                .child(icon("library", 14.0, TEXT_SECONDARY))
-                .child(text("From your library", bold(16.0, TEXT_SECONDARY))),
-        );
+        let mut block = col().w_full().child(heading("From your library").margin(16.0, 0.0, 4.0, 0.0));
         for (i, item) in items.enumerate() {
             block = block.child(result_row(ui, covers, item, id_at("search-lib", i), id_at("search-lib-more", i)));
         }
         block.margin(0.0, 0.0, 8.0, 0.0)
     }
 
-    // moods and genres, responsive matte bento grid with desaturated dark washes, 3px accent bar, and overlapping right-corner covers
+    // moods and genres, each a ball of its own colour with the first of its covers in it once that's here
     fn categories<'a>(&self, ui: &mut Ui, covers: &mut Covers<'_>, usable: f32, actions: &mut Vec<SearchAction>) -> El<'a> {
         let Some(Ok(sections)) = &self.moods else {
             let line = if matches!(self.moods, Some(Err(_))) { "Couldn't load the categories." } else { "" };
-            return col().child(text(line, font(14.0, TEXT_SECONDARY)));
+            return col().child(text(line, font(15.5, TEXT_SECONDARY)));
         };
-        let cols = if usable >= 920.0 { 4 } else if usable >= 640.0 { 3 } else { 2 };
-        let card_w = (usable - 12.0 * (cols as f32 - 1.0)) / cols as f32;
-        let compact_card = card_w < 190.0;
-        let right_pad = if compact_card { 60.0 } else { 96.0 };
-        let title_max_w = (card_w - 16.0 - right_pad).max(60.0);
-        let mut grid = col().w_full().gap(22.0);
+        let cols = mood_columns(usable);
+        let mut grid = col().w_full().gap(MOOD_GAP);
         let mut n = 0usize;
         for section in sections.iter().take(3) {
-            let mut rows = col().w_full().gap(10.0).child(text(crate::i18n::tr(section.title.clone().into()), bold(16.0, TEXT_SECONDARY)));
+            let mut rows = col().w_full().child(row().h(MOOD_HEAD).child(heading(crate::i18n::tr(section.title.clone().into()).into_owned())));
             for chunk in section.items.chunks(cols) {
-                let mut r = row().w_full().gap(12.0);
+                let mut r = row().w_full().gap(24.0);
                 for item in chunk {
                     let me = id_at("search-mood", n);
                     n += 1;
                     let raw = item.stripe_color.map(|c| Color::hex((c & 0xff_ffff) as u32)).unwrap_or(SURFACE_HOVER);
-                    let muted = desaturate_dark(raw);
                     if ui.clicked(me) {
-                        actions.push(SearchAction::OpenCategory {
-                            browse_id: item.browse_id.clone(),
-                            params: item.params.clone(),
-                            title: item.title.clone(),
-                            color: raw,
-                        });
+                        actions.push(SearchAction::OpenCategory { browse_id: item.browse_id.clone(), params: item.params.clone(), title: item.title.clone() });
                     }
-                    let lit = hover(ui, me);
-                    let press = bounce(ui, me, 1.0, 0.97);
-                    let bar = raw.with_alpha(0.75 + 0.25 * lit);
-                    let urls = self.mood_covers.get(&(item.browse_id.clone(), item.params.clone()));
-                    let front_img = urls.and_then(|v| v.first()).and_then(|u| covers.get(u, 60.0, 60.0));
-                    let back_img = if !compact_card {
-                        urls.and_then(|v| v.get(1)).and_then(|u| covers.get(u, 54.0, 54.0))
-                    } else {
-                        None
-                    };
-                    let back_fade = ui.flag(sub(me, 11), back_img.is_some(), 0.24);
-                    let front_fade = ui.flag(sub(me, 12), front_img.is_some(), 0.24);
-
-                    let card = div()
-                        .id(me)
-                        .grow(1.0)
-                        .w(0.0)
-                        .min_w(0.0)
-                        .h(84.0)
-                        .radius(14.0)
-                        .stroke(1.0, BORDER_SUBTLE)
-                        .clip()
-                        .scale(press)
-                        .child(
-                            paint(move |p: &mut Painter<'_>, rect: Rect| {
-                                let start = muted.lerp(SURFACE_HOVER, 0.25 * lit);
-                                let end = SURFACE.lerp(SURFACE_HOVER, 0.35 * lit);
-                                p.scene.fill(
-                                    rect,
-                                    14.0,
-                                    Fill::Linear { from: (rect.x, rect.y), to: (rect.right(), rect.y), start, end },
-                                );
-                                p.scene.fill(Rect::new(rect.x, rect.y, 3.0, rect.h), 0.0, bar);
-                                if back_img.is_some() || front_img.is_some() {
-                                    p.scene.push_clip(rect, 14.0);
-                                    if let Some(tex) = back_img.filter(|_| back_fade > 0.005) {
-                                        let back_rect = Rect::new(rect.right() - 86.0 - 3.0 * lit, rect.y + 9.0 - 1.0 * lit, 54.0, 54.0);
-                                        p.scene.soft(back_rect.translate(0.0, 3.0), 10.0, 8.0, Color::BLACK.with_alpha(0.32 * back_fade));
-                                        p.scene.image(tex, back_rect, 10.0, back_fade);
-                                        p.scene.fill(back_rect, 10.0, Color::BLACK.with_alpha(0.15 * back_fade));
-                                        p.scene.stroke(back_rect, 10.0, 1.0, Color::WHITE.with_alpha(0.06 * back_fade));
-                                    }
-                                    if let Some(tex) = front_img.filter(|_| front_fade > 0.005) {
-                                        let (sz, rx, ry) = if compact_card {
-                                            (50.0, rect.right() - 48.0, rect.y + 34.0)
-                                        } else {
-                                            (60.0, rect.right() - 56.0, rect.y + 28.0)
-                                        };
-                                        let front_rect = Rect::new(rx - 2.0 * lit, ry - 2.0 * lit, sz, sz);
-                                        p.scene.soft(front_rect.translate(-2.0, 4.0), 10.0, 12.0, Color::BLACK.with_alpha(0.45 * front_fade));
-                                        p.scene.image(tex, front_rect, 10.0, front_fade);
-                                        p.scene.stroke(front_rect, 10.0, 1.0, Color::WHITE.with_alpha(0.08 * front_fade));
-                                    }
-                                    p.scene.pop_clip();
-                                }
-                            })
-                            .absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
-                        )
-                        .child(text(crate::i18n::tr(item.title.clone().into()), bold(14.5, TEXT).lines(2)).max_w(title_max_w).absolute(Some(14.0), Some(right_pad), None, Some(16.0)));
-                    r = r.child(card);
+                    let (lit, press) = (hover(ui, me), bounce(ui, me, 1.0, 0.97));
+                    let url = self.mood_covers.get(&(item.browse_id.clone(), item.params.clone())).and_then(|v| v.first());
+                    let picture = url.and_then(|u| covers.get(u, BALL, BALL));
+                    let shown = ui.flag(sub(me, 12), picture.is_some(), 0.3);
+                    let ball = paint(move |p: &mut Painter<'_>, r: Rect| {
+                        let half = r.w * 0.5;
+                        let dark = Color::rgba(raw.r * 0.45, raw.g * 0.45, raw.b * 0.45, 1.0);
+                        p.scene.fill(r, half, Fill::Radial { center: (r.x + half * 0.7, r.y + half * 0.6), radius: (half * 1.5, half * 1.5), inner: raw, outer: dark, eased: true });
+                        if let Some(tex) = picture {
+                            let inner = Rect::new(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0);
+                            p.scene.image(tex, inner, half - 3.0, shown);
+                        }
+                    });
+                    let name = text(crate::i18n::tr(item.title.clone().into()), bold(16.5, TEXT).lines(2)).grow(1.0).min_w(0.0);
+                    r = r.child(
+                        row().id(me).grow(1.0).w(0.0).min_w(0.0).h(MOOD_ROW).gap(14.0).scale(press)
+                            .child(div().absolute(Some(3.0), Some(-8.0), Some(3.0), Some(-8.0)).radius(12.0).bg(Color::WHITE.with_alpha(0.05 * lit)))
+                            .child(ball.size(BALL, BALL).no_shrink())
+                            .child(name)
+                            .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(LINE)),
+                    );
                 }
-                for _ in chunk.len()..cols {
-                    r = r.child(div().grow(1.0).w(0.0));
-                }
+                r = r.children((chunk.len()..cols).map(|_| div().grow(1.0).w(0.0)));
                 rows = rows.child(r);
             }
             grid = grid.child(rows);
@@ -663,37 +587,19 @@ impl SearchPage {
     // a category page of playlists under a soft wash of its colour
     fn category_view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame) -> El<'a> {
         let Some(cat) = &self.category else { return col() };
-        let color = desaturate_dark(cat.color);
-        let wash = paint(move |p: &mut Painter<'_>, r: Rect| {
-            p.scene.fill(r, 0.0, Fill::Linear { from: (0.0, r.y), to: (0.0, r.bottom()), start: color.with_alpha(0.32), end: Color::TRANSPARENT });
-        })
-        .absolute(Some(0.0), Some(0.0), None, Some(0.0))
-        .h(200.0);
-        let back_me = id("search-category-back");
-        let lit = hover(ui, back_me);
-        let back = row()
-            .id(back_me)
-            .self_start()
-            .h(32.0)
-            .px(12.0)
-            .gap(6.0)
-            .radius(16.0)
-            .align_center()
-            .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-            .stroke(1.0, BORDER_SUBTLE)
-            .child(icon("arrowLeft", 14.0, TEXT))
-            .child(text("Search", bold(13.0, TEXT)));
-        let mut body = col().w_full().gap(16.0).child(back).child(text(crate::i18n::tr(cat.title.clone().into()), bold(28.0, TEXT)));
+        let top = page_top(ui, id("search-category-back"), Vec::new());
+        let name = text(crate::i18n::tr(cat.title.clone().into()), title(if frame.width >= 600.0 { 38.0 } else { 31.0 }, TEXT).lines(2));
+        let mut body = col().w_full().child(top).child(name.margin(0.0, 0.0, 20.0, 0.0));
         match &cat.items {
-            None => body = body.child(text("Opening...", font(14.0, TEXT_SECONDARY))),
-            Some(Err(message)) => body = body.child(text(crate::i18n::tr(message.clone().into()), font(14.0, TEXT_SECONDARY))),
+            None => body = body.child(text("Opening...", font(15.5, TEXT_SECONDARY))),
+            Some(Err(message)) => body = body.child(text(crate::i18n::tr(message.clone().into()), font(15.5, TEXT_SECONDARY))),
             Some(Ok(items)) => {
                 let usable = (frame.width - frame.content_x - frame.gutter).max(200.0);
-                let per_row = ((usable + 14.0) / (156.0 + 14.0)).floor().max(2.0) as usize;
-                let card_w = (usable - 14.0 * (per_row as f32 - 1.0)) / per_row as f32;
-                let mut grid = col().w_full().gap(18.0);
+                let per_row = ((usable + 16.0) / (148.0 + 16.0)).floor().max(2.0) as usize;
+                let card_w = (usable - 16.0 * (per_row as f32 - 1.0)) / per_row as f32;
+                let mut grid = col().w_full().gap(14.0);
                 for (r, chunk) in items.chunks(per_row).enumerate() {
-                    let mut line = row().w_full().gap(14.0).align_start();
+                    let mut line = row().w_full().gap(16.0).align_start();
                     for (k, item) in chunk.iter().enumerate() {
                         line = line.child(grid_card(ui, covers, item, r * per_row + k, card_w));
                     }
@@ -705,9 +611,9 @@ impl SearchPage {
         let cat_fade = fade_progress(ui, self.category_at, 0.24);
         col()
             .scroll_y(id("search-category"))
+            .no_scrollbar()
             .w_full()
             .h_full()
-            .child(wash.opacity(cat_fade))
             .child(col().w_full().pad(frame.top, frame.gutter, frame.bottom, frame.content_x).child(body).opacity(cat_fade).offset(0.0, 6.0 * (1.0 - cat_fade)))
     }
 }
@@ -737,27 +643,9 @@ fn section_filter_index(title: &str) -> Option<usize> {
 
 fn section_header<'a>(ui: &mut Ui, title: &str, has_more: bool) -> El<'a> {
     let chip = section_filter_index(title);
-    let mut header = row()
-        .w_full()
-        .align_center()
-        .margin(14.0, 0.0, 4.0, 4.0)
-        .child(text(crate::i18n::tr(title.to_string().into()), bold(17.0, TEXT_SECONDARY)).grow(1.0).min_w(0.0));
-    if let Some(chip_idx) = chip {
-        let me = id_at("search-see-all", chip_idx);
-        let lit = hover(ui, me);
-        let label = if has_more { "See all" } else { "More" };
-        header = header.child(
-            row()
-                .id(me)
-                .gap(4.0)
-                .px(10.0)
-                .py(5.0)
-                .radius(999.0)
-                .align_center()
-                .bg(Color::WHITE.with_alpha(0.08 * lit))
-                .child(text(label, bold(12.5, TEXT_SECONDARY.lerp(TEXT, lit))))
-                .child(icon("chevron", 11.0, TEXT_SECONDARY.lerp(TEXT, lit))),
-        );
+    let mut header = row().w_full().h(44.0).no_shrink().margin(10.0, 0.0, 0.0, 0.0).child(heading(crate::i18n::tr(title.to_string().into()).into_owned()).grow(1.0).min_w(0.0));
+    if let Some(at) = chip {
+        header = header.child(word_button(ui, id_at("search-see-all", at), if has_more { "See all" } else { "More" }, false));
     }
     header
 }
@@ -770,41 +658,11 @@ fn correction_banner<'a>(ui: &mut Ui, query: &str, found: &SearchOutcome) -> Opt
     } else {
         return None;
     };
-    let me = id("search-correction");
-    let lit = hover(ui, me);
-    Some(
-        row()
-            .gap(8.0)
-            .align_center()
-            .child(text(prefix, font(13.5, TEXT_SECONDARY)))
-            .child(
-                row()
-                    .id(me)
-                    .px(12.0)
-                    .py(5.0)
-                    .radius(999.0)
-                    .bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit))
-                    .child(text(target.to_string(), bold(13.5, TEXT))),
-            ),
-    )
+    Some(row().gap(8.0).child(text(prefix, font(15.5, TEXT_SECONDARY))).child(word_button(ui, id("search-correction"), target.to_string(), true)))
 }
 
 fn load_more_button<'a>(ui: &mut Ui, loading: bool) -> El<'a> {
-    let me = id("search-load-more");
-    let lit = hover(ui, me);
-    let press = bounce(ui, me, 1.0, 0.97);
-    row()
-        .id(me)
-        .self_start()
-        .h(34.0)
-        .px(16.0)
-        .radius(17.0)
-        .center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
-        .scale(press)
-        .opacity(if loading { 0.6 } else { 1.0 })
-        .child(text(if loading { "Loading more..." } else { "Load more" }, bold(13.0, TEXT)))
+    row().w_full().child(go(ui, id("search-load-more"), if loading { "Loading more..." } else { "Load more" }, false).opacity(if loading { 0.6 } else { 1.0 }))
 }
 
 fn suggestion_chips<'a>(ui: &mut Ui, suggestions: &'a Option<(String, SearchSuggestions)>) -> Option<El<'a>> {
@@ -812,230 +670,86 @@ fn suggestion_chips<'a>(ui: &mut Ui, suggestions: &'a Option<(String, SearchSugg
     if sug.queries.is_empty() {
         return None;
     }
-    let mut chips = row().w_full().wrap().gap(8.0);
+    let mut words = row().w_full().wrap().gap(20.0);
     for (i, q) in sug.queries.iter().take(6).enumerate() {
-        let me = id_at("search-suggest", i);
-        let lit = hover(ui, me);
-        let press = bounce(ui, me, 1.0, 0.96);
-        chips = chips.child(
-            row()
-                .id(me)
-                .h(30.0)
-                .px(12.0)
-                .gap(6.0)
-                .radius(15.0)
-                .align_center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-                .stroke(1.0, BORDER_SUBTLE)
-                .scale(press)
-                .child(icon("search", 12.0, TEXT_SECONDARY))
-                .child(text_raw(q.as_str(), font(12.5, TEXT).lines(1))),
-        );
+        words = words.child(word_button(ui, id_at("search-suggest", i), q.clone(), false));
     }
-    Some(chips)
+    Some(words)
 }
 
 fn history_chips<'a>(ui: &mut Ui, history: &'a [String]) -> El<'a> {
-    let mut wrap = row().w_full().wrap().gap(8.0);
+    let mut wrap = row().w_full().wrap().gap(18.0);
     for (i, item) in history.iter().enumerate().take(12) {
-        let me = id_at("search-history", i);
-        let forget = id_at("search-forget", i);
-        let lit = hover(ui, me).max(hover(ui, forget));
-        let f_lit = hover(ui, forget);
-        wrap = wrap.child(
-            row()
-                .h(32.0)
-                .pad(0.0, 6.0, 0.0, 12.0)
-                .gap(6.0)
-                .radius(16.0)
-                .align_center()
-                .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-                .stroke(1.0, BORDER_SUBTLE)
-                .child(
-                    row()
-                        .id(me)
-                        .gap(6.0)
-                        .align_center()
-                        .child(icon("clock", 12.0, TEXT_SECONDARY))
-                        .child(text_raw(item.as_str(), font(12.5, TEXT).lines(1))),
-                )
-                .child(
-                    row()
-                        .id(forget)
-                        .size(20.0, 20.0)
-                        .radius(10.0)
-                        .center()
-                        .bg(SURFACE_HOVER.with_alpha(f_lit))
-                        .child(icon("close", 10.0, TEXT_SECONDARY.lerp(TEXT, f_lit))),
-                ),
-        );
+        let word = word_button(ui, id_at("search-history", i), item.clone(), false);
+        let forget = icon_button(ui, id_at("search-forget", i), "close", (11.0, 11.0), 32.0, 0.6);
+        wrap = wrap.child(row().no_shrink().child(word).child(forget));
     }
-    col().w_full().gap(8.0).child(text("Recent searches", bold(13.5, TEXT_SECONDARY))).child(wrap)
+    col().w_full().child(heading("Recent searches")).child(wrap)
 }
 
-fn desaturate_dark(c: Color) -> Color {
-    let max = c.r.max(c.g).max(c.b);
-    let min = c.r.min(c.g).min(c.b);
-    let mut l = (max + min) * 0.5;
-    let d = max - min;
-    let (h, mut s) = if d < 1e-5 {
-        (0.0, 0.0)
-    } else {
-        let s = if l > 0.5 { d / (2.0 - max - min).max(1e-5) } else { d / (max + min).max(1e-5) };
-        let h = if (max - c.r).abs() < 1e-5 {
-            ((c.g - c.b) / d + if c.g < c.b { 6.0 } else { 0.0 }) / 6.0
-        } else if (max - c.g).abs() < 1e-5 {
-            ((c.b - c.r) / d + 2.0) / 6.0
-        } else {
-            ((c.r - c.g) / d + 4.0) / 6.0
-        };
-        (h, s)
-    };
-    s = s.min(0.32);
-    l = l.clamp(0.10, 0.22);
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    let p = 2.0 * l - q;
-    let hue = |t: f32| {
-        let t = t.rem_euclid(1.0);
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        }
-    };
-    Color::rgba(hue(h + 1.0 / 3.0), hue(h), hue(h - 1.0 / 3.0), 1.0)
-}
-
-// compact card for the best answer with kind badge, explicit pill and accent play button
+// the best answer, larger than the rest and with a button to play it
 fn top_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem) -> El<'a> {
     let me = id("search-top");
     let play = sub(me, 4);
-    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.985);
     if ui.clicked(me) || ui.clicked(play) {
         covers.activate(item);
     }
     if ui.context_clicked(me) {
         covers.menu = Some(item.clone());
     }
-    let round = matches!(item, YTItem::Artist(_));
-    let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 12.0), 88.0, 88.0);
-    let kind = item_kind(item);
-    let explicit = item_explicit(item);
-    let sub_line = item_top_subtitle(item);
-    let meta = row()
-        .gap(6.0)
-        .align_center()
-        .child(row().px(8.0).py(2.0).radius(999.0).no_shrink().bg(BADGE_BG).child(text(kind, bold(11.0, TEXT))))
-        .child_if(explicit, explicit_badge)
-        .child(text(sub_line, font(12.5, TEXT_SECONDARY).lines(1)).min_w(0.0));
+    let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, crate::theme::cover_corner(8.0)), 104.0, 104.0);
     let words = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(5.0)
-        .child(text(item_title(item), bold(20.0, TEXT).lines(2)))
-        .child(meta);
-    let plays = !round;
-    let play_lit = hover(ui, play);
-    row()
-        .id(me)
-        .w_full()
-        .p(16.0)
-        .gap(16.0)
-        .radius(16.0)
-        .align_center()
-        .bg(SURFACE.lerp(SURFACE_HOVER, lit))
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(art)
-        .child(words)
-        .child_if(plays, || {
-            row()
-                .id(play)
-                .size(40.0, 40.0)
-                .radius(20.0)
-                .center()
-                .no_shrink()
-                .bg(ACCENT.with_alpha(0.92 + 0.08 * play_lit))
-                .child(icon("play", 15.0, ACCENT_INK).margin(0.0, 0.0, 0.0, 2.0))
-        })
+        .child(text(item_kind(item), font(14.5, TEXT_SECONDARY)))
+        .child(text_raw(item_title(item), title(23.0, TEXT).lines(2)).margin(3.0, 0.0, 4.0, 0.0))
+        .child(row().gap(6.0).child_if(item_explicit(item), explicit_badge).child(text_raw(item_top_subtitle(item), font(14.5, TEXT_SECONDARY).lines(2)).min_w(0.0)));
+    let plays = !matches!(item, YTItem::Artist(_));
+    let lit = hover(ui, play);
+    row().id(me).w_full().py(8.0).gap(18.0).scale(press).child(art).child(words).child_if(plays, || {
+        row().id(play).size(52.0, 52.0).radius(26.0).center().no_shrink().bg(ACCENT).scale(1.0 + 0.05 * lit).child(icon("play", 21.0, ACCENT_INK))
+    })
 }
 
 fn result_row<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, me: crate::ui::Id, more: crate::ui::Id) -> El<'a> {
-    let lit = hover(ui, me).max(hover(ui, more));
-    let m_lit = hover(ui, more);
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.985);
     if ui.clicked(me) {
         covers.activate(item);
     }
     if ui.context_clicked(me) || ui.clicked(more) {
         covers.menu = Some(item.clone());
     }
-    let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 8.0), 40.0, 40.0);
-    let explicit = item_explicit(item);
-    let duration = item_duration(item);
-    let sub_row = row()
-        .gap(6.0)
-        .align_center()
-        .child_if(explicit, explicit_badge)
-        .child(text(item_subtitle(item), font(12.0, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0));
+    let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, crate::theme::cover_corner(8.0)), 52.0, 52.0);
+    let under = row().gap(6.0).child_if(item_explicit(item), explicit_badge).child(text_raw(item_subtitle(item), font(14.5, TEXT_SECONDARY).lines(1)).grow(1.0).min_w(0.0));
     row()
         .id(me)
         .w_full()
-        .h(48.0)
-        .px(6.0)
-        .gap(10.0)
-        .radius(10.0)
-        .align_center()
-        .bg(SURFACE_HOVER.with_alpha(lit))
+        .h(SONG_ROW)
+        .gap(15.0)
+        .no_shrink()
+        .scale(press)
+        .child(div().absolute(Some(2.0), Some(-10.0), Some(2.0), Some(-10.0)).radius(12.0).bg(Color::WHITE.with_alpha(0.04 * lit)))
         .child(art)
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(item_title(item), font(13.5, TEXT).lines(1))).child(sub_row))
-        .child_opt(duration.map(|d| text(d, font(11.0, TEXT_TERTIARY).lines(1)).no_shrink()))
-        .child_if(lit > 0.01, || {
-            row()
-                .id(more)
-                .size(28.0, 28.0)
-                .radius(8.0)
-                .center()
-                .no_shrink()
-                .opacity(lit)
-                .bg(SURFACE_HOVER.with_alpha(m_lit))
-                .child(icon("more", 14.0, TEXT_SECONDARY.lerp(TEXT, m_lit)))
-        })
+        .child(col().grow(1.0).min_w(0.0).child(text_raw(item_title(item), bold(16.0, TEXT).lines(1))).child(under))
+        .child_opt(item_duration(item).map(|d| text(d, font(14.0, TEXT_SECONDARY)).no_shrink()))
+        .child(icon_button(ui, more, "more", (20.0, 20.0), 40.0, 0.76).margin(0.0, -10.0, 0.0, -9.0))
 }
 
 fn explicit_badge<'a>() -> El<'a> {
-    row()
-        .size(16.0, 16.0)
-        .radius(4.0)
-        .center()
-        .no_shrink()
-        .bg(BADGE_BG)
-        .child(text("E", bold(10.0, TEXT_SECONDARY)))
+    row().size(17.0, 17.0).radius(4.0).center().no_shrink().bg(LIFT).child(text("E", bold(12.0, TEXT_SECONDARY)))
 }
 
-// a card in a category grid with cover on top and title underneath
+// a cover in a category's grid with its name under it
 fn grid_card<'a>(ui: &mut Ui, covers: &mut Covers<'_>, item: &'a YTItem, index: usize, w: f32) -> El<'a> {
     let me = id_at("search-grid", index);
-    let lit = hover(ui, me);
     let press = bounce(ui, me, 1.0, 0.97);
     if ui.clicked(me) {
         covers.activate(item);
     }
-    let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, 10.0), w - 12.0, w - 12.0);
-    col()
-        .id(me)
-        .w(w)
-        .no_shrink()
-        .p(6.0)
-        .gap(8.0)
-        .radius(12.0)
-        .bg(SURFACE_HOVER.with_alpha(lit))
-        .scale(press)
-        .child(art)
-        .child(text(item_title(item), font(13.0, TEXT).lines(2)))
-        .child(text(item_subtitle(item), font(11.5, TEXT_SECONDARY).lines(1)))
+    let art = artwork::artwork(covers, artwork::item_art(item), artwork::shape(item, crate::theme::cover_corner(8.0)), w, w);
+    col().id(me).w(w).no_shrink().scale(press).child(art).child(super::shelves::words(item_title(item), item_subtitle(item)))
 }
 
 fn item_kind(item: &YTItem) -> &'static str {

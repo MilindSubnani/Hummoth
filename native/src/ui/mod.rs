@@ -140,6 +140,7 @@ pub struct Ui {
     dragging_bar: Option<(Id, f32)>,
     // everything that ever asked whether it's being dragged, so a finger that travels on one drags it instead of scrolling the page
     grabs: std::cell::RefCell<std::collections::HashSet<Id>>,
+    holds: std::cell::RefCell<std::collections::HashSet<Id>>,
     // when each scroll view last moved under the wheel, so things that scroll on their own can stay out of the way
     wheeled: HashMap<Id, f32>,
     engine: layout::Engine,
@@ -184,6 +185,7 @@ impl Ui {
             scrolls: HashMap::new(),
             dragging_bar: None,
             grabs: Default::default(),
+            holds: Default::default(),
             wheeled: HashMap::new(),
             engine: layout::Engine::default(),
             memory: HashMap::new(),
@@ -352,6 +354,17 @@ impl Ui {
     pub fn dragging(&self, id: Id) -> bool {
         self.grabs.borrow_mut().insert(id);
         self.active == Some(id) && self.input.down
+    }
+
+    // like dragging, for a button that does something while it's held: a finger takes hold of it the moment it lands instead of opening its menu
+    pub fn holding(&self, id: Id) -> bool {
+        self.holds.borrow_mut().insert(id);
+        self.active == Some(id) && self.input.down
+    }
+
+    pub fn finger_holds(&self, at: (f32, f32)) -> bool {
+        let hit = self.hits.iter().rev().find(|h| h.scroll.is_none() && !h.passive && h.rect.contains(at.0, at.1));
+        hit.is_some_and(|h| self.holds.borrow().contains(&h.id))
     }
 
     pub fn clicked(&self, id: Id) -> bool {

@@ -35,10 +35,6 @@ const THEME_FROM: f32 = 0.62;
 // a video's hqdefault still is this wide, and covers drawn wider fetch its maxresdefault instead
 const YTIMG_SMALL: u32 = 480;
 
-// how white the cover is under the title (AmbientColors.kt), the share of its bottom 40% at or past this brightness, from 35% (none) to 75% (full)
-const GLARE_LUMA: u32 = 194;
-const GLARE_FROM: f32 = 0.35;
-const GLARE_TO: f32 = 0.75;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct CacheKey {
@@ -112,7 +108,6 @@ pub struct Images {
     themes: HashMap<u64, Color>,
     looks: HashMap<u64, Look>,
     // how white each cover's bottom is, 0 to 1, so text over it can be given more shade
-    glares: HashMap<u64, f32>,
     ready_bytes: usize,
     last_sweep: Option<Instant>,
 }
@@ -193,10 +188,6 @@ impl Images {
     }
 
     // 0 until a sharp copy of the cover has landed, then how white its bottom is
-    pub fn glare(&self, url: &str) -> f32 {
-        self.glares.get(&cache_key(0, 0, Copy::Sharp, url).url_hash).copied().unwrap_or(0.0)
-    }
-
     pub fn loading(&self) -> usize {
         self.slots.values().filter(|s| matches!(s, Slot::Loading { .. })).count()
     }
@@ -219,14 +210,11 @@ impl Images {
         let now = Instant::now();
         let slot = match pixels {
             Some(p) => {
-                if self.grids.len() >= MAX_META_ENTRIES || self.themes.len() >= MAX_META_ENTRIES || self.glares.len() >= MAX_META_ENTRIES {
+                if self.grids.len() >= MAX_META_ENTRIES || self.themes.len() >= MAX_META_ENTRIES {
                     self.prune_meta();
                 }
                 if !p.grid.is_empty() {
                     self.grids.entry(cache.url_hash).or_insert(p.grid);
-                }
-                if let Some(g) = p.glare {
-                    self.glares.entry(cache.url_hash).or_insert(g);
                 }
                 if let Some([r, g, b]) = p.theme {
                     self.themes.entry(cache.url_hash).or_insert_with(|| Color::rgba(r, g, b, 1.0));
@@ -344,12 +332,6 @@ impl Images {
                 self.looks.clear();
             }
         }
-        if self.glares.len() >= MAX_META_ENTRIES {
-            self.glares.retain(|h, _| live.contains(h));
-            if self.glares.len() >= MAX_META_ENTRIES {
-                self.glares.clear();
-            }
-        }
     }
 }
 
@@ -430,29 +412,6 @@ pub(crate) fn compute_theme_rgb(width: u32, height: u32, rgba: &[u8]) -> [f32; 3
     [c.r, c.g, c.b]
 }
 
-// the share of near-white pixels rather than the average, so white snow beside a black coat still counts as glaring
-pub(crate) fn compute_glare(width: u32, height: u32, rgba: &[u8]) -> f32 {
-    let top = height * 6 / 10;
-    let step = (width.max(height) / 160).max(1);
-    let (mut bright, mut n) = (0u32, 0u32);
-    let mut y = top;
-    while y < height {
-        let mut x = 0;
-        while x < width {
-            let i = ((y * width + x) * 4) as usize;
-            let luma = (54 * rgba[i] as u32 + 183 * rgba[i + 1] as u32 + 19 * rgba[i + 2] as u32) >> 8;
-            bright += (luma >= GLARE_LUMA) as u32;
-            n += 1;
-            x += step;
-        }
-        y += step;
-    }
-    if n == 0 {
-        return 0.0;
-    }
-    ((bright as f32 / n as f32 - GLARE_FROM) / (GLARE_TO - GLARE_FROM)).clamp(0.0, 1.0)
-}
-
 // keeps the hue, caps the lightness so white text always reads, and never lets it fall to flat black
 fn darken(r: f32, g: f32, b: f32) -> Color {
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
@@ -493,21 +452,6 @@ mod tests {
         assert_eq!(sized_cover(url, 320), "https://lh3.googleusercontent.com/abc=w320-h320-l90-rj");
         assert_eq!(sized_cover("https://i.ytimg.com/vi/x/hq720.jpg", 320), "https://i.ytimg.com/vi/x/hq720.jpg");
         assert_eq!(sized_cover("https://i.ytimg.com/vi/x/hqdefault.jpg?sqp=abc", 1200), "https://i.ytimg.com/vi/x/maxresdefault.jpg");
-    }
-
-    #[test]
-    fn only_a_white_bottom_glares() {
-        let half = |bottom: [u8; 4]| {
-            let mut rgba = Vec::new();
-            for y in 0..10 {
-                for _ in 0..10 {
-                    rgba.extend_from_slice(if y < 6 { &[0, 0, 0, 255] } else { &bottom });
-                }
-            }
-            compute_glare(10, 10, &rgba)
-        };
-        assert_eq!(half([250, 250, 250, 255]), 1.0);
-        assert_eq!(half([90, 90, 90, 255]), 0.0);
     }
 
     #[test]

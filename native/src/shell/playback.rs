@@ -401,7 +401,6 @@ impl Shell {
         self.canvas_image = None;
         self.canvas_bg = None;
         self.yt_video_image = None;
-        self.yt_ambient.reset();
         if self.hidden {
             self.lyrics = LyricsState::Nothing;
         } else {
@@ -805,7 +804,7 @@ impl Shell {
             return;
         }
         self.keep_session(now);
-        if self.sleep_timer.tick() {
+        if self.tick_sleep() {
             if self.steered().is_some() {
                 self.backend.link_remote_command("pause", None);
             } else {
@@ -871,6 +870,7 @@ impl Shell {
                 self.player.set_paused(true);
             }
         }
+        self.tick_bits();
         self.tick_room(now);
         self.tick_cast();
         if self.dj.on() {
@@ -905,6 +905,8 @@ impl Shell {
             return;
         }
         let (position, duration) = (self.player.position(), self.player.duration());
+        // a bit ends before its song does
+        let duration = self.bits_ui.end(self.index).unwrap_or(duration);
         if duration <= 0.0 || duration - position > PREFETCH_LEAD + self.player.crossfade() as f64 {
             return;
         }
@@ -915,7 +917,7 @@ impl Shell {
     }
 
     fn keep_queue_full(&mut self) {
-        if !(self.autoplay_here() || self.dj.on()) || self.steering_remote_name().is_some() || self.together.following() {
+        if self.bits_ui.end(self.index).is_some() || !(self.autoplay_here() || self.dj.on()) || self.steering_remote_name().is_some() || self.together.following() {
             return;
         }
         if self.queue.len() > self.index + if self.dj.on() { super::dj::QUEUE_AHEAD } else { AUTOPLAY_AHEAD } {

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 pub(super) fn settings<'a>(shell: &mut Shell, ui: &mut Ui, module: &Module, page: &Value) -> El<'a> {
     let mut body = col().w_full().gap(12.0);
-    for (key, size) in [("title", 27.0), ("subtitle", 15.0)] {
+    for (key, size) in [("title", 28.0), ("subtitle", 16.0)] {
         if let Some(label) = page[key].as_str() {
             body = body.child(text_raw(label.to_owned(), bold(size, TEXT)));
         }
@@ -161,7 +161,7 @@ fn preview<'a>(shell: &mut Shell, ui: &mut Ui, key: Id) -> El<'a> {
     let line = row().w_full().h(4.0).radius(2.0).bg(Color::WHITE.with_alpha(0.15))
         .child(div().w_pct(progress).h(4.0).radius(2.0).bg(accent));
     row().w_full().gap(12.0).align_center().radius(16.0).px(14.0).py(12.0).bg(Color::WHITE.with_alpha(0.09))
-        .child(art).child(col().grow(1.0).min_w(0.0).gap(10.0).child(text_raw(title.to_owned(), bold(15.0, TEXT).lines(1))).child(line))
+        .child(art).child(col().grow(1.0).min_w(0.0).gap(10.0).child(text_raw(title.to_owned(), bold(16.0, TEXT).lines(1))).child(line))
         .child_if(shell.current.is_some(), || control)
 }
 
@@ -201,7 +201,7 @@ fn library_block<'a>(shell: &mut Shell, ui: &mut Ui, block: &Value, key: Id, kin
     let mut list = if horizontal { row().wrap() } else { col() }.w_full().gap(7.0);
     if entries.is_empty() {
         let label = block["empty"].as_str().unwrap_or("Nothing here yet");
-        return list.child(text_raw(label.to_owned(), font(13.0, TEXT_SECONDARY)));
+        return list.child(text_raw(label.to_owned(), font(15.0, TEXT_SECONDARY)));
     }
     for (index, (label, link)) in entries.into_iter().enumerate() {
         let me = sub(key, index as u64 + 1);

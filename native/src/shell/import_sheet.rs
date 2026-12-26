@@ -1,27 +1,23 @@
 // the sheet that brings a playlist over: paste a link or choose a file, look it over, watch it fill, then sort out what wasn't found
 
-use super::settings::toggle_row;
-use super::settings_prefs::{blur_enabled, pref_bool, set_pref};
-use super::sheet::{centred, panel, scrim, TILE};
+use super::settings::{action_pill, toggle_row};
+use super::settings_prefs::{pref_bool, set_pref};
+use super::sheet::{centred, fit, panel, scrim, PAD, WIDTH};
 use super::Shell;
 use crate::gfx::{Color, Scene, TextSystem};
 use crate::importing::{can_import, songs, CAN_SIGN_IN, ImportAsk, ImportNews};
 use crate::pages::Covers;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, icon, id, id_at, image, row, text, El, Ui};
-use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, El, Ui};
+use crate::widgets::{bounce, go, heading, icon_button, line, list_row, text_field, TextFieldOpts};
 use mochy_core::importer::{ImportedPlaylist, ImportedTrack};
 use mochy_core::library::imports::{Import, LIKED};
 use mochy_core::youtube::models::{PlaylistItem, SongItem};
 use std::collections::HashSet;
 
-const WIDTH: f32 = 460.0;
-const HEIGHT: f32 = 560.0;
-// the steps without a list
-const SHORT: f32 = if CAN_SIGN_IN { 450.0 } else { 390.0 };
-const PAD: f32 = 20.0;
-const BUTTON_H: f32 = 44.0;
-const COVER: f32 = 56.0;
+// a list on a sheet scrolls once it's this tall
+const LIST: f32 = 320.0;
+const COVER: f32 = 52.0;
 
 #[derive(Default)]
 enum Stage {
@@ -50,6 +46,10 @@ pub(crate) struct ImportSheet {
 impl ImportSheet {
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
     }
 
     // one step back, and out from the first
@@ -154,25 +154,12 @@ fn sample_songs() -> Vec<SongItem> {
 }
 
 fn button<'a>(ui: &mut Ui, key: &'static str, label: &'static str, strong: bool, ready: bool) -> El<'a> {
-    let me = id(key);
-    let lit = if ready { hover(ui, me) } else { 0.0 };
-    let press = bounce(ui, me, 1.0, 0.97);
-    let (bg, fg) = match (ready, strong) {
-        (false, _) => (TILE, Color::WHITE.with_alpha(0.4)),
-        (true, true) => (Color::WHITE.with_alpha(0.9 + 0.1 * lit), Color::BLACK),
-        (true, false) => (Color::WHITE.with_alpha(0.1 + 0.06 * lit), TEXT),
-    };
-    row().id(me).h(BUTTON_H).grow(1.0).px(16.0).radius(BUTTON_H / 2.0).center().bg(bg).scale(press).child(text(label, bold(14.0, fg)))
-}
-
-fn pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) -> El<'a> {
-    let lit = hover(ui, me);
-    row().id(me).h(32.0).px(14.0).radius(16.0).center().no_shrink().bg(Color::WHITE.with_alpha(0.1 + 0.08 * lit)).child(text(label, bold(12.5, TEXT)))
+    go(ui, id(key), label, strong && ready).grow(1.0).opacity(if ready { 1.0 } else { 0.5 })
 }
 
 // a picture, or a music note until it lands
 fn cover<'a>(covers: &mut Covers<'_>, url: Option<&str>, size: f32, radius: f32) -> El<'a> {
-    let tile = div().size(size, size).no_shrink().radius(radius).bg(TILE).clip();
+    let tile = div().size(size, size).no_shrink().radius(radius).bg(LINE).clip();
     match url.filter(|u| !u.is_empty()).and_then(|u| covers.get(u, size, size)) {
         Some(picture) => tile.child(image(picture).size(size, size)),
         None => tile.center().child(icon("music", size * 0.4, TEXT_SECONDARY)),
@@ -180,12 +167,24 @@ fn cover<'a>(covers: &mut Covers<'_>, url: Option<&str>, size: f32, radius: f32)
 }
 
 fn note<'a>(words: impl crate::ui::IntoText<'a>) -> El<'a> {
-    text(words, font(12.5, TEXT_SECONDARY))
+    text(words, font(15.0, TEXT_SECONDARY)).no_shrink()
 }
 
 fn two_lines<'a>(title: String, below: String) -> El<'a> {
-    let below = (!below.is_empty()).then(|| text(below, font(12.0, TEXT_SECONDARY).lines(1)));
-    col().grow(1.0).min_w(0.0).gap(2.0).child(text(title, bold(13.5, TEXT).lines(1))).child_opt(below)
+    let below = (!below.is_empty()).then(|| text(below, font(14.5, TEXT_SECONDARY).lines(1)));
+    col().grow(1.0).min_w(0.0).gap(1.0).child(text(title, bold(16.0, TEXT).lines(1))).child_opt(below)
+}
+
+// a list that scrolls inside the sheet once there's a lot of it
+fn list<'a>(ui: &Ui, me: crate::ui::Id, rows: Vec<El<'a>>) -> El<'a> {
+    let inside = crate::ui::sub(me, 7);
+    let tall = ui.rect(inside).map_or(LIST, |r| r.h).min(LIST);
+    col().scroll_y(me).w_full().h(tall).no_shrink().child(col().id(inside).w_full().no_shrink().children(rows))
+}
+
+fn song_line<'a>(ui: &mut Ui, me: crate::ui::Id, art: El<'a>, words: El<'a>, right: Option<El<'a>>) -> El<'a> {
+    let press = bounce(ui, me, 1.0, 0.985);
+    col().id(me).w_full().no_shrink().child(row().w_full().h(66.0).gap(14.0).scale(press).child(art).child(words).child_opt(right)).child(line())
 }
 
 fn cut_short(playlist: &ImportedPlaylist) -> Option<String> {
@@ -208,23 +207,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.import_sheet.back();
     }
     scrim(ui, scene, text_system, id("im-scrim"), open, w, h);
-    let sheet = &shell.import_sheet;
-    let unfinished = |i: &Import| !i.left.is_empty() || !i.missing.is_empty();
-    let short = match &sheet.stage {
-        Stage::Start => !sheet.imports.iter().any(unfinished),
-        Stage::Looking => true,
-        Stage::Account(..) => false,
-        Stage::Preview(found) => found.len() < 3,
-        Stage::Import(of) => !sheet.imports.iter().any(|i| i.id == *of && !i.missing.is_empty()),
-        Stage::Pick { .. } => false,
-    };
-    let tall = ui.flag(id("im-tall"), !short, 0.28);
-    let rect = centred(shell, ui, w, h, WIDTH, SHORT + (HEIGHT - SHORT) * tall);
-    let (width, height) = (rect.w, rect.h);
     let stage = std::mem::take(&mut shell.import_sheet.stage);
     let (title, body, next) = match stage {
         Stage::Start => start(shell, ui),
-        Stage::Looking => ("Import a playlist", col().grow(1.0).center().child(note("Looking for the songs...")), Stage::Looking),
+        Stage::Looking => ("Import a playlist", row().w_full().h(180.0).center().child(note("Looking for the songs...")), Stage::Looking),
         Stage::Account(all, picked) => account(shell, ui, all, picked, scale),
         Stage::Preview(found) => preview(shell, ui, found, scale),
         Stage::Import(import) => progress(shell, ui, import),
@@ -234,24 +220,23 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     // a click that backed out or closed the sheet above already set the stage it wants
     shell.import_sheet.stage = next;
 
-    let round = |ui: &mut Ui, key: &'static str, shape: &'static str| {
-        let lit = hover(ui, id(key));
-        row().id(id(key)).size(32.0, 32.0).radius(16.0).center().no_shrink().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon(shape, 13.0, TEXT))
-    };
-    let mut head = row().w_full().gap(10.0).align_center();
+    let mut head = row().h(44.0).gap(6.0).no_shrink().margin(-8.0, -10.0, 0.0, if first { 0.0 } else { -10.0 });
     if !first {
-        head = head.child(round(ui, "im-back", "arrowLeft"));
+        head = head.child(icon_button(ui, id("im-back"), "arrowLeft", (22.0, 22.0), 44.0, 1.0));
     }
-    let head = head.child(text(title, bold(17.0, TEXT).lines(1)).grow(1.0).min_w(0.0)).child(round(ui, "im-close", "close"));
-    let whole = col().w_full().h_full().gap(16.0).child(head).child(body);
-    ui.render(scene, text_system, panel(id("im-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(whole), rect);
+    let head = head.child(text(title, crate::theme::title(19.0, TEXT).lines(1)).grow(1.0).min_w(0.0)).child(icon_button(ui, id("im-close"), "close", (20.0, 20.0), 44.0, 1.0));
+    let whole = col().id(id("im-body")).w_full().no_shrink().gap(12.0).child(head).child(body);
+    let tall = fit(ui, id("im-body"), open, 480.0) + PAD * 2.0;
+    let rect = centred(shell, ui, w, h, WIDTH, tall);
+    let inner = col().scroll_y(id("im-scroll")).no_scrollbar().w_full().grow(1.0).min_h(0.0).child(whole);
+    ui.render(scene, text_system, panel(shell, id("im-panel"), open, rect, PAD).child(inner), rect);
 }
 
 type Step<'a> = (&'static str, El<'a>, Stage);
 
 fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
     let mut next = Stage::Start;
-    let opts = TextFieldOpts { placeholder: "Paste a link to a playlist", max_len: 400, height: 46.0, radius: 16.0, icon: Some("link"), clearable: true, ..TextFieldOpts::default() };
+    let opts = TextFieldOpts { placeholder: "Paste a link to a playlist", max_len: 400, icon: Some("link"), clearable: true, ..TextFieldOpts::default() };
     let (field, changed, entered) = text_field(ui, id("im-link"), &mut shell.import_sheet.link, opts);
     if changed {
         shell.import_sheet.trouble = None;
@@ -276,33 +261,30 @@ fn start<'a>(shell: &mut Shell, ui: &mut Ui) -> Step<'a> {
         shell.backend.import(ImportAsk::File);
         next = Stage::Looking;
     }
-    let mut body = col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(field.no_shrink());
+    let mut body = col().w_full().no_shrink().gap(12.0).child(field.no_shrink());
     if let Some(trouble) = &shell.import_sheet.trouble {
-        body = body.child(text(crate::i18n::tr(trouble.clone().into()), font(12.5, Color::hex(0xff9d8a))));
+        body = body.child(text(crate::i18n::tr(trouble.clone().into()), font(15.0, Color::hex(0xff8a80))));
     }
     body = body
         .child(row().w_full().child(button(ui, "im-find", "Find the songs", true, ready)))
-        .child(note("Works with Spotify, Apple Music, YouTube Music, Deezer, SoundCloud and Tidal. The playlist has to be public. You don't need to sign in."))
-        .child(div().h(6.0))
-        .child_if(CAN_SIGN_IN, || row().w_full().child(button(ui, "im-account", "Your YouTube Music account", false, true)))
-        .child(row().w_full().child(button(ui, "im-file", "Choose a CSV file", false, true)))
-        .child(note("For liked songs, private playlists and ones with more than 100 songs. Make the file with Exportify or TuneMyMusic."));
+        .child(note("From Spotify, Apple Music, Deezer, Tidal, SoundCloud or YouTube. The playlist has to be public. No sign-in needed."))
+        .child(heading("Other ways").margin(14.0, 0.0, -6.0, 0.0))
+        .child(col().w_full().no_shrink()
+            .child(list_row(ui, id("im-file"), Some("folder"), "Choose a CSV file", Some(crate::i18n::tr_str("For liked songs, private playlists and ones with more than 100 songs. Make the file with Exportify or TuneMyMusic.").into()), None))
+            .child_if(CAN_SIGN_IN, || list_row(ui, id("im-account"), Some("profile"), "Your YouTube Music account", Some(crate::i18n::tr_str("Sign in on Google's own page").into()), None)));
 
     let open: Vec<(usize, Import)> = shell.import_sheet.imports.iter().filter(|i| !i.left.is_empty() || !i.missing.is_empty()).rev().cloned().enumerate().collect();
     if !open.is_empty() {
-        let mut rows = col().scroll_y(id("im-open")).grow(1.0).min_h(0.0).w_full().gap(8.0);
+        let mut rows = Vec::new();
         for (at, import) in open {
             let me = id_at("im-open-row", at);
             if ui.clicked(me) {
                 next = Stage::Import(import.id.clone());
             }
             let state = if import.left.is_empty() { format!("{} not found", import.missing.len()) } else { format!("{} of {} done", import.total() - import.left.len(), import.total()) };
-            let lit = hover(ui, me);
-            rows = rows.child(
-                row().id(me).w_full().no_shrink().p(12.0).gap(10.0).radius(14.0).align_center().bg(TILE.lerp(Color::WHITE.with_alpha(0.14), lit)).child(two_lines(import.name, state)).child(icon("chevron", 12.0, TEXT_SECONDARY)),
-            );
+            rows.push(list_row(ui, me, Some("clock"), import.name, Some(crate::i18n::tr(state.into())), Some(icon("chevron", 16.0, TEXT_SECONDARY))));
         }
-        body = body.child(text("Not finished", bold(12.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 4.0)).child(rows);
+        body = body.child(heading("Not finished").margin(14.0, 0.0, -6.0, 0.0)).child(col().w_full().no_shrink().children(rows));
     }
     ("Import a playlist", body, next)
 }
@@ -325,23 +307,22 @@ fn account<'a>(shell: &mut Shell, ui: &mut Ui, all: Vec<PlaylistItem>, mut picke
         set_pref(&mut shell.settings, &["youtube", "sendLikes"], serde_json::json!(!likes));
         shell.backend.update_settings(shell.settings.clone());
     }
-    let mut rows = col().scroll_y(id("im-account-list")).grow(1.0).min_h(0.0).w_full().gap(4.0);
+    let mut rows = Vec::new();
     let mut covers = shell.covers(scale);
     for (at, playlist) in all.iter().enumerate() {
         let me = id_at("im-mine", at);
         if ui.clicked(me) && !picked.remove(&at) {
             picked.insert(at);
         }
-        let lit = hover(ui, me);
-        let on = picked.contains(&at);
-        let art = cover(&mut covers, playlist.thumbnail.as_deref(), 44.0, 8.0);
-        let tick = row().size(22.0, 22.0).radius(11.0).center().no_shrink().bg(Color::WHITE.with_alpha(if on { 1.0 } else { 0.12 })).child_if(on, || icon("check", 11.0, Color::BLACK));
-        rows = rows.child(row().id(me).w_full().no_shrink().p(8.0).gap(12.0).radius(12.0).align_center().bg(Color::WHITE.with_alpha(0.08 * lit)).child(art).child(two_lines(playlist.title.clone(), playlist.song_count_text.clone().unwrap_or_default())).child(tick));
+        let on = ui.flag(crate::ui::sub(me, 3), picked.contains(&at), 0.2);
+        let art = cover(&mut covers, playlist.thumbnail.as_deref(), COVER, 8.0);
+        let tick = row().size(26.0, 26.0).radius(13.0).center().no_shrink().stroke(1.5, ACCENT.with_alpha(0.5 + 0.5 * on)).bg(ACCENT.with_alpha(on)).child_if(on > 0.5, || icon("check", 15.0, ACCENT_INK));
+        rows.push(song_line(ui, me, art, two_lines(playlist.title.clone(), playlist.song_count_text.clone().unwrap_or_default()), Some(tick)));
     }
     drop(covers);
     let ready = !picked.is_empty();
     let buttons = row().w_full().gap(10.0).child(button(ui, "im-signout", "Sign out", false, true)).child(button(ui, "im-bring", "Bring them over", true, ready));
-    ("Your YouTube Music", col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(rows).child(send).child(buttons), Stage::Account(all, picked))
+    ("Your YouTube Music", col().w_full().no_shrink().gap(12.0).child(list(ui, id("im-account-list"), rows)).child(send).child(buttons), Stage::Account(all, picked))
 }
 
 fn preview<'a>(shell: &mut Shell, ui: &mut Ui, found: Vec<ImportedPlaylist>, scale: f32) -> Step<'a> {
@@ -354,13 +335,13 @@ fn preview<'a>(shell: &mut Shell, ui: &mut Ui, found: Vec<ImportedPlaylist>, sca
         shell.toast("Importing. You can keep listening, and find it under Import.".into());
         return ("Import a playlist", col(), Stage::Start);
     }
-    let mut rows = col().scroll_y(id("im-found")).grow(1.0).min_h(0.0).w_full().gap(10.0);
+    let mut rows = Vec::new();
     let mut covers = shell.covers(scale);
     for playlist in &found {
-        let art = cover(&mut covers, playlist.cover.as_deref(), COVER, 10.0);
-        rows = rows.child(row().w_full().no_shrink().gap(12.0).align_center().child(art).child(two_lines(playlist.name.clone(), songs(playlist.tracks.len()))));
+        let art = cover(&mut covers, playlist.cover.as_deref(), COVER, 8.0);
+        rows.push(row().w_full().h(66.0).no_shrink().gap(14.0).child(art).child(two_lines(playlist.name.clone(), songs(playlist.tracks.len()))));
         if let Some(cut) = cut_short(playlist) {
-            rows = rows.child(note(cut));
+            rows.push(note(cut));
         }
     }
     drop(covers);
@@ -369,7 +350,7 @@ fn preview<'a>(shell: &mut Shell, ui: &mut Ui, found: Vec<ImportedPlaylist>, sca
     } else {
         row().w_full().child(button(ui, "im-start", "Import", true, true))
     };
-    let body = col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(rows);
+    let body = col().w_full().no_shrink().gap(12.0).child(list(ui, id("im-found"), rows));
     let body = if known { body.child(note("You imported this before. An update adds the new songs and keeps everything you have.")) } else { body };
     ("Is this the one?", body.child(buttons), Stage::Preview(found))
 }
@@ -385,14 +366,16 @@ fn progress<'a>(shell: &mut Shell, ui: &mut Ui, id_of: String) -> Step<'a> {
         shell.backend.import(ImportAsk::Resume(id_of.clone()));
     }
     let (total, handled) = (import.total().max(1), import.total() - import.left.len());
-    let bar = div().w_full().h(6.0).radius(3.0).no_shrink().clip().bg(Color::WHITE.with_alpha(0.14)).child(div().w_pct(handled as f32 / total as f32).h(6.0).radius(3.0).bg(Color::WHITE));
+    let part = ui.anim(id("im-part"), handled as f32 / total as f32, 0.4, crate::ui::Curve::Ios);
+    let bar = div().w_full().h(2.0).no_shrink().bg(LINE).child(div().w_pct(part).h(2.0).bg(ACCENT));
     let place = if import.id == LIKED { "your liked songs" } else { "the playlist" };
-    let mut body = col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(text(import.name.clone(), bold(15.0, TEXT).lines(1))).child(bar).child(note(format!("{handled} of {} checked, {} added to {place}", import.total(), import.added())));
+    let count = row().align_end().gap(10.0).no_shrink().child(text_raw(import.added().to_string(), crate::theme::title(44.0, TEXT))).child(text(crate::i18n::tr(format!("of {} songs found", import.total()).into()).into_owned(), font(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 7.0, 0.0));
+    let mut body = col().w_full().no_shrink().gap(12.0).child(text_raw(import.name.clone(), bold(17.0, TEXT).lines(1))).child(count).child(bar).child(note(format!("{handled} of {} checked, {} added to {place}", import.total(), import.added())));
     if !import.left.is_empty() {
         body = body.child(row().w_full().child(if working { button(ui, "im-stop", "Stop", false, true) } else { button(ui, "im-resume", "Continue", true, true) }));
     }
     if !import.missing.is_empty() {
-        let mut rows = col().scroll_y(id("im-missing")).grow(1.0).min_h(0.0).w_full().gap(8.0);
+        let mut rows = Vec::new();
         for (at, track) in import.missing.iter().enumerate() {
             let (find, skip) = (id_at("im-pick", at), id_at("im-skip", at));
             if ui.clicked(find) {
@@ -402,9 +385,9 @@ fn progress<'a>(shell: &mut Shell, ui: &mut Ui, id_of: String) -> Step<'a> {
             if ui.clicked(skip) {
                 shell.backend.import(ImportAsk::Settle { id: id_of.clone(), track: track.clone(), song: None });
             }
-            rows = rows.child(row().w_full().no_shrink().p(10.0).gap(8.0).radius(14.0).align_center().bg(TILE).child(two_lines(track.title.clone(), track.artist.clone())).child(pill(ui, skip, "Skip")).child(pill(ui, find, "Find")));
+            rows.push(col().w_full().no_shrink().child(row().w_full().h(68.0).gap(8.0).child(two_lines(track.title.clone(), track.artist.clone())).child(action_pill(ui, skip, "Skip", false, false)).child(action_pill(ui, find, "Find", false, true))).child(line()));
         }
-        body = body.child(text("Not found", bold(12.5, TEXT_SECONDARY)).margin(6.0, 0.0, 0.0, 4.0)).child(rows);
+        body = body.child(heading("Not found").margin(14.0, 0.0, -6.0, 0.0)).child(list(ui, id("im-missing"), rows));
     } else if import.left.is_empty() {
         body = body.child(note("Every song is in."));
     }
@@ -413,7 +396,7 @@ fn progress<'a>(shell: &mut Shell, ui: &mut Ui, id_of: String) -> Step<'a> {
 
 fn pick<'a>(shell: &mut Shell, ui: &mut Ui, import: String, track: ImportedTrack, found: Option<Result<Vec<SongItem>, String>>, scale: f32) -> Step<'a> {
     let wanted = two_lines(track.title.clone(), track.artist.clone()).grow(0.0);
-    let mut body = col().grow(1.0).min_h(0.0).w_full().gap(12.0).child(wanted);
+    let mut body = col().w_full().no_shrink().gap(12.0).child(wanted);
     match &found {
         None => body = body.child(note("Searching...")),
         Some(Err(trouble)) => body = body.child(note(crate::i18n::tr(trouble.clone().into()))),
@@ -424,16 +407,16 @@ fn pick<'a>(shell: &mut Shell, ui: &mut Ui, import: String, track: ImportedTrack
                 shell.backend.import(ImportAsk::Settle { id: import.clone(), track, song: Some(song) });
                 return ("Import", col(), Stage::Import(import));
             }
-            let mut rows = col().scroll_y(id("im-choices")).grow(1.0).min_h(0.0).w_full().gap(4.0);
+            let mut rows = Vec::new();
             let mut covers = shell.covers(scale);
             for (at, song) in list.iter().enumerate() {
                 let me = id_at("im-choice", at);
-                let lit = hover(ui, me);
-                let art = cover(&mut covers, Some(&song.thumbnail), 44.0, 8.0);
+                let art = cover(&mut covers, Some(&song.thumbnail), COVER, 8.0);
                 let length = song.duration.map(|s| format!(" · {}:{:02}", s / 60, s % 60)).unwrap_or_default();
-                rows = rows.child(row().id(me).w_full().no_shrink().p(8.0).gap(12.0).radius(12.0).align_center().bg(Color::WHITE.with_alpha(0.08 * lit)).child(art).child(two_lines(song.title.clone(), format!("{}{length}", song.artist_names()))));
+                rows.push(song_line(ui, me, art, two_lines(song.title.clone(), format!("{}{length}", song.artist_names())), None));
             }
-            body = body.child(rows);
+            drop(covers);
+            body = body.child(self::list(ui, id("im-choices"), rows));
         }
     }
     ("Pick a match", body, Stage::Pick { import, track, found })

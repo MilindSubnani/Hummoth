@@ -1,19 +1,18 @@
 // the device output page in the song menu, the volume, where the song plays, this computer, a paired phone it hands the song over to or a speaker on the network, and which speaker here
 
 use super::settings_prefs::{pref_str, set_pref};
-use super::sheet::{head, TILE, TILE_LIT};
-use super::{volume, Shell};
+use super::sheet::{head, plain_head};
+use super::{moth, volume, Shell};
 use crate::audio::OutputChoice;
 use crate::backend::Casting;
-use crate::gfx::Color;
-use crate::theme::{bold, font, TEXT};
-use crate::ui::{col, icon, id, id_at, row, text, El, Id, Ui};
-use crate::widgets::hover;
+use crate::gfx::{Align, Rect};
+use crate::theme::{bold, font, ACCENT, ACCENT_INK, LIFT, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, Painter, Ui};
+use crate::widgets::{bounce, heading, hover, list_row};
 use mochy_core::cast::{Kind, News, Session, Speaker};
 use mochy_core::link::DeviceView;
+use std::borrow::Cow;
 
-const MUTED: Color = Color::WHITE.with_alpha(0.56);
-const ROW_H: f32 = 50.0;
 // the speaker list is asked for again this often while the page stays open, so one plugged in shows up
 const OUTPUTS_EVERY: f32 = 4.0;
 const SPEAKERS_EVERY: f32 = 20.0;
@@ -169,77 +168,164 @@ fn hand_over(shell: &mut Shell, device: &DeviceView) {
     shell.backend.link_hand_over(device.id.clone(), songs, shell.index, shell.position(), !shell.playing());
 }
 
+// where a thrown song would land: the first paired device that's around, or back here when it's playing there
+fn landing(shell: &Shell) -> Option<DeviceView> {
+    targets(shell).into_iter().find(|d| d.live)
+}
+
+// the cover was thrown off the top of the player
+pub(super) fn throw(shell: &mut Shell) {
+    if let Some(id) = shell.steered().map(|r| r.id.clone()) {
+        shell.backend.link_take_over(id);
+        return;
+    }
+    if shell.current.is_none() {
+        return;
+    }
+    match landing(shell) {
+        Some(device) => {
+            hand_over(shell, &device);
+            shell.toast(format!("Thrown to {}.", device.name));
+        }
+        None => shell.toast("Open Hummoth on your other device, and you can throw songs to it.".into()),
+    }
+}
+
+// what letting go does, said while the cover's pulled up
+pub(super) fn throw_words(shell: &Shell) -> String {
+    if shell.steered().is_some() {
+        return crate::i18n::tr_str("Let go to bring it back here").to_string();
+    }
+    match landing(shell) {
+        Some(device) => crate::i18n::tr(format!("Let go to throw it to {}", device.name).into()).into_owned(),
+        None => crate::i18n::tr_str("No other device is around to catch it").to_string(),
+    }
+}
+
+// somewhere the song can play
+struct Place {
+    me: Id,
+    glyph: &'static str,
+    name: String,
+    note: Cow<'static, str>,
+    on: bool,
+    around: bool,
+}
+
+// where the places stand round the record, this one at its foot, and any more than these go in the list under it
+const SPOTS: [(f32, f32); 5] = [(0.5, 0.86), (0.17, 0.2), (0.83, 0.2), (0.84, 0.62), (0.16, 0.62)];
+const MAP_H: f32 = 390.0;
+
 pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec<El<'a>>, f32) {
-    let steered = shell.steered().map(|r| (r.id.clone(), r.name.clone(), r.volume.is_some()));
-    let here_name = shell.link_state.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| crate::i18n::tr_str("This computer").into());
-    let output = shell.player.stats().and_then(|s| s.output_device);
-    let devices = targets(shell);
+    let steered = shell.steered().map(|r| (r.id.clone(), r.volume.is_some()));
     let now = ui.time();
     if shell.play_on.asked_at.is_none_or(|at| now - at > OUTPUTS_EVERY) {
         shell.play_on.asked_at = Some(now);
         shell.backend.outputs();
     }
-
     if shell.play_on.looked_at.is_none_or(|at| now - at > SPEAKERS_EVERY) {
         shell.play_on.looked_at = Some(now);
         shell.backend.find_speakers();
     }
 
-    let mut body = Vec::new();
-    if show_back {
-        body.push(head(ui, "Device output"));
+    let mut places = places(shell, steered.as_ref().map(|(id, _)| id.as_str()));
+    let rest = places.split_off(places.len().min(SPOTS.len()));
+    let mut body = vec![if show_back { head(ui, "Where should it play?") } else { plain_head("Where should it play?") }, map(shell, ui, places)];
+    // a phone too old to say its volume can't be turned from here, so the slider only shows when it can do something
+    if steered.as_ref().is_none_or(|(_, says)| *says) {
+        body.push(volume::bar(shell, ui));
     }
-    // a phone too old to say its volume can't be turned from here, so the bar only shows when it can do something
-    let volume_owner = match &steered {
-        Some((_, name, true)) => Some(name.clone()),
-        Some((_, _, false)) => None,
-        None => Some(here_name.clone()),
-    };
-    if let Some(owner) = volume_owner {
-        body.push(section("Volume"));
-        body.push(col().w_full().gap(10.0).pad(12.0, 14.0, 14.0, 14.0).radius(16.0).bg(TILE).child(text(owner, bold(13.5, TEXT))).child(volume::bar(shell, ui)));
+    if steered.is_none() && shell.play_on.speakers.is_none() {
+        body.push(text("Looking for speakers and TVs…", font(15.0, TEXT_SECONDARY)));
     }
-
-    body.push(section("Play on"));
-    let here_detail = match (&steered, output) {
-        (Some(_), _) => "Tap to play here again".to_string(),
-        (None, Some(name)) => format!("{name} · Playing"),
-        (None, None) => "Playing".to_string(),
-    };
-    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
-    list = list.child(place_row(ui, id("po-here"), "volume", here_name, here_detail, steered.is_none(), true));
-    for (i, device) in devices.iter().enumerate() {
-        let picked = steered.as_ref().is_some_and(|(sid, _, _)| *sid == device.id);
-        let detail = if picked {
-            "Playing there".to_string()
-        } else if device.live {
-            "Around, tap to play there".to_string()
-        } else {
-            "Not around right now".to_string()
-        };
-        let glyph = if device.kind == "desktop" { "link" } else { "phone" };
-        list = list.child(place_row(ui, id_at("po-device", i), glyph, device.name.clone(), detail, picked, device.live));
+    let mut list = col().w_full().no_shrink();
+    for place in rest {
+        let check = place.on.then(|| icon("check", 20.0, ACCENT));
+        list = list.child(list_row(ui, place.me, Some(place.glyph), place.name, Some(place.note), check).opacity(if place.around { 1.0 } else { 0.5 }));
     }
+    if ui.clicked(id("po-connect")) {
+        shell.sheet.close();
+        shell.open_settings(Some("devices"), None);
+    }
+    list = list.child(list_row(ui, id("po-connect"), Some("link"), "Connect another device", Some(crate::i18n::tr_str("Your phone and PC can share music and control each other.").into()), None));
     body.push(list);
-    if devices.is_empty() {
-        body.push(text("Pair a phone in Settings > Device integration to play on it from here.", font(12.0, MUTED)).px(4.0));
-    }
-    let network = if steered.is_none() { shell.play_on.speakers.as_ref().map_or(1, |s| s.len().max(1)) } else { 0 };
-    if network > 0 {
-        body.push(section("On your network"));
-        body.push(network_list(shell, ui));
-    }
     // which of this computer's speakers it plays on, only while it plays here itself
-    let speakers = steered.is_none() && !shell.play_on.outputs.is_empty();
-    if speakers {
-        body.push(section("Speakers"));
+    if steered.is_none() && !shell.play_on.outputs.is_empty() {
+        body.push(heading("Speakers here").margin(16.0, 0.0, 0.0, 0.0));
         body.push(speaker_list(shell, ui));
     }
+    (body, 640.0)
+}
 
-    let volume_h = if steered.as_ref().is_some_and(|(_, _, says)| !says) { 0.0 } else { 96.0 };
-    let speakers_h = if speakers { 30.0 + ROW_H * (shell.play_on.outputs.len() + 1) as f32 } else { 0.0 };
-    let ph = 20.0 + if show_back { 48.0 } else { 0.0 } + volume_h + 30.0 + ROW_H * (devices.len() + 1) as f32 + if devices.is_empty() { 30.0 } else { 0.0 } + speakers_h + if network > 0 { 30.0 + ROW_H * network as f32 } else { 0.0 };
-    (body, ph)
+// this device first, then the paired ones, then what's on the network
+fn places(shell: &Shell, steering: Option<&str>) -> Vec<Place> {
+    let say = |words: &'static str| Cow::Borrowed(crate::i18n::tr_str(words));
+    let here = shell.link_state.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| crate::i18n::tr_str(if shell.phone { "This iPhone" } else { "This PC" }).into());
+    let casting = shell.play_on.casting.is_some();
+    let glyph = |kind: &str| if kind == "desktop" { "computer" } else { "phone" };
+    let mut all = vec![Place { me: id("po-here"), glyph: if shell.phone { "phone" } else { "computer" }, name: here, note: say("Right here"), on: steering.is_none() && !casting, around: true }];
+    for (i, device) in targets(shell).into_iter().enumerate() {
+        let on = steering == Some(device.id.as_str());
+        let note = if on { "Playing there" } else if device.live { "Tap to send" } else { "Not around" };
+        all.push(Place { me: id_at("po-device", i), glyph: glyph(&device.kind), name: device.name, note: say(note), on, around: device.live });
+    }
+    for (i, speaker) in shell.play_on.speakers.iter().flatten().enumerate().filter(|_| steering.is_none()) {
+        let on = shell.play_on.casting.as_ref().is_some_and(|c| c.session.speaker == *speaker);
+        let (glyph, kind) = match speaker.kind {
+            Kind::Chromecast(_) => ("tv", "Chromecast"),
+            Kind::Dlna(_) => ("speaker", "Speaker"),
+        };
+        let starting = shell.play_on.starting.as_ref() == Some(&speaker.name);
+        all.push(Place { me: id_at("po-cast", i), glyph, name: speaker.name.clone(), note: say(if starting { "Starting…" } else if on { "Tap to stop" } else { kind }), on: on || starting, around: true });
+    }
+    all
+}
+
+// the record in the middle with a string to every place, and the one it plays on hums
+fn map<'a>(shell: &mut Shell, ui: &mut Ui, places: Vec<Place>) -> El<'a> {
+    let me = id("po-map");
+    let wide = ui.rect(me).map_or(if shell.phone { 345.0 } else { 412.0 }, |r| r.w);
+    let cover = super::sound::cover(shell, 104.0);
+    let moving = shell.playing() || shell.steered().is_some();
+    if moving {
+        ui.keep_moving();
+    }
+    let (time, turn) = (if moving { ui.time() } else { 0.0 }, moth::turned(shell));
+    let spots: Vec<(f32, f32, bool)> = places.iter().zip(SPOTS).map(|(p, (x, y))| (x, y, p.on)).collect();
+    let strings = paint(move |p: &mut Painter<'_>, r: Rect| {
+        let look = moth::colours(p.scene);
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.44);
+        for (x, y, on) in spots {
+            let (dx, dy) = (r.x + x * r.w - cx, r.y + y * r.h - 14.0 - cy);
+            let far = dx.hypot(dy).max(1.0);
+            let (ux, uy) = (dx / far, dy / far);
+            let points: Vec<(f32, f32)> = (0..=40)
+                .map(|k| {
+                    let u = k as f32 / 40.0;
+                    let q = 58.0 + (far - 36.0 - 58.0) * u;
+                    let sway = if on { (std::f32::consts::PI * u).sin() * (u * 14.0 - time * 8.0).sin() * 5.0 } else { 0.0 };
+                    (cx + ux * q - uy * sway, cy + uy * q + ux * sway)
+                })
+                .collect();
+            p.scene.path(&points, if on { 2.0 } else { 1.0 }, if on { look.figure } else { look.ink.with_alpha(0.17) });
+        }
+        moth::disc(p.scene, &[cover.map(|c| (c, 1.0))], (cx, cy), 52.0, turn);
+    });
+    let mut map = div().id(me).w_full().h(MAP_H).no_shrink().child(strings.absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
+    for (place, (x, y)) in places.into_iter().zip(SPOTS) {
+        let lit = hover(ui, place.me);
+        let press = bounce(ui, place.me, 1.05, 0.94);
+        let on = ui.flag(crate::ui::sub(place.me, 3), place.on, 0.3);
+        let round = row().size(54.0, 54.0).radius(27.0).center().no_shrink().bg(LIFT.with_alpha(LIFT.a + 0.08 * lit).lerp(ACCENT, on)).child(icon(place.glyph, 23.0, if on > 0.5 { ACCENT_INK } else { TEXT }));
+        let words = |words: Cow<'static, str>, style: crate::gfx::TextStyle| text_raw(words, style.lines(1).align(Align::Center)).w_full();
+        map = map.child(
+            col().id(place.me).absolute(Some(y * MAP_H - 41.0), None, None, Some(x * wide - 58.0)).w(116.0).gap(3.0).align_center().scale(press).opacity(if place.around { 1.0 } else { 0.5 })
+                .child(round)
+                .child(words(place.name.into(), bold(14.5, TEXT)))
+                .child(words(place.note, font(14.0, TEXT_SECONDARY))),
+        );
+    }
+    map
 }
 
 // automatic first, then every speaker, with a check on the one picked
@@ -248,63 +334,12 @@ fn speaker_list<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
     let in_use = shell.player.output_id();
     // a picked speaker that's unplugged isn't listed, and the default plays until it's back
     let unplugged = picked.as_ref().is_some_and(|p| !shell.play_on.outputs.iter().any(|c| c.id == *p));
-    let auto_detail = if unplugged { "Your speaker is unplugged, so this plays until it's back" } else { "Whatever this computer uses" };
-    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
-    list = list.child(place_row(ui, id("po-out-auto"), "sparkles", "Automatic".into(), auto_detail.into(), picked.is_none(), true));
+    let auto = if unplugged { "Your speaker is unplugged, so this plays until it's back" } else { "Whatever this device uses" };
+    let check = |on: bool| on.then(|| icon("check", 20.0, ACCENT));
+    let mut list = col().w_full().no_shrink().child(list_row(ui, id("po-out-auto"), Some("sparkles"), "Automatic", Some(crate::i18n::tr_str(auto).into()), check(picked.is_none())));
     for (i, choice) in shell.play_on.outputs.iter().enumerate() {
-        let detail = if in_use.as_deref() == Some(choice.id.as_str()) { "Playing" } else { "Tap to play here" };
-        list = list.child(place_row(ui, id_at("po-out", i), "volume", choice.name.clone(), detail.into(), picked.as_deref() == Some(choice.id.as_str()), true));
+        let note = (in_use.as_deref() == Some(choice.id.as_str())).then(|| crate::i18n::tr_str("Playing").into());
+        list = list.child(list_row(ui, id_at("po-out", i), Some("speaker"), choice.name.clone(), note, check(picked.as_deref() == Some(choice.id.as_str()))));
     }
     list
-}
-
-// chromecasts, tvs and network speakers, a tap plays there and another comes back
-fn network_list<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
-    let mut list = col().w_full().radius(16.0).bg(TILE).clip();
-    let Some(speakers) = shell.play_on.speakers.as_ref().filter(|s| !s.is_empty()) else {
-        let words = if shell.play_on.speakers.is_none() { "Looking for speakers and TVs…" } else { "No speakers or TVs found on this Wi-Fi" };
-        return list.child(row().w_full().h(ROW_H).px(14.0).align_center().child(text(words, font(12.5, MUTED))));
-    };
-    for (i, speaker) in speakers.iter().enumerate() {
-        let here = shell.play_on.casting.as_ref().filter(|c| c.session.speaker == *speaker);
-        let detail = match here {
-            Some(cast) if cast.playing => "Playing, tap to stop",
-            Some(_) => "Starting…",
-            None if shell.play_on.starting.as_ref() == Some(&speaker.name) => "Starting…",
-            None => match speaker.kind {
-                Kind::Chromecast(_) => "Chromecast, tap to play there",
-                Kind::Dlna(_) => "Network speaker, tap to play there",
-            },
-        };
-        list = list.child(place_row(ui, id_at("po-cast", i), "radio", speaker.name.clone(), detail.into(), here.is_some_and(|c| c.playing), true));
-    }
-    list
-}
-
-fn section<'a>(title: &'static str) -> El<'a> {
-    text(title, bold(12.0, MUTED)).px(4.0).margin(4.0, 0.0, 0.0, 0.0)
-}
-
-// one place the song can play, its icon, name and state, with a check on the one playing now
-fn place_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, name: String, detail: String, picked: bool, reachable: bool) -> El<'a> {
-    let lit = hover(ui, me);
-    let fade = if reachable { 1.0 } else { 0.45 };
-    row()
-        .id(me)
-        .w_full()
-        .h(ROW_H)
-        .px(14.0)
-        .gap(12.0)
-        .align_center()
-        .bg(TILE.lerp(TILE_LIT, lit))
-        .child(icon(glyph, 15.0, Color::WHITE.with_alpha(fade)))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(name, bold(13.5, TEXT.with_alpha(fade))))
-                .child(text(crate::i18n::tr(detail.into()), font(11.5, MUTED))),
-        )
-        .child_if(picked, || icon("check", 14.0, TEXT))
 }

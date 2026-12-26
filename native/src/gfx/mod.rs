@@ -26,11 +26,11 @@ pub(crate) use renderer::present_needs_linear;
 #[allow(unused_imports)]
 pub use runtime::{RuntimeShader, ShaderEffect};
 #[allow(unused_imports)]
-pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, PluckedString, Scene};
+pub use scene::{Backdrop, BackdropBlur, Edge, Fill, Glow, GlowMode, GlyphAt, GlyphLook, Layer, Mask, PluckedString, Scene, Strand};
 #[allow(unused_imports)]
 pub(crate) use text::font_name;
 pub use text::{Align, TextStyle, TextSystem, Weight};
-pub(crate) use text::{Laid, INTER_BOLD};
+pub(crate) use text::Laid;
 
 pub(crate) fn agsl_check(source: &str) -> Result<(), String> {
     let t = agsl::transpile(source)?;

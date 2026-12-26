@@ -1,4 +1,4 @@
-// the home page, a frameless full-bleed ambient hero banner and home shelves dissolving cleanly into PANEL
+// the home page: a hello, what to play now as a big record, a night with the dj, then every row of picks
 
 use super::artwork::CoverStyle;
 use super::hero::{Hero, HeroAction, Personal};
@@ -6,14 +6,17 @@ use super::sections::{self, Layout, Look, Own, Row};
 use super::shelves::{self, Frame};
 use super::Covers;
 use crate::backend::LOCAL_LIKED_ID;
-use crate::gfx::{Color, Rect, Scene};
-use crate::theme::{bold, font, ACCENT, ACCENT_INK, BG, PANEL, SURFACE, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, id, row, text, El, Ui};
-use crate::widgets::bounce;
+use crate::shell::moth;
+use crate::theme::{bold, font, title, ACCENT, LIFT, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, paint, row, text, El, Ui};
+use crate::widgets::{bounce, go, hover, list_row};
 use mochy_core::library::{LibrarySnapshot, PlaylistSummary};
 use mochy_core::recommend::RowKind;
 use mochy_core::youtube::models::{FeedSection, HomePage, PlaylistItem, SongItem, YTItem};
 use std::collections::HashMap;
+
+const HELLO_H: f32 = 48.0;
+const TONIGHT_H: f32 = 226.0;
 
 pub enum Feed {
     Loading,
@@ -140,16 +143,8 @@ impl Home {
     }
 
     // the first cover on the page, which colours the wash until something's picked
-    pub fn first_cover(&self) -> Option<&str> {
-        if let Some(url) = self.hero.active_cover() {
-            return Some(url);
-        }
-        let Feed::Ready(page) = &self.feed else { return None };
-        page.sections.iter().flat_map(|s| s.items.iter()).find_map(|i| i.thumbnail())
-    }
-
     // updates the hero carousel cards, transitions, gacha spin, and swipe/click input
-    pub fn update_hero(&mut self, ui: &Ui, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> HeroAction {
+    pub fn update_hero(&mut self, ui: &Ui, current: Option<&SongItem>, playing: bool, time: f32) -> HeroAction {
         let page = match &self.feed {
             Feed::Ready(p) => Some(p),
             _ => None,
@@ -160,34 +155,27 @@ impl Home {
         };
         self.hero.sync(page, current, personal, time);
         let scroll_y = ui.scroll_offset(id("home"));
-        let scroll_p = (scroll_y / Hero::height(viewport_h).max(1.0)).clamp(0.0, 1.0);
+        let scroll_p = (scroll_y / Hero::STAGE).clamp(0.0, 1.0);
         self.hero.update(ui, current, playing, scroll_p, time)
     }
 
-    // the frameless hero banner owns the full-bleed ambient backdrop and dissolve into PANEL
-    pub fn backdrop(&self, _scene: &mut Scene, _area: Rect, _tint: Option<Color>) {}
-
     #[allow(clippy::too_many_arguments)]
-    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32) -> El<'a> {
+    pub fn view<'a>(&'a self, ui: &mut Ui, covers: &mut Covers<'_>, frame: &Frame, viewport_h: f32, current: Option<&SongItem>, playing: bool, time: f32, face: El<'a>) -> El<'a> {
         let scroll_y = ui.scroll_offset(id("home"));
-        let page = col().scroll_y(id("home")).w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0);
+        let me = id("home-profile");
+        let face = row().id(me).size(44.0, 44.0).center().no_shrink().margin(0.0, -4.0, 0.0, 0.0).scale(bounce(ui, me, 1.04, 0.92)).child(face);
+        let hello = row().w_full().h(HELLO_H).gap(12.0).no_shrink().child(text(self.hero.greeting.clone(), title(if frame.width >= 600.0 { 38.0 } else { 31.0 }, TEXT).lines(1)).grow(1.0).min_w(0.0)).child(face);
+        let hello = div().w_full().no_shrink().h(frame.top + HELLO_H + 18.0).pad(frame.top, frame.gutter, 18.0, frame.content_x).child(hello);
+        let page = col().scroll_y(id("home")).no_scrollbar().w_full().h_full().pad(0.0, 0.0, frame.bottom, 0.0).child(hello);
         match &self.feed {
-            Feed::Loading => {
-                let hero_h = Hero::height(viewport_h);
-                let base_bg = if crate::system::MOBILE { BG } else { PANEL };
-                page.child(div().w_full().h(hero_h).no_shrink().bg_vertical(SURFACE, base_bg))
-                    .children((0..3).map(|i| skeleton_shelf(i, frame)))
-            }
+            Feed::Loading => page.child(tonight(ui, frame)).children((0..3).map(|i| skeleton_shelf(i, frame))),
             Feed::Failed => page.child(failed(ui, frame)).children(
                 self.rows.iter().enumerate().map(|(i, row)| shelves::shelf(ui, covers, &row.section, row.look, i, frame, self.library.as_ref())),
             ),
             Feed::Ready(home) => {
-                let hero_h = if self.compact { frame.top + 60.0 } else { Hero::height(viewport_h) };
-                let hero = if self.compact {
-                    div().w_full().h(hero_h).no_shrink().pad(frame.top, frame.gutter, 0.0, frame.content_x).child(text(self.hero.greeting.clone(), bold(30.0, TEXT).tracking(-0.04)))
-                } else {
-                    self.hero.view(ui, covers, frame, viewport_h, scroll_y, current, playing, time)
-                };
+                let page = if self.compact { page } else { page.child(self.hero.view(ui, covers, frame, scroll_y, current, playing, time)) };
+                let page = page.child(tonight(ui, frame));
+                let hero_h = frame.top + HELLO_H + 18.0 + if self.compact { 0.0 } else { Hero::STAGE } + TONIGHT_H;
                 // only build shelves overlapping the viewport plus a generous overscan, replacing far ones with exact-height spacers
                 let vis_top = scroll_y - 360.0;
                 let vis_bot = scroll_y + viewport_h + 360.0;
@@ -214,44 +202,59 @@ impl Home {
                         y += h;
                     }
                 }
-                page.child(hero).child(body)
+                page.child(body)
             }
         }
     }
 }
 
-// a shelf's shape in plain blocks while the real one is on its way
-fn skeleton_shelf<'a>(index: usize, frame: &Frame) -> El<'a> {
-    let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(6.0).bg(SURFACE);
-    let mut cards = row().align_start().gap(16.0).pad(2.0, 0.0, 6.0, frame.content_x).clip();
-    for _ in 0..8 {
-        cards = cards.child(col().gap(8.0).p(6.0).child(block(126.0, 126.0).radius(10.0)).child(block(104.0, 12.0)).child(block(68.0, 10.0)));
-    }
-    col()
-        .pad(12.0, 0.0, 16.0, 0.0)
-        .opacity(1.0 - index as f32 * 0.25)
-        .child(block(150.0, 18.0).margin(4.0, 0.0, 10.0, frame.content_x))
-        .child(cards)
+// the way into a night with the dj, its line drawn the way such a night goes
+fn tonight<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
+    let me = id("home-dj");
+    let (lit, press) = (hover(ui, me), bounce(ui, me, 1.0, 0.985));
+    let words = col().grow(1.0).min_w(0.0)
+        .child(text("Let the DJ take tonight", title(18.0, TEXT).lines(1)))
+        .child(text("One hour, from your own songs", font(15.0, TEXT_SECONDARY).lines(1)).margin(3.0, 0.0, 0.0, 0.0));
+    let night = paint(move |p, r| {
+        let look = moth::colours(p.scene);
+        let points: Vec<(f32, f32)> = (0..=48).map(|i| {
+            let u = i as f32 / 48.0;
+            // it climbs, breathes twice and comes home
+            let high = 0.12 + 0.8 * (u * std::f32::consts::PI).sin().powf(0.8) * (0.82 + 0.18 * (u * 14.0).sin()) * (0.7 + 0.3 * u);
+            (r.x + 1.0 + (r.w - 2.0) * u, r.bottom() - 4.0 - (r.h - 8.0) * high)
+        }).collect();
+        p.scene.path(&points, 2.0 + 0.6 * lit, look.figure);
+    });
+    let body = col().id(me).w_full().h(TONIGHT_H - 48.0).pad(20.0, 0.0, 0.0, 0.0).scale(press)
+        .child(div().absolute(Some(0.0), Some(0.0), None, Some(0.0)).h(1.0).bg(LINE))
+        .child(row().w_full().gap(16.0).align_end().child(words).child(text("Start", bold(16.0, ACCENT)).no_shrink()))
+        .child(night.w_full().h(70.0).margin(12.0, 0.0, 0.0, 0.0));
+    div().w_full().h(TONIGHT_H).no_shrink().pad(26.0, frame.gutter, 0.0, frame.content_x).child(body)
 }
 
-// said plainly, with a way to try again
+// a row's shape in plain blocks while the real one is on its way
+fn skeleton_shelf<'a>(index: usize, frame: &Frame) -> El<'a> {
+    let block = |w: f32, h: f32| div().size(w, h).no_shrink().radius(4.0).bg(LIFT);
+    let mut cards = row().align_start().gap(16.0).pad(0.0, 0.0, 0.0, frame.content_x).clip();
+    for _ in 0..8 {
+        cards = cards.child(col().gap(10.0).child(block(148.0, 148.0).radius(crate::theme::cover_corner(8.0))).child(block(112.0, 12.0)).child(block(74.0, 10.0)));
+    }
+    col().pad(0.0, 0.0, 26.0, 0.0).opacity(1.0 - index as f32 * 0.25).child(block(150.0, 16.0).margin(12.0, 0.0, 22.0, frame.content_x)).child(cards)
+}
+
+// said plainly, with a way to try again and to the songs that need no internet
 fn failed<'a>(ui: &mut Ui, frame: &Frame) -> El<'a> {
-    let button = |ui: &mut Ui, key, label, color| {
-        let ink = if key == "home-retry" { ACCENT_INK } else { TEXT };
-        let key = id(key);
-        let press = bounce(ui, key, 1.04, 0.94);
-        row().id(key).h(34.0).px(18.0).radius(17.0).bg(color).scale(press).child(text(label, bold(13.0, ink)))
-    };
+    let mut ways = col().w_full().margin(18.0, 0.0, 26.0, 0.0);
+    for (me, glyph, name) in [("home-offline-downloads", "download", "Downloads"), ("home-offline-local", "folder", "Music on this device"), ("home-offline-library", "library", "Library")] {
+        ways = ways.child(list_row(ui, id(me), Some(glyph), name, None, None));
+    }
     col()
-        .gap(8.0)
-        .pad(frame.top + 12.0, frame.gutter, 0.0, frame.content_x)
-        .child(text("Couldn't load your home.", bold(20.0, TEXT)))
-        .child(text("Check your connection and try again.", font(14.0, TEXT_SECONDARY)))
-        .child(row().wrap().gap(8.0).margin(8.0, 0.0, 0.0, 0.0)
-            .child(button(ui, "home-retry", "Try again", ACCENT))
-            .child(button(ui, "home-offline-library", "Library", SURFACE))
-            .child(button(ui, "home-offline-local", "Local", SURFACE))
-            .child(button(ui, "home-offline-downloads", "Downloads", SURFACE)))
+        .pad(18.0, frame.gutter, 0.0, frame.content_x)
+        .child(icon("cloud", 40.0, ACCENT))
+        .child(text("You're offline", title(26.0, TEXT)).margin(14.0, 0.0, 6.0, 0.0))
+        .child(text("Songs on this device still play. The rest comes back when the internet does.", font(16.0, TEXT_SECONDARY)))
+        .child(row().margin(20.0, 0.0, 0.0, 0.0).child(go(ui, id("home-retry"), "Try again", true)))
+        .child(ways)
 }
 
 // says hello with the name from this computer's account, or a plain welcome when there's no name

@@ -1,12 +1,13 @@
 // the app's own updates, a quiet check at start, a popup when there's something newer, and the updates card in settings
 
 use super::alert::{Alert, AlertAction};
-use super::settings::{action_pill, card_group, light_badge, row_divider, section_title, toggle_row};
+use super::settings::{action_pill, section_title, toggle_row};
 use super::settings_prefs::{auto_update_check, pref_bool, set_pref};
 use super::Shell;
 use crate::backend::UpdateNews;
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, id, row, text, El, Ui};
+use crate::theme::{ACCENT, LINE};
+use crate::ui::{col, div, id, El, Ui};
+use crate::widgets::list_row;
 use mochy_core::updater::{Prepared, Release};
 use serde_json::json;
 
@@ -136,17 +137,11 @@ pub(super) fn section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         (None, None) if state.checking => ("Checking...".to_string(), "Checking"),
         (None, None) => (state.note.clone().unwrap_or_else(|| format!("You're on version {VERSION}")), "Check now"),
     };
-    let head = row()
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(12.0)
-        .align_center()
-        .child(light_badge("hummoth"))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text(format!("Hummoth {VERSION}"), bold(14.0, TEXT))).child(text(crate::i18n::tr((line).into()), font(12.5, TEXT_SECONDARY).lines(2))))
-        .child(action_pill(ui, id("upd-check"), button, false, shell.update.available.is_some()));
-    col()
-        .w_full()
-        .child(section_title("Updates"))
-        .child(card_group().child(head).child(row_divider()).child(r_auto).child(row_divider()).child(r_prev))
+    let button = action_pill(ui, id("upd-check"), button, false, state.available.is_some());
+    let head = list_row(ui, id("upd-row"), Some("hummoth"), format!("Hummoth {VERSION}"), Some(crate::i18n::tr(line.into()).into_owned().into()), Some(button));
+    let mut out = col().w_full().child(section_title("Updates")).child(head);
+    if let Some(p) = state.progress {
+        out = out.child(div().w_full().h(2.0).bg(LINE).child(div().h_full().w_pct(p.clamp(0.0, 1.0)).bg(ACCENT)));
+    }
+    out.child(r_auto).child(r_prev)
 }

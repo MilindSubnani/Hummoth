@@ -1,4 +1,4 @@
-// the settings modal, a rounded card over a dim scrim with a category sidebar and live search on the left and card groups on the right, and on a phone a full screen page under the tabs
+// settings, a page of its own like any other: every group in one list with a search over it, and a tap opens one
 
 use super::devices;
 use super::settings_integrations::{self, IntegrationsUi};
@@ -12,50 +12,24 @@ use super::transition_picture;
 use super::Shell;
 use crate::audio::eq::curve_db;
 use crate::backend::format_bytes;
-use crate::gfx::{BlurQuality, Color, Fill, ImageId, Rect, Scene, TextSystem};
+use crate::gfx::{BlurQuality, Color, Fill, Rect, Scene, TextSystem};
 use crate::i18n::tr;
-use crate::theme::{
-    bold, font, BORDER_GLASS, BORDER_SUBTLE, GLASS_BLUR, GLASS_SATURATION, PANEL, PILL_ACTIVE, SURFACE, SURFACE_HOVER, TEXT, TEXT_SECONDARY,
-    TEXT_TERTIARY,
-};
-use crate::ui::{col, div, icon, id, id_at, paint, row, text, text_raw, El, Id, Painter, Ui};
-use crate::widgets::{bounce, hover, slider, text_field, toggle_switch, TextFieldOpts};
+use crate::theme::{bold, font, title, ACCENT, ACCENT_INK, LIFT, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, id, id_at, paint, row, text, text_raw, Curve, El, Id, Painter, Ui};
+pub(super) use crate::widgets::back_button;
+use crate::widgets::{bounce, heading, hover, icon_button, line, list_row, page_top, slider, text_field, toggle_switch, word_button, TextFieldOpts};
 use mochy_core::library::AppSettings;
 use serde_json::json;
 use std::borrow::Cow;
 
-// matte oled & frosted glass modal colours
-const MODAL_BG: Color = PANEL;
-const MODAL_GLASS_BG: Color = Color::rgba(16.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 0.82);
-const CARD_BG: Color = SURFACE;
-const BADGE_BG: Color = Color::hex(0xe8e8ea);
-const BADGE_INK: Color = Color::hex(0x111111);
-const CLOSE_BG: Color = SURFACE_HOVER;
 const DANGER: Color = Color::hex(0xff8a80);
-const GREEN: Color = Color::hex(0x4ade80);
 
-// desaturated accents for subtle top-right bento geometric motifs
-const MOTIF_SLATE: Color = Color::hex(0x6e84a3);
-const MOTIF_SAGE: Color = Color::hex(0x6b8c82);
-const MOTIF_AMBER: Color = Color::hex(0x9a8268);
-const MOTIF_PLUM: Color = Color::hex(0x837494);
-const MOTIF_ROSE: Color = Color::hex(0x8e727c);
-
-const SIDEBAR_GROUPS: &[(&str, &[Category])] = &[
-    ("AUDIO", &[Category::AudioLab, Category::Playback, Category::Local]),
-    ("APPEARANCE", &[Category::NowPlaying, Category::Appearance, Category::Behavior]),
-    (
-        "SYSTEM",
-        &[
-            Category::Profiles,
-            Category::Devices,
-            Category::Integrations,
-            Category::Modules,
-            Category::Storage,
-            Category::Advanced,
-            Category::Experimental,
-        ],
-    ),
+type Group = (&'static str, &'static [(Category, &'static str)]);
+const GROUPS: [Group; 4] = [
+    ("Listening", &[(Category::AudioLab, "Equaliser, 8D, mixer, headphones"), (Category::Playback, "Autoplay, crossfade, skipping"), (Category::Local, "Folders to watch")]),
+    ("How it looks", &[(Category::NowPlaying, "Player style, lyrics, videos"), (Category::Appearance, "Colours, motion, font, language"), (Category::Behavior, "Data, suggestions, vibration")]),
+    ("You and your devices", &[(Category::Profiles, "Who's listening, passcodes"), (Category::Devices, "Your phone and PC together"), (Category::Integrations, "Discord, Last.fm, AI control"), (Category::Modules, "Add-ons from other people"), (Category::Storage, "Space, backups, moving house")]),
+    ("The rest", &[(Category::Advanced, "Sources, updates, starting over"), (Category::Experimental, "Unfinished things")]),
 ];
 
 pub(crate) struct SettingsUi {
@@ -89,6 +63,17 @@ impl Default for SettingsUi {
 }
 
 impl SettingsUi {
+    // whether the open group is showing a page further in, which has a way back of its own
+    fn goes_deeper(&self, theme: bool) -> bool {
+        match self.category {
+            Category::AudioLab => self.audio_lab_sub.is_some(),
+            Category::Integrations => self.integrations.sub.is_some(),
+            Category::Devices => self.devices.is_deeper(),
+            Category::Modules => theme,
+            _ => false,
+        }
+    }
+
     pub(crate) fn open_at(&mut self, cat: Category, backend: &crate::backend::Backend) {
         self.open = true;
         self.category = cat;
@@ -110,92 +95,44 @@ impl SettingsUi {
     }
 }
 
-pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
-    // handle scrim / close clicks from previous frame before computing open animation
-    if shell.settings_ui.open && (ui.clicked(id("sp-close")) || ui.clicked(id("sp-scrim"))) {
-        shell.settings_ui.close(&shell.backend);
+pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, main: Rect) {
+    if ui.clicked(id("sp-back")) {
+        if shell.settings_ui.phone_page {
+            shell.settings_ui.phone_page = false;
+        } else {
+            shell.settings_ui.close(&shell.backend);
+        }
         ui.blur();
-    }
-
-    if ui.clicked(id("sp-phone-back")) {
-        shell.settings_ui.phone_page = false;
     }
     save_if_due(shell, ui);
     // the mixer only measures its buses while someone's looking at them
     crate::audio::mixer::metering(shell.settings_ui.open && shell.settings_ui.audio_lab_sub == Some("mixer"));
 
-    let anim = animations_enabled(&shell.settings);
-    let dur = if !anim {
-        0.0
-    } else if shell.settings_ui.open {
-        0.48
-    } else {
-        0.32
-    };
-    let open = ui.flag(id("settings-modal"), shell.settings_ui.open, dur);
+    let dur = if !animations_enabled(&shell.settings) { 0.0 } else if shell.settings_ui.open { 0.4 } else { 0.28 };
+    let open = ui.flag(id("settings-page"), shell.settings_ui.open, dur);
     if open <= 0.001 {
         shell.settings_ui.phone_covers = false;
         return;
     }
     nav_clicks(shell, ui);
-    if shell.phone {
-        draw_phone(shell, ui, scene, text_system, w, h, open);
-        return;
-    }
-
-    let full = Rect::new(0.0, 0.0, w, h);
-    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.46 * open));
-    // scrim captures pointer clicks outside the card
-    ui.render(scene, text_system, div().id(id("sp-scrim")).w_full().h_full(), full);
-
-    let card_w = (w - 48.0).min(980.0).max(580.0);
-    let card_h = (h - 56.0).min(720.0).max(460.0);
-    let card_rect = Rect::new((w - card_w) * 0.5, (h - card_h) * 0.5, card_w, card_h);
-
-    let mut dirty_settings = false;
-    let mut reset_defaults = false;
-    let sidebar_w = (card_w * 0.30).clamp(240.0, 306.0);
-    let sidebar = build_sidebar(shell, ui, sidebar_w, (44.0, 16.0, 0.0, 22.0));
-    let right = build_right_pane(shell, ui, &mut dirty_settings, &mut reset_defaults, (64.0, 44.0, 48.0, 40.0), None);
-    apply_changes(shell, ui, dirty_settings, reset_defaults);
-
-    let close_id = id("sp-close");
-    let ch = hover(ui, close_id);
-    let cs = bounce(ui, close_id, 1.0, 0.92);
-    let close_btn = row()
-        .id(close_id)
-        .size(32.0, 32.0)
-        .radius(10.0)
-        .center()
-        .bg(CLOSE_BG.lerp(PILL_ACTIVE, ch))
-        .stroke(1.0, BORDER_SUBTLE)
-        .scale(cs)
-        .child(icon("close", 14.0, TEXT))
-        .absolute(Some(18.0), Some(18.0), None, None);
-
-    // the card takes its own clicks, so a press on its background never reaches the dim behind it and closes everything
-    let glass_on = blur_enabled(&shell.settings);
-    let mut card = row()
-        .id(id("sp-card"))
-        .w_full()
-        .h_full()
-        .radius(20.0)
-        .bg(if glass_on { MODAL_GLASS_BG } else { MODAL_BG })
-        .stroke(1.0, BORDER_GLASS)
-        .shadow(28.0, 90.0, Color::BLACK.with_alpha(0.55 * open))
-        .clip()
-        .opacity(open)
-        .scale(0.96 + 0.04 * open)
-        .offset(0.0, 18.0 * (1.0 - open))
-        .child(sidebar)
-        .child(div().w(1.0).h_full().no_shrink().bg(BORDER_GLASS))
-        .child(right)
-        .child(close_btn);
-    if glass_on {
-        card = card.glass(GLASS_BLUR, GLASS_SATURATION);
-    }
-
-    ui.render(scene, text_system, card, card_rect);
+    let (mut dirty, mut reset) = (false, false);
+    let side = if shell.phone { 24.0 } else { crate::theme::PAGE_PAD_X };
+    let pad = (if shell.phone { shell.insets.top + 4.0 } else { 26.0 }, side, 40.0, side);
+    // a page of a page brings its own way back
+    let inner = shell.settings_ui.phone_page && shell.settings_ui.goes_deeper(shell.modules.theme_page.is_some());
+    let head = (!inner).then(|| back_button(ui, id("sp-back")));
+    let page = usize::from(shell.settings_ui.phone_page);
+    let turn = ui.anim(id("settings-turn"), page as f32, dur, Curve::Ios);
+    let body = if shell.settings_ui.phone_page { group_page(shell, ui, &mut dirty, &mut reset, pad, head) } else { list(shell, ui, pad, head) };
+    apply_changes(shell, ui, dirty, reset);
+    // the page underneath is the same room, so this one brings the room along as it fades in
+    scene.push_opacity(open);
+    let look = super::moth::colours(scene);
+    super::moth::room(scene, main, &look, (main.x + main.w * 0.8, main.y), (600.0, 600.0));
+    let body = col().id(id("sp-card")).w_full().h_full().offset(34.0 * (1.0 - open) + 34.0 * (page as f32 - turn), 0.0).opacity(1.0 - (page as f32 - turn).abs()).child(body);
+    ui.render(scene, text_system, body, main);
+    scene.pop_opacity();
+    shell.settings_ui.phone_covers = open >= 0.999;
 }
 
 // a change still waiting to be saved goes to disk once its moment has passed or the settings close, before anything can return early
@@ -266,139 +203,44 @@ fn apply_changes(shell: &mut Shell, ui: &Ui, mut dirty: bool, reset: bool) {
     }
 }
 
-// on a phone settings fill the screen under the tabs, the categories first and a category's page after a tap
-fn draw_phone(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32, open: f32) {
-    let (mut dirty, mut reset) = (false, false);
-    let top = shell.insets.top + 10.0;
-    let body = if shell.settings_ui.phone_page {
-        let back = back_button(ui, id("sp-phone-back"), "Settings");
-        build_right_pane(shell, ui, &mut dirty, &mut reset, (top, 18.0, 40.0, 18.0), Some(back))
-    } else {
-        build_sidebar(shell, ui, w, (top + 6.0, 18.0, 0.0, 18.0))
-    };
-    apply_changes(shell, ui, dirty, reset);
-    let page = col().id(id("sp-card")).w_full().h_full().bg(Color::BLACK).opacity(open).offset(0.0, 24.0 * (1.0 - open)).child(body);
-    ui.render(scene, text_system, page, Rect::new(0.0, 0.0, w, h));
-    shell.settings_ui.phone_covers = open >= 0.999;
-}
-
-fn build_sidebar<'a>(shell: &mut Shell, ui: &mut Ui, width: f32, pad: (f32, f32, f32, f32)) -> El<'a> {
-    let (search_el, _, _) = text_field(
-        ui,
-        id("sp-search"),
-        &mut shell.settings_ui.search,
-        TextFieldOpts {
-            placeholder: "Search settings",
-            max_len: 48,
-            icon: Some("search"),
-            clearable: true,
-            height: 38.0,
-            radius: 19.0,
-            font_size: 13.0,
-            ..TextFieldOpts::default()
-        },
-    );
-
-    let mut list = col().scroll_y(id("sp-list-scroll")).grow(1.0).min_h(0.0).gap(4.0).pad(12.0, 0.0, 22.0, 0.0);
+// every group of settings, or what matches the words typed over them
+fn list<'a>(shell: &mut Shell, ui: &mut Ui, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
+    let look = TextFieldOpts { placeholder: "Search settings", max_len: 48, icon: Some("search"), clearable: true, ..TextFieldOpts::default() };
+    let (search, _, _) = text_field(ui, id("sp-search"), &mut shell.settings_ui.search, look);
+    let mut list = col().scroll_y(id("sp-list-scroll")).no_scrollbar().w_full().h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(page_title("Settings")).child(search);
     let query = shell.settings_ui.search.trim();
     if !query.is_empty() {
         let hits = search_matches(query);
         if hits.is_empty() {
-            list = list.child(text("No settings match that.", font(13.0, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 10.0));
-        } else {
-            for (idx, hit) in hits.into_iter().enumerate() {
-                let me = id_at("sp-hit", idx);
-                let h = hover(ui, me);
-                list = list.child(
-                    col()
-                        .id(me)
-                        .w_full()
-                        .pad(10.0, 14.0, 10.0, 14.0)
-                        .radius(16.0)
-                        .gap(2.0)
-                        .bg(Color::WHITE.with_alpha(0.06 + 0.08 * h))
-                        .child(text(hit.title, bold(13.5, TEXT).lines(1)))
-                        .child(text(hit.cat.label(), font(11.5, TEXT_SECONDARY).lines(1))),
-                );
-            }
+            return list.child(text("No settings match that.", font(15.5, TEXT_SECONDARY)).margin(20.0, 0.0, 0.0, 0.0));
         }
-    } else {
-        // a phone has no side rail, so what only that opens on a computer starts the list here
-        if shell.phone {
-            for (i, (name, glyph)) in PHONE_PLACES.into_iter().enumerate() {
-                list = list.child(phone_row(ui, id_at("sp-place", i), glyph, name));
-            }
+        for (i, hit) in hits.into_iter().enumerate() {
+            list = list.child(list_row(ui, id_at("sp-hit", i), Some(hit.cat.icon()), hit.title, Some(crate::i18n::tr_str(hit.cat.label()).into()), None));
         }
-        for (g_idx, (group_label, cats)) in SIDEBAR_GROUPS.iter().enumerate() {
-            list = list.child(
-                text_raw(*group_label, bold(10.5, TEXT_TERTIARY).tracking(0.08))
-                    .margin(if g_idx == 0 && !shell.phone { 6.0 } else { 14.0 }, 0.0, 4.0, 10.0),
-            );
-            for &cat in *cats {
-                let me = id_at("sp-cat", cat as usize);
-                if shell.phone {
-                    list = list.child(phone_row(ui, me, cat.icon(), cat.label()));
-                    continue;
-                }
-                let active = shell.settings_ui.category == cat;
-                let h = hover(ui, me);
-                let bg = if active { PILL_ACTIVE } else { SURFACE_HOVER.with_alpha(h) };
-                let badge = row()
-                    .size(28.0, 28.0)
-                    .radius(8.0)
-                    .center()
-                    .no_shrink()
-                    .bg(Color::WHITE.with_alpha(if active { 0.14 } else { 0.06 }))
-                    .child(icon(cat.icon(), 14.0, Color::WHITE.with_alpha(if active { 1.0 } else { 0.80 })));
-                let item = row()
-                    .id(me)
-                    .w_full()
-                    .min_h(38.0)
-                    .px(10.0)
-                    .py(6.0)
-                    .gap(10.0)
-                    .radius(10.0)
-                    .bg(bg)
-                    .stroke(1.0, if active { BORDER_SUBTLE } else { Color::TRANSPARENT })
-                    .child(badge)
-                    .child(text(cat.label(), bold(13.5, Color::WHITE.with_alpha(if active { 1.0 } else { 0.86 })).lines(1)).grow(1.0).min_w(0.0));
-                list = list.child(item);
-            }
-        }
+        return list;
     }
-
-    col()
-        .w(width)
-        .h_full()
-        .no_shrink()
-        .pad(pad.0, pad.1, pad.2, pad.3)
-        .child(text("Settings", bold(34.0, TEXT).tracking(-0.03)).margin(0.0, 0.0, 16.0, 6.0))
-        .child(div().w_full().no_shrink().child(search_el))
-        .child(list)
+    for (label, cats) in GROUPS {
+        list = list.child(section_title(label));
+        list = list.child(rows(shell.phone, cats.iter().map(|&(cat, about)| list_row(ui, id_at("sp-cat", cat as usize), Some(cat.icon()), cat.label(), Some(crate::i18n::tr_str(about).into()), None)).collect()));
+    }
+    list
 }
 
-// the parts of the app a phone reaches from this list, in the order the clicks below know them
-const PHONE_PLACES: [(&str, &str); 4] = [("Hummoth DJ", "graphicEq"), ("Listen together", "artist"), ("Stats", "chart"), ("Downloads", "download")];
-
-// a row of the phone's list, tall enough for a thumb
-fn phone_row<'a>(ui: &mut Ui, me: crate::ui::Id, glyph: &'static str, label: &'static str) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .w_full()
-        .h(50.0)
-        .no_shrink()
-        .px(10.0)
-        .gap(14.0)
-        .radius(14.0)
-        .align_center()
-        .bg(SURFACE_HOVER.with_alpha(h))
-        .child(row().size(34.0, 34.0).radius(10.0).center().no_shrink().bg(Color::WHITE.with_alpha(0.07)).child(icon(glyph, 17.0, Color::WHITE.with_alpha(0.86))))
-        .child(text(label, bold(16.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
-        .child(icon("chevron", 13.0, Color::WHITE.with_alpha(0.4)))
+// rows one under another on a phone and two across on a computer
+pub(super) fn rows<'a>(phone: bool, all: Vec<El<'a>>) -> El<'a> {
+    if phone {
+        return col().w_full().children(all);
+    }
+    let mut out = col().w_full();
+    let mut all = all.into_iter();
+    while let Some(first) = all.next() {
+        let second = all.next().unwrap_or_else(div);
+        out = out.child(row().w_full().gap(28.0).align_start().child(first.grow(1.0).w(0.0)).child(second.grow(1.0).w(0.0)));
+    }
+    out
 }
 
-fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
+fn group_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaults: &mut bool, pad: (f32, f32, f32, f32), head: Option<El<'a>>) -> El<'a> {
     let scroll_id = id_at("sp-pane", shell.settings_ui.category as usize);
     let body = match shell.settings_ui.category {
         Category::AudioLab => render_audio_lab(shell, ui, dirty),
@@ -428,49 +270,20 @@ fn build_right_pane<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_
     } else {
         scroll_id
     };
-    col().scroll_y(scroll_id).grow(1.0).min_w(0.0).h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(body)
+    col().scroll_y(scroll_id).no_scrollbar().w_full().h_full().pad(pad.0, pad.1, pad.2, pad.3).child_opt(head).child(body)
 }
 
 // shared helpers for section titles, card groups and rows
 pub(super) fn section_title<'a>(label: &'static str) -> El<'a> {
-    text(label, bold(12.5, TEXT_SECONDARY).tracking(0.01)).margin(18.0, 0.0, 8.0, 8.0)
+    heading(label).margin(30.0, 0.0, 4.0, 0.0)
 }
 
 pub(super) fn page_title<'a>(label: &'static str) -> El<'a> {
-    text(label, bold(26.0, TEXT).tracking(-0.025)).margin(0.0, 0.0, 14.0, 4.0)
+    text(label, title(32.0, TEXT)).margin(2.0, 0.0, 14.0, 0.0)
 }
 
 pub(super) fn card_group<'a>() -> El<'a> {
-    col().w_full().radius(16.0).bg(CARD_BG).stroke(1.0, BORDER_SUBTLE).pad(6.0, 6.0, 6.0, 6.0).gap(2.0)
-}
-
-pub(super) fn row_divider<'a>() -> El<'a> {
-    div().w_full().h(1.0).px(16.0).child(div().w_full().h(1.0).bg(Color::WHITE.with_alpha(0.05)))
-}
-
-pub(super) fn light_badge<'a>(icon_name: &'static str) -> El<'a> {
-    row()
-        .size(34.0, 34.0)
-        .radius(17.0)
-        .center()
-        .no_shrink()
-        .bg(BADGE_BG)
-        .child(icon(icon_name, 16.0, BADGE_INK))
-}
-
-pub(super) fn back_button<'a>(ui: &mut Ui, me: Id, label: &'static str) -> El<'a> {
-    let h = hover(ui, me);
-    row()
-        .id(me)
-        .self_start()
-        .gap(6.0)
-        .px(12.0)
-        .py(7.0)
-        .radius(999.0)
-        .bg(Color::WHITE.with_alpha(0.07 + 0.08 * h))
-        .margin(0.0, 0.0, 14.0, 0.0)
-        .child(icon("arrowLeft", 14.0, TEXT))
-        .child(text(label, bold(13.0, TEXT)))
+    col().w_full()
 }
 
 pub(super) fn toggle_row<'a>(
@@ -504,52 +317,46 @@ fn toggle_row_inner<'a>(
     on: bool,
 ) -> (El<'a>, bool) {
     let flipped = ui.clicked(me);
-    let h = hover(ui, me);
-    let title_cow = tr(title.into());
-    let copy = match note {
-        Some((msg, color)) => col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(text(title_cow.clone(), bold(14.0, TEXT)))
-            .child(text(msg, font(11.5, color).lines(2))),
-        None => col().grow(1.0).min_w(0.0).child(text(title_cow, bold(14.0, TEXT))),
-    };
-    let mut r = row()
-        .id(me)
-        .w_full()
-        .min_h(52.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(13.0)
-        .radius(20.0)
-        .bg(Color::WHITE.with_alpha(0.05 * h));
-    if let Some(ic) = icon_name {
-        r = r.child(light_badge(ic));
+    let switch = toggle_switch(ui, me, on);
+    let mut line = list_row(ui, me, icon_name, tr(title.into()).into_owned(), None, Some(switch));
+    if let Some((msg, color)) = note {
+        line = line.child(text(msg, font(14.0, color)).margin(-6.0, 70.0, 10.0, 0.0));
     }
-    r = r.child(copy).child(toggle_switch(ui, me, on));
-    (r, flipped)
+    (line, flipped)
+}
+
+// a switch with a line under its name saying what it does the way it's set now
+fn switch_row<'a>(ui: &mut Ui, me: Id, glyph: &'static str, name: &'static str, note: &'static str, on: bool) -> (El<'a>, bool) {
+    let switch = toggle_switch(ui, me, on);
+    (list_row(ui, me, Some(glyph), name, Some(crate::i18n::tr_str(note).into()), Some(switch)), ui.clicked(me))
+}
+
+// a few words to pick one from under a name, and which one was just pressed
+pub(super) fn choice_row<'a>(ui: &mut Ui, me: &str, name: &'static str, note: Option<&'static str>, options: &[&'static str], now: Option<usize>) -> (El<'a>, Option<usize>) {
+    let mut picked = None;
+    let mut words = row().wrap().gap(20.0).margin(2.0, 0.0, 0.0, 0.0);
+    for (i, label) in options.iter().enumerate() {
+        let option = id_at(me, i);
+        if ui.clicked(option) && now != Some(i) {
+            picked = Some(i);
+        }
+        words = words.child(word_button(ui, option, *label, now == Some(i)));
+    }
+    let body = col().w_full().no_shrink().pad(13.0, 0.0, 6.0, 0.0).child(text(name, bold(16.0, TEXT))).child_opt(note.map(|n| text(n, font(14.0, TEXT_SECONDARY)))).child(words);
+    (col().w_full().no_shrink().child(body).child(line()), picked)
 }
 
 pub(super) fn action_pill<'a>(ui: &mut Ui, me: Id, label: impl crate::ui::IntoText<'a>, danger: bool, solid: bool) -> El<'a> {
     let h = hover(ui, me);
     let s = bounce(ui, me, 1.02, 0.96);
     let (bg, fg) = if solid {
-        (Color::WHITE.with_alpha(0.92 + 0.08 * h), Color::BLACK)
+        (ACCENT, ACCENT_INK)
     } else if danger {
         (Color::rgba(1.0, 0.35, 0.35, 0.14 + 0.08 * h), DANGER)
     } else {
-        (Color::WHITE.with_alpha(0.09 + 0.08 * h), TEXT)
+        (LIFT.with_alpha(LIFT.a + 0.07 * h), TEXT)
     };
-    row()
-        .id(me)
-        .px(16.0)
-        .py(10.0)
-        .radius(14.0)
-        .center()
-        .bg(bg)
-        .scale(s)
-        .child(text(label, bold(13.0, fg)))
+    row().id(me).h(44.0).px(20.0).radius(22.0).center().no_shrink().bg(bg).scale(s).child(text(label, bold(15.0, fg)))
 }
 
 pub(super) fn slider_row<'a>(
@@ -563,193 +370,8 @@ pub(super) fn slider_row<'a>(
     step: f32,
 ) -> (El<'a>, Option<f32>) {
     let (sl, changed) = slider(ui, me, value, min, max, step);
-    let head = row()
-        .w_full()
-        .justify_between()
-        .align_center()
-        .child(text(title, bold(14.0, TEXT)))
-        .child(
-            row()
-                .px(10.0)
-                .py(3.0)
-                .radius(999.0)
-                .bg(Color::WHITE.with_alpha(0.09))
-                .child(text(val_label, bold(12.0, TEXT))),
-        );
-    let block = col().w_full().px(14.0).py(10.0).gap(6.0).child(head).child(sl);
-    (block, changed)
-}
-
-#[derive(Clone, Copy)]
-enum BentoMotif {
-    Arcs,
-    Blocks,
-    Bars,
-    Pills,
-    Grid,
-}
-
-fn paint_bento_motif(p: &mut Painter<'_>, r: Rect, motif: BentoMotif, tint: Color) {
-    p.scene.push_clip(r, 16.0);
-    p.scene.fill(
-        r,
-        16.0,
-        Fill::Radial {
-            center: (r.right() - 18.0, r.y + 18.0),
-            radius: (r.w * 0.58, r.h * 0.85),
-            inner: tint.with_alpha(0.09),
-            outer: tint.with_alpha(0.0),
-            eased: true,
-        },
-    );
-    let fill = tint.with_alpha(0.08);
-    let stroke = tint.with_alpha(0.14);
-    match motif {
-        BentoMotif::Arcs => {
-            let (cx, cy) = (r.right() - 8.0, r.y + 6.0);
-            for (rad, a_fill, a_stroke) in [(60.0f32, 0.05f32, 0.12f32), (38.0, 0.07, 0.14), (20.0, 0.10, 0.0)] {
-                let circle = Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0);
-                p.scene.fill(circle, rad, tint.with_alpha(a_fill));
-                if a_stroke > 0.0 {
-                    p.scene.stroke(circle, rad, 1.0, tint.with_alpha(a_stroke));
-                }
-            }
-        }
-        BentoMotif::Blocks => {
-            let b1 = Rect::new(r.right() - 46.0, r.y - 14.0, 64.0, 48.0);
-            let b2 = Rect::new(r.right() - 24.0, r.y + 14.0, 42.0, 42.0);
-            p.scene.fill(b1, 14.0, fill);
-            p.scene.stroke(b1, 14.0, 1.0, stroke);
-            p.scene.fill(b2, 11.0, tint.with_alpha(0.11));
-        }
-        BentoMotif::Bars => {
-            let heights = [34.0f32, 54.0, 40.0, 62.0, 28.0];
-            let (bw, gap) = (8.0f32, 5.0f32);
-            let start_x = r.right() - (heights.len() as f32 * (bw + gap)) + 2.0;
-            for (i, bh) in heights.into_iter().enumerate() {
-                let bar = Rect::new(start_x + i as f32 * (bw + gap), r.y - 10.0, bw, bh);
-                p.scene.fill(bar, 4.0, tint.with_alpha(if i % 2 == 1 { 0.13 } else { 0.07 }));
-            }
-        }
-        BentoMotif::Pills => {
-            let p1 = Rect::new(r.right() - 62.0, r.y - 6.0, 82.0, 24.0);
-            let p2 = Rect::new(r.right() - 42.0, r.y + 24.0, 58.0, 20.0);
-            p.scene.fill(p1, 12.0, fill);
-            p.scene.stroke(p1, 12.0, 1.0, stroke);
-            p.scene.fill(p2, 10.0, tint.with_alpha(0.11));
-        }
-        BentoMotif::Grid => {
-            let (sz, gap) = (26.0f32, 6.0f32);
-            let x0 = r.right() - (sz * 2.0 + gap) + 10.0;
-            let y0 = r.y - 8.0;
-            for row_i in 0..2 {
-                for col_i in 0..2 {
-                    let cell = Rect::new(x0 + col_i as f32 * (sz + gap), y0 + row_i as f32 * (sz + gap), sz, sz);
-                    let a = if (row_i + col_i) % 2 == 0 { 0.11 } else { 0.06 };
-                    p.scene.fill(cell, 7.0, tint.with_alpha(a));
-                    p.scene.stroke(cell, 7.0, 1.0, stroke);
-                }
-            }
-        }
-    }
-    p.scene.pop_clip();
-}
-
-fn bento_row<'a>(phone: bool, left: El<'a>, right: El<'a>) -> El<'a> {
-    if phone {
-        col().w_full().gap(10.0).child(left.w_full()).child(right.w_full())
-    } else {
-        row()
-            .w_full()
-            .gap(12.0)
-            .child(left.grow(1.0).w(0.0).min_w(0.0))
-            .child(right.grow(1.0).w(0.0).min_w(0.0))
-    }
-}
-
-fn bento_badge<'a>(icon_name: &'static str) -> El<'a> {
-    row()
-        .size(34.0, 34.0)
-        .radius(10.0)
-        .center()
-        .no_shrink()
-        .bg(SURFACE_HOVER)
-        .stroke(1.0, BORDER_SUBTLE)
-        .child(icon(icon_name, 16.0, TEXT))
-}
-
-fn bento_card_frame<'a>(me: Id, h: f32, active_border: bool, motif: BentoMotif, tint: Color, content: El<'a>) -> El<'a> {
-    div()
-        .id(me)
-        .radius(16.0)
-        .bg(CARD_BG.lerp(SURFACE_HOVER, h))
-        .stroke(1.0, if active_border { Color::WHITE.with_alpha(0.28) } else { BORDER_SUBTLE })
-        .clip()
-        .child(paint(move |p: &mut Painter<'_>, r: Rect| paint_bento_motif(p, r, motif, tint)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-        .child(content)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn bento_toggle_card<'a>(
-    ui: &mut Ui,
-    me: Id,
-    icon_name: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
-    on: bool,
-    motif: BentoMotif,
-    tint: Color,
-) -> (El<'a>, bool) {
-    let flipped = ui.clicked(me);
-    let h = hover(ui, me);
-    let inner = col()
-        .w_full()
-        .min_h(112.0)
-        .p(16.0)
-        .gap(14.0)
-        .justify_between()
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .align_center()
-                .child(bento_badge(icon_name))
-                .child(toggle_switch(ui, me, on)),
-        )
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(title, bold(14.5, TEXT).lines(1)))
-                .child(text(subtitle, font(12.0, TEXT_SECONDARY).lines(1))),
-        );
-    (bento_card_frame(me, h, false, motif, tint, inner), flipped)
-}
-
-// audio lab, with the 2-column bento hub, the equalizer, transition and audio quality
-
-// a card that opens a page of its own, saying whether what's on it is in use
-#[allow(clippy::too_many_arguments)]
-fn bento_link_card<'a>(ui: &mut Ui, name: &str, badge: &'static str, title: &'static str, state: String, on: bool, motif: BentoMotif, tint: Color) -> El<'a> {
-    let me = id(name);
-    let h = hover(ui, me);
-    let content = col()
-        .w_full()
-        .min_h(118.0)
-        .p(16.0)
-        .gap(14.0)
-        .justify_between()
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .align_center()
-                .child(bento_badge(badge))
-                .child(row().gap(7.0).align_center().child_if(on, || div().size(6.0, 6.0).radius(3.0).bg(GREEN)).child(icon("chevron", 14.0, TEXT_SECONDARY))),
-        )
-        .child(col().gap(2.0).child(text(title, bold(15.0, TEXT).lines(1))).child(text(state, font(12.0, TEXT_SECONDARY).lines(1))));
-    bento_card_frame(me, h, on, motif, tint, content)
+    let head = row().w_full().justify_between().child(text(title, bold(16.0, TEXT))).child(text(val_label, font(15.0, TEXT_SECONDARY)));
+    (col().w_full().no_shrink().pad(14.0, 0.0, 0.0, 0.0).child(head).child(sl).child(line()), changed)
 }
 
 fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -779,212 +401,46 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
                 "mixer" => super::sound::render_mixer(shell, ui, dirty),
                 _ => super::sound::render_headphones(shell, ui, dirty),
             };
-            col().w_full().child(back_button(ui, id("alab-back"), "Audio Lab")).child(body)
+            col().w_full().child(back_button(ui, id("alab-back"))).child(body)
         }
         _ => {
-            let eq = build_eq_settings(&shell.settings);
-            let eq_on = pref_bool(&shell.settings, &["audioLab", "eq", "enabled"], false);
-            let quality_label = match shell.settings.audio_quality.as_str() {
-                "high" => "High",
-                "low" => "Low",
-                _ => "Auto",
-            };
-            let quality_sub = match shell.settings.audio_quality.as_str() {
-                "high" => "Highest stream quality",
-                "low" => "Reduced data usage",
-                _ => "Adaptive bitrate",
-            };
-            let t_mode = pref_str(&shell.settings, &["playback", "transition"], "gapless");
-            let t_secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
-            let t_cross = t_mode == "crossfade";
-            let t_label = if t_cross {
-                format!("Crossfade · {}s", t_secs.round() as i32)
-            } else {
-                "Gapless".to_string()
-            };
-            let t_overlap = if t_cross { 0.18 + 0.62 * (t_secs - 1.0) / 11.0 } else { 0.04 };
-
-            let eq_id = id("alab-open-eq");
-            let eq_h = hover(ui, eq_id);
-            let eq_card = bento_card_frame(
-                eq_id,
-                eq_h,
-                eq_on,
-                BentoMotif::Bars,
-                MOTIF_SLATE,
-                col()
-                    .w_full()
-                    .min_h(168.0)
-                    .p(16.0)
-                    .gap(12.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("volume"))
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .align_center()
-                                    .child(div().size(6.0, 6.0).radius(3.0).bg(if eq_on { GREEN } else { TEXT_TERTIARY }))
-                                    .child(text(if eq_on { "Active" } else { "Off" }, bold(11.5, if eq_on { TEXT } else { TEXT_SECONDARY })))
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(52.0)
-                            .radius(10.0)
-                            .bg(Color::hex(0x121215))
-                            .stroke(1.0, BORDER_SUBTLE)
-                            .px(8.0)
-                            .py(6.0)
-                            .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq, false)).w_full().h_full()),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Equalizer", bold(15.0, TEXT).lines(1)))
-                            .child(text(if eq_on { "6-band parametric · Active" } else { "6-band parametric · Off" }, font(12.0, TEXT_SECONDARY).lines(1))),
-                    ),
-            );
-
-            let tr_id = id("alab-open-transition");
-            let tr_h = hover(ui, tr_id);
-            let trans_preview = transition_picture::picture(ui, id("alab-trans-pic"), t_overlap, t_cross).w_full().h_full();
-            let tr_card = bento_card_frame(
-                tr_id,
-                tr_h,
-                t_cross,
-                BentoMotif::Arcs,
-                MOTIF_SAGE,
-                col()
-                    .w_full()
-                    .min_h(168.0)
-                    .p(16.0)
-                    .gap(12.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("shuffle"))
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .align_center()
-                                    .child_if(t_cross, || div().size(6.0, 6.0).radius(3.0).bg(GREEN))
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(52.0)
-                            .radius(10.0)
-                            .bg(Color::hex(0x121215))
-                            .stroke(1.0, BORDER_SUBTLE)
-                            .px(8.0)
-                            .py(6.0)
-                            .child(trans_preview),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Transition", bold(15.0, TEXT).lines(1)))
-                            .child(text(t_label, font(12.0, TEXT_SECONDARY).lines(1))),
-                    ),
-            );
-
-            let q_id = id("alab-open-quality");
-            let q_h = hover(ui, q_id);
-            let q_card = bento_card_frame(
-                q_id,
-                q_h,
-                false,
-                BentoMotif::Blocks,
-                MOTIF_AMBER,
-                col()
-                    .w_full()
-                    .min_h(118.0)
-                    .p(16.0)
-                    .gap(14.0)
-                    .justify_between()
-                    .child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .align_center()
-                            .child(bento_badge("sparkles"))
-                            .child(
-                                row()
-                                    .gap(8.0)
-                                    .align_center()
-                                    .child(
-                                        row()
-                                            .px(10.0)
-                                            .py(3.0)
-                                            .radius(999.0)
-                                            .bg(PILL_ACTIVE)
-                                            .stroke(1.0, BORDER_SUBTLE)
-                                            .child(text(quality_label, bold(11.5, TEXT))),
-                                    )
-                                    .child(icon("chevron", 14.0, TEXT_SECONDARY)),
-                            ),
-                    )
-                    .child(
-                        col()
-                            .gap(2.0)
-                            .child(text("Audio Quality", bold(15.0, TEXT).lines(1)))
-                            .child(text(quality_sub, font(12.0, TEXT_SECONDARY).lines(1))),
-                    ),
-            );
-
+            let on_off = |on: bool| if on { "On" } else { "Off" };
             let fx = super::sound::fx_settings(&shell.settings);
-            let mixer_on = pref_bool(&shell.settings, &["audioLab", "mixer", "enabled"], false);
             let headphone = pref_str(&shell.settings, &["audioLab", "headphone", "name"], "").to_string();
-            let on_off = |on: bool| crate::i18n::tr_str(if on { "Active" } else { "Off" }).to_string();
-            let room_card = bento_link_card(ui, "alab-open-room", "volume", "3D sound", on_off(fx.room.enabled), fx.room.enabled, BentoMotif::Arcs, MOTIF_ROSE);
-            let mixer_card = bento_link_card(ui, "alab-open-mixer", "graphicEq", "Studio mixer", on_off(mixer_on), mixer_on, BentoMotif::Bars, MOTIF_SLATE);
-            let fx_on = fx.reverb.enabled || fx.eight_d.enabled;
-            let fx_card = bento_link_card(ui, "alab-open-fx", "radio", "Reverb & 8D", on_off(fx_on), fx_on, BentoMotif::Grid, MOTIF_PLUM);
-            let has = !headphone.is_empty();
-            let headphone_card = bento_link_card(ui, "alab-open-headphones", "music", "Headphones", if has { headphone } else { tr("Pick yours".into()).into_owned() }, has, BentoMotif::Pills, MOTIF_SAGE);
-
-            let (norm_card, flip_norm) = bento_toggle_card(
-                ui,
-                id("alab-norm-toggle"),
-                "volume",
-                "Even out songs",
-                if shell.settings.normalize_volume { "Loudness normalised" } else { "Original dynamics" },
-                shell.settings.normalize_volume,
-                BentoMotif::Pills,
-                MOTIF_PLUM,
-            );
-            if flip_norm {
+            let crossfade = (pref_str(&shell.settings, &["playback", "transition"], "gapless") == "crossfade").then(|| pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0));
+            let quality = match shell.settings.audio_quality.as_str() {
+                "high" => "Highest",
+                "low" => "Data saver",
+                _ => "Automatic",
+            };
+            let ways: [(&str, &'static str, &'static str, String); 7] = [
+                ("alab-open-eq", "equaliser", "Equalizer", on_off(pref_bool(&shell.settings, &["audioLab", "eq", "enabled"], false)).into()),
+                ("alab-open-fx", "radio", "Reverb & 8D", on_off(fx.reverb.enabled || fx.eight_d.enabled).into()),
+                ("alab-open-room", "room", "3D sound", on_off(fx.room.enabled).into()),
+                ("alab-open-mixer", "graphicEq", "Studio mixer", on_off(pref_bool(&shell.settings, &["audioLab", "mixer", "enabled"], false)).into()),
+                ("alab-open-headphones", "headphones", "Headphones", if headphone.is_empty() { "Pick yours".into() } else { headphone }),
+                ("alab-open-transition", "fade", "Between songs", crossfade.map_or("Gapless".into(), |secs| format!("Crossfade · {}s", secs.clamp(1.0, 12.0).round() as i32))),
+                ("alab-open-quality", "gem", "Audio Quality", quality.into()),
+            ];
+            let mut list = Vec::new();
+            for (me, glyph, name, state) in ways {
+                list.push(list_row(ui, id(me), Some(glyph), name, Some(tr(state.into())), None));
+            }
+            let even = id("alab-norm-toggle");
+            if ui.clicked(even) {
                 shell.settings.normalize_volume = !shell.settings.normalize_volume;
                 *dirty = true;
             }
-
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(page_title("Audio Lab"))
-                .child(bento_row(shell.phone, eq_card, tr_card))
-                .child(bento_row(shell.phone, room_card, mixer_card))
-                .child(bento_row(shell.phone, fx_card, headphone_card))
-                .child(bento_row(shell.phone, q_card, norm_card))
+            let switch = toggle_switch(ui, even, shell.settings.normalize_volume);
+            list.push(list_row(ui, even, Some("volume"), "Even out songs", Some(crate::i18n::tr_str("Quiet and loud songs play at the same level.").into()), Some(switch)));
+            col().w_full().child(page_title("Sound")).child(rows(shell.phone, list))
         }
     }
 }
 
 fn render_transition_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let body = transition_section(shell, ui, dirty);
-    col().w_full().child(back_button(ui, id("alab-back"), "Audio Lab")).child(page_title("Transition")).child(body)
+    col().w_full().child(back_button(ui, id("alab-back"))).child(page_title("Between songs")).child(body)
 }
 
 fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
@@ -994,14 +450,13 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     let preset_id = pref_str(&shell.settings, &["audioLab", "eq", "presetId"], "flat").to_string();
     let mut gains = eq_gains(&shell.settings);
 
-    let (master_row, flip_master) = toggle_row(ui, id("eq-master"), Some("volume"), "Enable equalizer (alpha)", enabled);
+    let (master_row, flip_master) = toggle_row(ui, id("eq-master"), None, "Equalizer on", enabled);
     if flip_master {
         set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(!enabled));
         *dirty = true;
     }
 
-    // preset chips
-    let mut presets_row = row().w_full().wrap().gap(7.0).margin(10.0, 0.0, 12.0, 0.0);
+    let mut presets = row().scroll_x(id("eq-presets")).w_full().gap(20.0).no_shrink();
     for (idx, preset) in EQ_PRESETS.iter().enumerate() {
         let me = id_at("eq-preset", idx);
         if ui.clicked(me) {
@@ -1010,52 +465,28 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
             set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(true));
             *dirty = true;
         }
-        let active = preset_id == preset.id;
-        let h = hover(ui, me);
-        presets_row = presets_row.child(
-            row()
-                .id(me)
-                .px(13.0)
-                .py(7.0)
-                .radius(999.0)
-                .bg(if active { Color::WHITE } else { Color::WHITE.with_alpha(0.09 + 0.07 * h) })
-                .child(text(preset.name, bold(12.5, if active { Color::BLACK } else { TEXT }))),
-        );
+        presets = presets.child(word_button(ui, me, preset.name, preset_id == preset.id));
     }
 
-    let eq_preview = build_eq_settings(&shell.settings);
-    let graph = div()
-        .w_full()
-        .h(132.0)
-        .radius(22.0)
-        .bg(Color::hex(0x111113))
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
-        .p(12.0)
-        .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_curve(p, r, &eq_preview, true)).w_full().h_full());
-
-    // 6 band sliders
-    let mut bands_card = card_group();
-    for i in 0..6 {
-        let me = id_at("eq-band", i);
-        let (sl, changed) = slider(ui, me, gains[i], -12.0, 12.0, 0.5);
-        if let Some(v) = changed {
-            gains[i] = v;
+    // the curve is a string to pull, and whichever point the pull started nearest goes with it
+    let string = id("eq-string");
+    let mut held = None;
+    if let (true, Some(r), Some((from, _)), Some((_, y))) = (ui.dragging(string), ui.rect(string), ui.gesture_origin(string), ui.input.pointer) {
+        let at = |i: usize| (r.x + EQ_SIDE + (r.w - EQ_SIDE * 2.0) * eq_band_u(i) - from).abs();
+        let band = (0..EQ_FREQS.len()).min_by(|a, b| at(*a).total_cmp(&at(*b))).unwrap_or(0);
+        held = Some(band);
+        let gain = ((r.y + eq_mid(r.h) - y) / (eq_mid(r.h) - 20.0) * 12.0).clamp(-12.0, 12.0);
+        let gain = (gain * 2.0).round() * 0.5;
+        if gain != gains[band] {
+            gains[band] = gain;
             set_eq_gains(&mut shell.settings, gains, "custom");
+            set_pref(&mut shell.settings, &["audioLab", "eq", "enabled"], json!(true));
             *dirty = true;
         }
-        let db_str = format!("{:+.1} dB", gains[i]);
-        bands_card = bands_card.child(
-            row()
-                .w_full()
-                .px(14.0)
-                .py(5.0)
-                .gap(12.0)
-                .align_center()
-                .child(text(format!("{} Hz", EQ_LABELS[i]), bold(12.5, TEXT_SECONDARY)).w(54.0).no_shrink())
-                .child(div().grow(1.0).min_w(0.0).child(sl))
-                .child(text(db_str, bold(12.0, TEXT)).w(56.0).no_shrink()),
-        );
     }
+    let curve = build_eq_settings(&shell.settings);
+    let graph = div().id(string).w_full().h(290.0).no_shrink().margin(10.0, 0.0, 6.0, 0.0)
+        .child(paint(move |p: &mut Painter<'_>, r: Rect| draw_eq_string(p, r, &curve, &gains, held)).absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
 
     let (auto_row, flip_auto) = toggle_row(ui, id("eq-auto-pre"), None, "Auto-preamp", auto_preamp);
     if flip_auto {
@@ -1082,137 +513,82 @@ fn render_equalizer<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
         *dirty = true;
     }
 
+    let reset = action_pill(ui, id("eq-reset"), "Reset", false, false);
     col()
         .w_full()
-        .child(back_button(ui, id("alab-back"), "Audio Lab"))
+        .child(page_top(ui, id("alab-back"), vec![reset]))
         .child(page_title("Equalizer"))
-        .child(card_group().child(master_row))
-        .child(presets_row)
-        .child(graph.margin(0.0, 0.0, 12.0, 0.0))
-        .child(bands_card)
-        .child(section_title("Headroom"))
-        .child(card_group().child(auto_row).child(row_divider()).child(pre_row))
-        .child(row().margin(12.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("eq-reset"), "Reset to Flat", false, false)))
+        .child(text("Pull the string. Left is bass, right is sparkle.", font(16.0, TEXT_SECONDARY)))
+        .child(graph)
+        .child(presets)
+        .child(line())
+        .child(master_row)
+        .child(auto_row)
+        .child(pre_row)
 }
 
-fn eq_freq_u(freq: f32) -> f32 {
-    ((freq / 20.0).ln() / (1000.0f32).ln()).clamp(0.0, 1.0)
+// how much room the string leaves at either side, and where nothing's turned up or down
+const EQ_SIDE: f32 = 26.0;
+
+fn eq_mid(h: f32) -> f32 {
+    h * 0.5 - 10.0
 }
 
-fn draw_eq_curve(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings, detailed: bool) {
-    let mid_y = r.y + r.h * 0.5;
-    if detailed {
-        for frac in [0.25, 0.75] {
-            p.scene.fill(Rect::new(r.x, r.y + r.h * frac, r.w, 1.0), 0.0, Color::WHITE.with_alpha(0.045));
-        }
-        // log-spaced vertical gridlines aligning near the 6 EQ center frequencies
-        for freq in EQ_FREQS {
-            let gx = r.x + eq_freq_u(freq) * r.w;
-            p.scene.fill(Rect::new(gx, r.y, 1.0, r.h), 0.0, Color::WHITE.with_alpha(0.045));
+// the bands stand evenly apart however far their notes are from each other, so a finger can tell them apart
+fn eq_freq_at(u: f32) -> f32 {
+    let at = u.clamp(0.0, 1.0) * (EQ_FREQS.len() - 1) as f32;
+    let i = (at as usize).min(EQ_FREQS.len() - 2);
+    EQ_FREQS[i] * (EQ_FREQS[i + 1] / EQ_FREQS[i]).powf(at - i as f32)
+}
+
+fn eq_band_u(i: usize) -> f32 {
+    i as f32 / (EQ_FREQS.len() - 1) as f32
+}
+
+fn draw_eq_string(p: &mut Painter<'_>, r: Rect, eq: &crate::audio::eq::EqSettings, gains: &[f32; 6], held: Option<usize>) {
+    let mid = r.y + eq_mid(r.h);
+    let reach = eq_mid(r.h) - 20.0;
+    let x_at = |u: f32| r.x + EQ_SIDE + (r.w - EQ_SIDE * 2.0) * u;
+    // only the points pulled here, a headphone's own correction has its page
+    let flat = crate::audio::eq::EqSettings { preamp_db: 0.0, enabled: true, bands: eq.bands.iter().take(EQ_FREQS.len()).map(|b| crate::audio::eq::Band { enabled: true, ..b.clone() }).collect() };
+    let y_at = |u: f32| mid - (curve_db(&flat, eq_freq_at(u), 48_000.0) / 12.0).clamp(-1.1, 1.1) * reach;
+    for i in 0..EQ_FREQS.len() {
+        let x = x_at(eq_band_u(i));
+        p.scene.fill(Rect::new(x, r.y + 10.0, 1.0, r.h - 46.0), 0.0, LINE);
+        let words = if held == Some(i) { format!("{:+.1} dB", gains[i]) } else { EQ_LABELS[i].to_string() };
+        let style = font(14.0, if held == Some(i) { ACCENT } else { TEXT_SECONDARY });
+        let wide = p.text.measure(&words, &style).0;
+        p.scene.text(p.text, &words, x - wide * 0.5, r.bottom() - 24.0, &style);
+    }
+    let look = super::moth::colours(p.scene);
+    let ink = if eq.enabled { look.figure } else { look.ink.with_alpha(0.4) };
+    let points: Vec<(f32, f32)> = (0..=96).map(|i| i as f32 / 96.0).map(|u| (x_at(u), y_at(u))).collect();
+    // the light between the string and its rest
+    for pair in points.windows(2) {
+        let y = (pair[0].1 + pair[1].1) * 0.5;
+        let slice = Rect::from_edges(pair[0].0, y.min(mid), pair[1].0, y.max(mid));
+        if slice.h > 0.5 {
+            p.scene.fill(slice, 0.0, Fill::Linear { from: (0.0, y), to: (0.0, mid), start: ink.with_alpha(0.34), end: ink.with_alpha(0.03) });
         }
     }
-    p.scene.fill(Rect::new(r.x, mid_y, r.w, 1.0), 0.0, Color::WHITE.with_alpha(if detailed { 0.14 } else { 0.11 }));
-
-    let samples = if detailed { 220 } else { 64 };
-    let color = if eq.enabled { Color::WHITE } else { Color::WHITE.with_alpha(0.38) };
-    let flat_eq = crate::audio::eq::EqSettings { preamp_db: 0.0, ..eq.clone() };
-    let y_at_u = |u: f32| -> (f32, f32) {
-        let freq = 20.0 * (1000.0f32).powf(u);
-        let db = if eq.enabled { curve_db(&flat_eq, freq, 48_000.0).clamp(-13.0, 13.0) } else { 0.0 };
-        let x = r.x + u * r.w;
-        let y = mid_y - (db / 14.0) * (r.h * 0.44);
-        (x, y)
-    };
-
-    let pts: Vec<(f32, f32)> = (0..samples).map(|i| y_at_u(i as f32 / (samples - 1) as f32)).collect();
-
-    // soft layered fill under boosted/cut curve regions
-    if detailed {
-        let col_w = (r.w / (samples - 1) as f32) + 0.6;
-        for &(x, y) in &pts {
-            let dist = (y - mid_y).abs();
-            if dist > 0.6 {
-                p.scene.fill(Rect::new(x - col_w * 0.5, y.min(mid_y), col_w, dist), 0.0, color.with_alpha(0.08));
-            }
-        }
-    }
-
-    // continuous anti-aliased curve pass using feathered overlapping discs interpolated along steep slopes
-    let stroke_r = if detailed { 1.45 } else { 1.05 };
-    let feather = if detailed { 0.55 } else { 0.45 };
-    let draw_ribbon = |scene: &mut crate::gfx::Scene, radius: f32, blur: f32, col: Color| {
-        for pair in pts.windows(2) {
-            let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-            let dist = ((x1 - x0).hypot(y1 - y0)).max(0.01);
-            let sub_steps = ((dist / 1.1).ceil() as usize).clamp(1, 8);
-            for s in 0..sub_steps {
-                let t = s as f32 / sub_steps as f32;
-                let cx = x0 + (x1 - x0) * t;
-                let cy = y0 + (y1 - y0) * t;
-                scene.soft(Rect::new(cx - radius, cy - radius, radius * 2.0, radius * 2.0), radius, blur, col);
-            }
-        }
-        if let Some(&(lx, ly)) = pts.last() {
-            scene.soft(Rect::new(lx - radius, ly - radius, radius * 2.0, radius * 2.0), radius, blur, col);
-        }
-    };
-
-    if detailed && eq.enabled {
-        draw_ribbon(p.scene, stroke_r * 2.4, 3.2, Color::WHITE.with_alpha(0.11));
-    }
-    draw_ribbon(p.scene, stroke_r, feather, color);
-
-    // crisp frequency band handle dots along the curve in the editor view
-    if detailed {
-        for freq in EQ_FREQS {
-            let (nx, ny) = y_at_u(eq_freq_u(freq));
-            if eq.enabled {
-                p.scene.fill(Rect::new(nx - 5.5, ny - 5.5, 11.0, 11.0), 5.5, Color::WHITE.with_alpha(0.16));
-                p.scene.fill(Rect::new(nx - 3.2, ny - 3.2, 6.4, 6.4), 3.2, Color::WHITE);
-            } else {
-                p.scene.fill(Rect::new(nx - 2.4, ny - 2.4, 4.8, 4.8), 2.4, Color::WHITE.with_alpha(0.32));
-            }
-        }
+    p.scene.path(&points, 2.4, ink);
+    for i in 0..EQ_FREQS.len() {
+        let u = eq_band_u(i);
+        let k = if held == Some(i) { 11.0 } else { 7.0 };
+        p.scene.fill(Rect::new(x_at(u) - k, y_at(u) - k, k * 2.0, k * 2.0), k, look.ink);
     }
 }
 
 fn render_audio_quality<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [("auto", "Auto"), ("high", "High"), ("low", "Low")];
-    let mut group = card_group();
-    for (idx, (val, title)) in opts.iter().enumerate() {
-        let me = id_at("aq-opt", idx);
-        if ui.clicked(me) {
-            shell.settings.audio_quality = (*val).to_string();
-            shell.settings.high_quality_audio = *val != "low";
-            *dirty = true;
-        }
-        let active = shell.settings.audio_quality == *val;
-        let h = hover(ui, me);
-        if idx > 0 {
-            group = group.child(row_divider());
-        }
-        group = group.child(
-            row()
-                .id(me)
-                .w_full()
-                .min_h(52.0)
-                .px(16.0)
-                .py(12.0)
-                .gap(12.0)
-                .radius(20.0)
-                .bg(Color::WHITE.with_alpha(if active { 0.08 } else { 0.04 * h }))
-                .child(text(*title, bold(14.0, TEXT)).grow(1.0).min_w(0.0))
-                .child(
-                    div()
-                        .size(18.0, 18.0)
-                        .radius(9.0)
-                        .stroke(2.0, if active { Color::WHITE } else { Color::WHITE.with_alpha(0.3) })
-                        .center()
-                        .child_if(active, || div().size(8.0, 8.0).radius(4.0).bg(Color::WHITE)),
-                ),
-        );
+    const KINDS: [&str; 3] = ["auto", "high", "low"];
+    let now = KINDS.iter().position(|k| *k == shell.settings.audio_quality);
+    let (choice, picked) = choice_row(ui, "aq-opt", "Playing", Some("Highest uses about twice the internet."), &["Automatic", "Highest", "Data saver"], now);
+    if let Some(i) = picked {
+        shell.settings.audio_quality = KINDS[i].to_string();
+        shell.settings.high_quality_audio = KINDS[i] != "low";
+        *dirty = true;
     }
-    col().w_full().child(back_button(ui, id("alab-back"), "Audio Lab")).child(page_title("Audio Quality")).child(group)
+    col().w_full().child(back_button(ui, id("alab-back"))).child(page_title("Audio Quality")).child(choice)
 }
 
 // playback
@@ -1272,51 +648,32 @@ fn render_playback<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     col()
         .w_full()
         .child(page_title("Playback"))
-        .child(card_group().child(r_auto).child(row_divider()).child(r_norm).child(row_divider()).child(r_mute).child(row_divider()).child(r_rem).child(row_divider()).child(r_shuf))
+        .child(card_group().child(r_auto).child(r_norm).child(r_mute).child(r_rem).child(r_shuf))
         .child(section_title("Transition"))
         .child(transition)
         .child(section_title("Skipping & Recovery"))
-        .child(card_group().child(r_sil).child(row_divider()).child(r_fail).child(row_divider()).child(r_to))
+        .child(card_group().child(r_sil).child(r_fail).child(r_to))
 }
 
 // gapless or crossfade, each a card with the phone's picture of how the songs meet, and the fade's length under it
 fn transition_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let mode = pref_str(&shell.settings, &["playback", "transition"], "gapless").to_string();
     let secs = pref_f32(&shell.settings, &["playback", "crossfadeSecs"], 6.0).clamp(1.0, 12.0);
-    let modes = [("gapless", "Gapless", 0.04), ("crossfade", "Crossfade", 0.18 + 0.62 * (secs - 1.0) / 11.0)];
-    let mut cards = row().w_full().gap(10.0);
-    for (i, (key, label, overlap)) in modes.iter().enumerate() {
-        let me = id_at("pb-transition", i);
-        if ui.clicked(me) && mode != *key {
-            set_pref(&mut shell.settings, &["playback", "transition"], json!(key));
-            *dirty = true;
-        }
-        let picked = mode == *key;
-        let h = hover(ui, me);
-        let lit = ui.flag(crate::ui::sub(me, 3), picked, 0.3);
-        let picture = transition_picture::picture(ui, me, *overlap, picked && *key == "crossfade").w_full().h(64.0);
-        cards = cards.child(
-            col()
-                .id(me)
-                .grow(1.0)
-                .min_w(0.0)
-                .p(14.0)
-                .gap(10.0)
-                .radius(24.0)
-                .bg(CARD_BG.lerp(Color::hex(0x2a2a2a), h.max(lit * 0.6)))
-                .stroke(1.5, Color::WHITE.with_alpha(0.5 * lit))
-                .child(picture)
-                .child(row().justify_between().align_center().child(text(*label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT))),
-        );
+    let crossfade = mode == "crossfade";
+    let overlap = ui.flag(id("pb-meet"), crossfade, 0.4) * (0.18 + 0.62 * (secs - 1.0) / 11.0) + 0.04;
+    let (choice, picked) = choice_row(ui, "pb-transition", "One song into the next", None, &["No gap", "Crossfade"], Some(usize::from(crossfade)));
+    if let Some(i) = picked {
+        set_pref(&mut shell.settings, &["playback", "transition"], json!(["gapless", "crossfade"][i]));
+        *dirty = true;
     }
-    let mut block = col().w_full().gap(10.0).child(cards);
-    if mode == "crossfade" {
+    let mut block = col().w_full().child(transition_picture::picture(ui, id("pb-picture"), overlap, crossfade).w_full().h(120.0).margin(8.0, 0.0, 6.0, 0.0)).child(choice);
+    if crossfade {
         let (r_len, len_changed) = slider_row(ui, id("pb-xfade"), "Length", format!("{}s", secs.round() as i32), secs, 1.0, 12.0, 1.0);
         if let Some(v) = len_changed {
             set_pref(&mut shell.settings, &["playback", "crossfadeSecs"], json!(v));
             *dirty = true;
         }
-        block = block.child(card_group().child(r_len));
+        block = block.child(r_len);
     }
     block
 }
@@ -1347,48 +704,12 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         format!("{:+.2}s", offset_s)
     };
     let (r_offset, offset_changed) = slider_row(ui, id("np-ly-offset"), "Lyrics timing offset", offset_label, offset_s, -5.0, 5.0, 0.05);
-    let (r_rom, f_rom) = bento_toggle_card(
-        ui,
-        id("np-ly-rom"),
-        "lyrics",
-        "Romanise lyrics",
-        if romanize { "Phonetic readings" } else { "Original script" },
-        romanize,
-        BentoMotif::Pills,
-        MOTIF_SAGE,
-    );
+    let (r_rom, f_rom) = switch_row(ui, id("np-ly-rom"), "lyrics", "Romanise lyrics", if romanize { "Shown in letters you can read" } else { "Shown as they were written" }, romanize);
     let hangul = super::settings_prefs::hangul_readings(&shell.settings);
     let (r_hangul, f_hangul) = toggle_row(ui, id("np-ly-hangul"), Some("lyrics"), "Readings in Hangul (Japanese, Chinese)", hangul);
-    let (r_blur, f_blur) = bento_toggle_card(
-        ui,
-        id("np-ly-blur"),
-        "expand",
-        "Distance blur",
-        if shell.settings.lyrics_blur { "Soft focus (<= 2.4px)" } else { "Sharp lyrics" },
-        shell.settings.lyrics_blur,
-        BentoMotif::Arcs,
-        MOTIF_SLATE,
-    );
-    let (r_bloom, f_bloom) = bento_toggle_card(
-        ui,
-        id("np-ly-bloom"),
-        "sparkles",
-        "High quality bloom",
-        if high_bloom { "Active lyric glow" } else { "Minimal text" },
-        high_bloom,
-        BentoMotif::Blocks,
-        MOTIF_ROSE,
-    );
-    let (r_cov, f_cov) = bento_toggle_card(
-        ui,
-        id("np-anim-cov"),
-        "album",
-        "Animated covers",
-        if anim_covers { "Apple Music motion" } else { "Static covers" },
-        anim_covers,
-        BentoMotif::Grid,
-        MOTIF_AMBER,
-    );
+    let (r_blur, f_blur) = switch_row(ui, id("np-ly-blur"), "expand", "Distance blur", if shell.settings.lyrics_blur { "Lines far away go soft" } else { "Every line stays sharp" }, shell.settings.lyrics_blur);
+    let (r_bloom, f_bloom) = switch_row(ui, id("np-ly-bloom"), "sparkles", "High quality bloom", if high_bloom { "The line being sung glows" } else { "No glow" }, high_bloom);
+    let (r_cov, f_cov) = switch_row(ui, id("np-anim-cov"), "album", "Animated covers", if anim_covers { "Covers move when the song has one" } else { "Covers stay still" }, anim_covers);
     let hq_cov = pref_bool(&shell.settings, &["nowPlaying", "canvasBestQuality"], true);
     let (r_hq, f_hq) = toggle_row(ui, id("np-anim-hq"), Some("expand"), "High quality animated covers", hq_cov);
     let yt_vid = pref_bool(&shell.settings, &["nowPlaying", "ytVideoBackground"], false);
@@ -1470,63 +791,54 @@ fn render_now_playing<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> E
         .child(page_title("Now playing"))
         .child(section_title("Player style"))
         .child(style)
-        .child(section_title("Lyrics & Artwork"))
+        .child(section_title("Words and covers"))
         .child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(bento_row(shell.phone, r_blur, r_bloom))
-                .child(bento_row(shell.phone, r_rom, r_cov)),
+            rows(shell.phone, vec![r_blur, r_bloom, r_rom, r_cov]),
         )
         .child(section_title("Fine-tuning"))
         .child(
             card_group()
                 .child(r_size)
-                .child(row_divider())
                 .child(r_offset)
-                .child_if(romanize, row_divider)
                 .child_if(romanize, || r_hangul)
-                .child_if(anim_covers, row_divider)
                 .child_if(anim_covers, || r_hq)
-                .child(row_divider())
                 .child(r_yt)
-                .child_if(anim_covers || yt_vid, row_divider)
                 .child_if(anim_covers || yt_vid, || r_cbg),
         )
 }
 
-// every look the full player has, each card a tiny one drawn with the playing song's cover
+// every look the full player has, each a tiny one drawn with the playing song's cover
 fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
     let now = player_styles::picked(&shell.settings);
     let url = shell.current.as_ref().map(|s| s.thumbnail.clone()).unwrap_or_default();
-    let cover = shell.images.get(&shell.backend, &url, 96.0, 96.0, 2.0);
-    let motifs = [(BentoMotif::Blocks, MOTIF_SLATE), (BentoMotif::Arcs, MOTIF_PLUM), (BentoMotif::Arcs, MOTIF_AMBER), (BentoMotif::Pills, MOTIF_SAGE), (BentoMotif::Bars, MOTIF_ROSE)];
-    let mut rows = col().w_full().gap(12.0);
-    let mut waiting: Option<El<'a>> = None;
+    let cover = shell.images.get(&shell.backend, &url, 128.0, 128.0, 2.0);
+    let phone = shell.phone;
+    let mut cards = Vec::new();
     for (i, (style, _, label)) in player_styles::STYLES.into_iter().enumerate() {
         let me = id_at("np-style", i);
         if ui.clicked(me) && style != now {
             player_styles::pick(shell, style);
             *dirty = true;
         }
-        let picked = style == now;
-        let h = hover(ui, me);
-        let picture = paint(move |p: &mut Painter<'_>, r: Rect| match style {
-            Style::Square | Style::Edge => style_picture(p, r, style == Style::Square, cover),
-            _ => player_styles::preview(p, r, style, cover),
+        let picked = ui.flag(crate::ui::sub(me, 3), style == now, 0.3);
+        let lit = hover(ui, me);
+        let picture = paint(move |p: &mut Painter<'_>, r: Rect| {
+            p.scene.push_clip(r, 14.0);
+            player_styles::preview(p, r, style, cover, phone);
+            p.scene.pop_clip();
+            p.scene.stroke(r, 14.0, 1.0 + picked, LINE.lerp(ACCENT, picked));
         });
-        let body = col()
-            .w_full()
-            .p(14.0)
-            .gap(10.0)
-            .child(picture.w_full().h(84.0))
-            .child(row().justify_between().align_center().child(text(label, bold(14.0, TEXT))).child_if(picked, || icon("check", 15.0, TEXT)));
-        let (motif, tint) = motifs[i % motifs.len()];
-        let card = bento_card_frame(me, h, picked, motif, tint, body);
-        match waiting.take() {
-            Some(first) => rows = rows.child(bento_row(shell.phone, first, card)),
-            None => waiting = Some(card),
+        cards.push(col().id(me).w(0.0).grow(1.0).gap(9.0).align_center().scale(bounce(ui, me, 1.02, 0.97)).child(picture.w_full().h(if phone { 220.0 } else { 134.0 })).child(text(label, bold(15.0, TEXT_SECONDARY.lerp(TEXT, picked.max(lit)))).align_center()));
+    }
+    let mut grid = col().w_full().gap(20.0).margin(14.0, 0.0, 0.0, 0.0);
+    let mut cards = cards.into_iter();
+    loop {
+        let line: Vec<El<'a>> = cards.by_ref().take(3).collect();
+        if line.is_empty() {
+            break;
         }
+        let short = 3 - line.len();
+        grid = grid.child(row().w_full().gap(14.0).align_start().children(line).children((0..short).map(|_| div().w(0.0).grow(1.0))));
     }
     let twelve = pref_bool(&shell.settings, &["nowPlaying", "bedside12h"], true);
     let (r_12, f_12) = toggle_row(ui, id("np-12h"), Some("clock"), "12 hour clock at the bedside", twelve);
@@ -1534,45 +846,7 @@ fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
         set_pref(&mut shell.settings, &["nowPlaying", "bedside12h"], json!(!twelve));
         *dirty = true;
     }
-    rows.child_if(now.is_dark(), || card_group().child(r_12))
-}
-
-// the cover on the left either filling its half and fading into the wash or as a small rounded square, and lyric lines on the right
-fn style_picture(p: &mut Painter<'_>, r: Rect, square: bool, cover: Option<ImageId>) {
-    let wash = Color::hex(0x161616);
-    let empty = Color::hex(0x3a3a3a);
-    p.scene.fill(r, 12.0, wash);
-    let half = r.w * 0.5;
-    if square {
-        let side = (half * 0.6).min(r.h * 0.6);
-        let card = Rect::new(r.x + (half - side) * 0.5, r.y + (r.h - side) * 0.5 - 6.0, side, side);
-        match cover {
-            Some(c) => p.scene.image(c, card, 4.0, 1.0),
-            None => p.scene.fill(card, 4.0, empty),
-        }
-        p.scene.fill(Rect::new(card.x, card.bottom() + 6.0, side, 2.0), 1.0, Color::WHITE.with_alpha(0.35));
-        p.scene.fill(Rect::new(card.x + side * 0.2, card.bottom() + 11.0, side * 0.6, 3.0), 1.5, Color::WHITE.with_alpha(0.6));
-    } else {
-        let left = Rect::new(r.x, r.y, half, r.h);
-        // the middle of the square cover, cropped to the half it fills
-        let a = left.w / left.h.max(1.0);
-        let uv = if a >= 1.0 { [0.0, 0.5 - 0.5 / a, 1.0, 0.5 + 0.5 / a] } else { [0.5 - 0.5 * a, 0.0, 0.5 + 0.5 * a, 1.0] };
-        match cover {
-            Some(c) => p.scene.image_uv(c, left, uv, 12.0, 1.0),
-            None => p.scene.fill(left, 12.0, empty),
-        }
-        let from = left.x + half * 0.5;
-        p.scene.fill(Rect::new(from, r.y, left.right() - from + 1.0, r.h), 0.0, Fill::Linear { from: (from, 0.0), to: (left.right(), 0.0), start: Color::TRANSPARENT, end: wash });
-        p.scene.fill(Rect::new(left.x + 10.0, r.bottom() - 14.0, half * 0.4, 3.0), 1.5, Color::WHITE.with_alpha(0.6));
-    }
-    // the square look's lyrics fade away down the side, the edge to edge ones rest at one strength
-    let alphas = if square { [0.95, 0.45, 0.24, 0.1] } else { [0.95, 0.5, 0.36, 0.36] };
-    let widths = [0.8, 0.95, 0.7, 0.85];
-    let x = r.x + half + 12.0;
-    for (k, alpha) in alphas.into_iter().enumerate() {
-        let w = (r.right() - x - 12.0).max(0.0) * widths[k];
-        p.scene.fill(Rect::new(x, r.y + r.h * 0.24 + k as f32 * 13.0, w, 5.0), 2.5, Color::WHITE.with_alpha(alpha));
-    }
+    col().w_full().child(grid).child_if(now.is_dark(), || r_12)
 }
 
 // app behaviour
@@ -1609,11 +883,8 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
     let spacer = div().h(8.0);
     let group = card_group()
         .child(r_data)
-        .child(row_divider())
         .child(r_bg)
-        .child(row_divider())
         .child(r_exp)
-        .child(row_divider())
         .child(r_ai)
         .child(spacer)
         .child(language_row(shell, ui, dirty));
@@ -1627,12 +898,12 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
             set_pref(&mut shell.settings, &["behavior", "haptics"], json!(!on));
             *dirty = true;
         }
-        group.child(row_divider()).child(row)
+        group.child(row)
     };
 
     col()
         .w_full()
-        .child(page_title("App behaviour"))
+        .child(page_title("Behaviour"))
         .child(group)
         .child(section_title("Not suggested to you"))
         .child(hidden_list(shell, ui))
@@ -1643,16 +914,13 @@ fn hidden_list<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
     let hidden = shell.marks.hidden();
     let mut group = card_group();
     if hidden.is_empty() {
-        return group.child(text("Block an artist or a song from its menu, and it shows up here.", font(13.0, TEXT_SECONDARY)).p(14.0));
+        return group.child(text("Block an artist or a song from its menu, and it shows up here.", font(15.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 0.0));
     }
     let undo = (0..hidden.len()).find(|i| ui.clicked(id_at("bh-unhide", *i)));
     for (i, (place, _, name)) in hidden.iter().enumerate() {
         let kind = if *place == "blockedArtists" { "Artist" } else { "Song" };
-        group = group.child_if(i > 0, row_divider).child(
-            row().w_full().px(14.0).py(10.0).gap(12.0).align_center()
-                .child(col().grow(1.0).min_w(0.0).gap(2.0).child(text_raw(name.clone(), bold(14.0, TEXT).lines(1))).child(text(kind, font(12.0, TEXT_SECONDARY))))
-                .child(action_pill(ui, id_at("bh-unhide", i), "Allow again", false, false)),
-        );
+        let undo = action_pill(ui, id_at("bh-unhide", i), "Allow again", false, false);
+        group = group.child(list_row(ui, id_at("bh-hidden", i), Some("block"), name.clone(), Some(crate::i18n::tr_str(kind).into()), Some(undo)));
     }
     if let Some((place, key, _)) = undo.map(|i| hidden[i].clone()) {
         shell.unhide(place, &key);
@@ -1669,7 +937,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
         set_pref(&mut shell.settings, &["behavior", "closeToTray"], json!(!close_to_tray));
         *dirty = true;
     }
-    let group = group.child(row_divider()).child(r_tray);
+    let group = group.child(r_tray);
     #[cfg(windows)]
     {
         return group;
@@ -1681,7 +949,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
     }
     let top_bar = crate::shell::settings_prefs::top_bar_controls_enabled(&shell.settings);
     let note = if top_bar && shell.top_bar_extension_active() {
-        ("Active in your GNOME top bar", GREEN)
+        ("Active in your GNOME top bar", ACCENT)
     } else if top_bar {
         ("Installed. Log out and back in once so GNOME can load it.", Color::hex(0xfbbf24))
     } else {
@@ -1694,7 +962,7 @@ fn tray_rows<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, group: El<'a>
         shell.set_top_bar_controls(next);
         *dirty = true;
     }
-    group.child(row_divider()).child(r_bar)
+    group.child(r_bar)
     }
 }
 
@@ -1709,46 +977,10 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
     let song_colours = pref_bool(&shell.settings, &["appearance", "songColours"], true);
     let amb = shell.settings.animated_backgrounds;
 
-    let (c_sq, f_sq) = bento_toggle_card(
-        ui,
-        id("ap-square"),
-        "album",
-        "Square player",
-        if sq { "16px cover card" } else { "Edge dissolve" },
-        sq,
-        BentoMotif::Blocks,
-        MOTIF_SLATE,
-    );
-    let (c_blur, f_blur) = bento_toggle_card(
-        ui,
-        id("ap-blur"),
-        "expand",
-        "Blur",
-        if blur { "Frosted glass (18px)" } else { "Solid matte" },
-        blur,
-        BentoMotif::Arcs,
-        MOTIF_SAGE,
-    );
-    let (c_anim, f_anim) = bento_toggle_card(
-        ui,
-        id("ap-anim"),
-        "play",
-        "Animations",
-        if anim { "Springs & motion" } else { "Reduced motion" },
-        anim,
-        BentoMotif::Pills,
-        MOTIF_PLUM,
-    );
-    let (c_amb, f_amb) = bento_toggle_card(
-        ui,
-        id("ap-amb"),
-        "sparkles",
-        "Ambient backdrop",
-        if amb { "Animated wash" } else { "Static backdrop" },
-        amb,
-        BentoMotif::Grid,
-        MOTIF_AMBER,
-    );
+    let (c_sq, f_sq) = switch_row(ui, id("ap-square"), "album", "Square player", if sq { "The cover as a card" } else { "The cover fills its side" }, sq);
+    let (c_blur, f_blur) = switch_row(ui, id("ap-blur"), "expand", "Blur", if blur { "Frosted glass" } else { "Plain colour" }, blur);
+    let (c_anim, f_anim) = switch_row(ui, id("ap-anim"), "play", "Animations", if anim { "Everything moves" } else { "As little as possible" }, anim);
+    let (c_amb, f_amb) = switch_row(ui, id("ap-amb"), "sparkles", "Ambient backdrop", if amb { "The light drifts" } else { "The light stays put" }, amb);
 
     let (r_sc, f_sc) = toggle_row(ui, id("ap-sc"), Some("album"), "Colours from the playing song", song_colours);
     let (r_rad, rad_changed) = slider_row(ui, id("ap-rad"), "Cover rounding", format!("{} px", cover_r.round() as i32), cover_r, 0.0, 24.0, 2.0);
@@ -1793,16 +1025,12 @@ fn render_appearance<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El
 
     col()
         .w_full()
-        .child(page_title("Customisation"))
+        .child(page_title("Look"))
         .child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(bento_row(shell.phone, c_sq, c_blur))
-                .child(bento_row(shell.phone, c_anim, c_amb)),
+            rows(shell.phone, vec![c_sq, c_blur, c_anim, c_amb]),
         )
         .child(section_title("Fine-tuning"))
-        .child(card_group().child(r_sc).child(row_divider()).child(r_rad).child(row_divider()).child(r_bq).child(row_divider()).child(r_eb).child(row_divider()).child(r_hero))
+        .child(card_group().child(r_sc).child(r_rad).child(r_bq).child(r_eb).child(r_hero))
         .child(section_title("Home page"))
         .child(home_card(shell, ui, dirty))
         .child(section_title("Font"))
@@ -1839,16 +1067,13 @@ fn home_card<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
             set_pref(&mut shell.settings, &["home", "hidden"], json!(layout.hidden));
             *dirty = true;
         }
-        let arrow = |ui: &mut Ui, me: Id, glyph: &'static str, on: bool| {
-            let lit = if on { hover(ui, me) } else { 0.0 };
-            row().id(me).size(30.0, 30.0).radius(15.0).center().no_shrink().bg(Color::WHITE.with_alpha(0.1 * lit)).opacity(if on { 1.0 } else { 0.25 }).child(icon(glyph, 14.0, TEXT_SECONDARY))
-        };
-        let line = row().w_full().h(46.0).px(20.0).gap(4.0).align_center()
-            .child(text(*name, bold(13.5, if shown { TEXT } else { TEXT_SECONDARY })).grow(1.0).min_w(0.0))
-            .child(arrow(ui, up, "up", i > 0))
-            .child(arrow(ui, down, "down", i + 1 < slots.len()))
-            .child(action_pill(ui, show, if shown { "Hide" } else { "Show" }, false, false));
-        card = card.child(row_divider()).child(line);
+        let steps = row().gap(2.0).no_shrink()
+            .child(step_button(ui, up, "up", i > 0))
+            .child(step_button(ui, down, "down", i + 1 < slots.len()))
+            .child(toggle_switch(ui, show, shown).id(show).margin(0.0, 0.0, 0.0, 8.0));
+        let line = row().w_full().h(58.0).no_shrink().child(text(*name, bold(16.0, if shown { TEXT } else { TEXT_SECONDARY })).grow(1.0).min_w(0.0)).child(steps)
+            .child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(LINE));
+        card = card.child(line);
     }
     if let Some((from, to)) = moved {
         let mut order: Vec<&str> = slots.iter().map(|(key, _)| *key).collect();
@@ -1857,6 +1082,11 @@ fn home_card<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         *dirty = true;
     }
     card
+}
+
+// moves a row up or down, faint when there's nowhere left to go
+fn step_button<'a>(ui: &mut Ui, me: Id, glyph: &'static str, on: bool) -> El<'a> {
+    icon_button(ui, me, glyph, (18.0, 18.0), 40.0, 0.76).opacity(if on { 1.0 } else { 0.25 })
 }
 
 // the app's own letters, or a font file of someone's own
@@ -1869,16 +1099,12 @@ fn font_card<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
         *dirty = true;
     }
     let name = pref_str(&shell.settings, &["appearance", "font", "name"], "").to_string();
-    let mut buttons = row().gap(8.0).no_shrink();
+    let mut buttons = row().gap(8.0).margin(12.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("ap-font"), "Choose a font", false, false));
     if !name.is_empty() {
         buttons = buttons.child(action_pill(ui, id("ap-font-back"), "Use Hummoth's", false, false));
     }
-    let shown = if name.is_empty() { text("Inter", bold(16.0, TEXT)) } else { text_raw(name, bold(16.0, TEXT).lines(1)) };
-    card_group().child(
-        row().w_full().px(20.0).py(14.0).gap(12.0).align_center()
-            .child(col().grow(1.0).min_w(0.0).gap(3.0).child(shown).child(text("Any .ttf or .otf file works.", font(12.5, TEXT_SECONDARY))))
-            .child(buttons.child(action_pill(ui, id("ap-font"), "Choose a font", false, false))),
-    )
+    let shown = if name.is_empty() { text("Figtree and Unbounded", bold(16.0, TEXT)) } else { text_raw(name, bold(16.0, TEXT).lines(1)) };
+    col().w_full().margin(8.0, 0.0, 0.0, 0.0).child(shown).child(text("Any .ttf or .otf file works.", font(14.5, TEXT_SECONDARY))).child(buttons)
 }
 
 // the app's language: the computer's own, or english, korean, spanish, french, portuguese whatever the computer uses
@@ -1893,79 +1119,36 @@ fn language_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> 
     ];
     let current = super::settings_prefs::language(&shell.settings).to_string();
 
-    // horizontally scrollable row of language pills with visible scrollbar
-    let mut strip = row()
-        .id(id("bh-lang-strip"))
-        .gap(8.0)
-        .scroll_x(id("bh-lang-strip"))
-        .no_shrink();
-
-    for (idx, (value, label)) in opts.into_iter().enumerate() {
-        let me = id_at("bh-lang", idx);
-        let on = value == current;
-        if ui.clicked(me) && !on {
-            set_pref(&mut shell.settings, &["behavior", "language"], json!(value));
-            crate::i18n::set_choice(value);
-            // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
-            if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
-                let pick = shell.lyrics_source.map_or(crate::backend::LyricsPick::Usual, crate::backend::LyricsPick::Provider);
-                shell.backend.lyrics(song, pick);
-            }
-            *dirty = true;
+    let now = opts.iter().position(|(value, _)| *value == current);
+    let (line, picked) = choice_row(ui, "bh-lang", "Language", None, &opts.map(|(_, label)| label), now);
+    if let Some(i) = picked {
+        set_pref(&mut shell.settings, &["behavior", "language"], json!(opts[i].0));
+        crate::i18n::set_choice(opts[i].0);
+        // korean lyrics drop their romanised line in korean, so the song playing now loads its lyrics again
+        if let (Some(song), super::LyricsState::Found(_)) = (shell.current.clone(), &shell.lyrics) {
+            let pick = shell.lyrics_source.map_or(crate::backend::LyricsPick::Usual, crate::backend::LyricsPick::Provider);
+            shell.backend.lyrics(song, pick);
         }
-        strip = strip.child(action_pill(ui, me, label, false, on));
+        *dirty = true;
     }
-
-    // horizontal scrollbar track at bottom (visual indicator)
-    let scrollbar_track = div()
-        .id(id("bh-lang-scrollbar-track"))
-        .absolute(Some(0.0), None, Some(0.0), None)
-        .h(3.0)
-        .radius(1.5)
-        .bg(Color::WHITE.with_alpha(0.12));
-
-    // scrollbar thumb indicator (visual only - shows scrollable area)
-    let scrollbar_thumb = div()
-        .id(id("bh-lang-scrollbar-thumb"))
-        .absolute(Some(0.0), None, Some(0.0), None)
-        .h(3.0)
-        .radius(1.5)
-        .bg(Color::WHITE.with_alpha(0.4))
-        .w_pct(0.25);  // thumb covers ~25% indicating scrollable content
-
-    let scrollbar = div()
-        .id(id("bh-lang-scrollbar"))
-        .absolute(Some(0.0), None, Some(0.0), None)
-        .h(3.0)
-        .child(scrollbar_track)
-        .child(scrollbar_thumb);
-
-    let copy = text("Language", bold(14.0, TEXT)).wrap();
-    let pills_container = div().w_full().h(48.0).clip().child(strip).child(scrollbar);
-
-    col().w_full().px(14.0).py(10.0).gap(6.0).child(copy).child(pills_container)
+    line
 }
 
-// three pills for how sharp blurs are, with a line under saying what the picked one costs
+// how sharp blurs are, with a line saying what the picked one costs
 fn blur_quality_row<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let opts = [(BlurQuality::UltraLow, "ultraLow", "Ultra low"), (BlurQuality::Low, "low", "Low"), (BlurQuality::High, "high", "High")];
+    const KINDS: [(BlurQuality, &str); 3] = [(BlurQuality::UltraLow, "ultraLow"), (BlurQuality::Low, "low"), (BlurQuality::High, "high")];
     let current = blur_quality(&shell.settings);
-    let mut pills = row().gap(6.0);
-    for (idx, (quality, value, label)) in opts.into_iter().enumerate() {
-        let me = id_at("ap-bq", idx);
-        if ui.clicked(me) && quality != current {
-            set_pref(&mut shell.settings, &["appearance", "blurQuality"], json!(value));
-            *dirty = true;
-        }
-        pills = pills.child(action_pill(ui, me, label, false, quality == current));
-    }
     let note = match current {
         BlurQuality::UltraLow => "Lightest, for older computers",
         BlurQuality::Low => "Balanced look and speed",
         BlurQuality::High => "Smoothest, uses more of the GPU",
     };
-    let copy = col().grow(1.0).min_w(0.0).gap(3.0).child(text("Blur quality", bold(14.0, TEXT))).child(text(note, font(12.5, TEXT_SECONDARY)));
-    row().w_full().min_h(52.0).px(14.0).py(10.0).gap(13.0).child(light_badge("sparkles")).child(copy).child(pills)
+    let (line, picked) = choice_row(ui, "ap-bq", "Blur quality", Some(note), &["Ultra low", "Low", "High"], KINDS.iter().position(|(q, _)| *q == current));
+    if let Some(i) = picked {
+        set_pref(&mut shell.settings, &["appearance", "blurQuality"], json!(KINDS[i].1));
+        *dirty = true;
+    }
+    line
 }
 
 // storage
@@ -1981,42 +1164,16 @@ fn render_storage<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.backend.import_user_data();
     }
     let st = shell.storage;
-    let stat_box = |label: &'static str, value: String| {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .p(16.0)
-            .radius(22.0)
-            .bg(CARD_BG)
-            .gap(4.0)
-            .child(text(label, font(12.0, TEXT_SECONDARY)))
-            .child(text(value, bold(20.0, TEXT)))
-    };
-
-    let stats_row = row()
-        .w_full()
-        .gap(10.0)
-        .child(stat_box("Library DB", format_bytes(st.library_bytes)))
-        .child(stat_box("Local Audio", format_bytes(st.local_bytes)))
-        .child(stat_box("Playlist Covers", format_bytes(st.covers_bytes)));
-
-    col()
-        .w_full()
-        .child(page_title("Storage"))
-        .child(stats_row)
-        .child(section_title("Maintenance & Backups"))
-        .child(
-            card_group().pad(14.0, 14.0, 14.0, 14.0).gap(10.0).child(
-                row()
-                    .w_full()
-                    .wrap()
-                    .gap(10.0)
-                    .child(action_pill(ui, id("st-clear"), "Clear Cache", false, false))
-                    .child(action_pill(ui, id("st-export"), "Export Backup (.json)", false, false))
-                    .child(action_pill(ui, id("st-import"), "Import Backup (.json)", false, false)),
-            ),
-        )
-        .child(super::backups::section(shell, ui))
+    let kept: [(&'static str, &'static str, u64); 3] = [("library", "Library", st.library_bytes), ("music", "Songs from this device", st.local_bytes), ("album", "Playlist covers", st.covers_bytes)];
+    let mut list = card_group();
+    for (i, (glyph, name, bytes)) in kept.into_iter().enumerate() {
+        list = list.child(list_row(ui, id_at("st-kept", i), Some(glyph), name, None, Some(text(format_bytes(bytes), font(15.5, TEXT_SECONDARY)))));
+    }
+    let does = card_group()
+        .child(list_row(ui, id("st-clear"), Some("trash"), "Clear the cache", Some(crate::i18n::tr_str("Covers and pages load again when you open them.").into()), None))
+        .child(list_row(ui, id("st-export"), Some("share"), "Save a copy of everything", Some(crate::i18n::tr_str("Your library, playlists and settings in one file.").into()), None))
+        .child(list_row(ui, id("st-import"), Some("download"), "Bring a copy back", None, None));
+    col().w_full().child(page_title("Storage and backups")).child(list).child(section_title("Looking after it")).child(does).child(super::backups::section(shell, ui))
 }
 
 // local music
@@ -2055,28 +1212,17 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
 
     let mut list = card_group();
     if shell.settings.shared_folders.is_empty() {
-        list = list.child(text("No folders added — songs are played straight from disk without copying", font(13.0, TEXT_SECONDARY)).p(14.0));
+        list = list.child(text("No folders yet. Songs play straight from the disk, nothing is copied.", font(15.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 0.0));
     } else {
         for (idx, folder) in shell.settings.shared_folders.iter().enumerate() {
-            if idx > 0 {
-                list = list.child(row_divider());
-            }
-            list = list.child(
-                row()
-                    .w_full()
-                    .px(14.0)
-                    .py(10.0)
-                    .gap(10.0)
-                    .child(light_badge("folder"))
-                    .child(text(folder.clone(), font(13.0, TEXT).lines(1)).grow(1.0).min_w(0.0))
-                    .child(action_pill(ui, id_at("loc-rm", idx), "Remove", true, false)),
-            );
+            let remove = action_pill(ui, id_at("loc-rm", idx), "Remove", true, false);
+            list = list.child(list_row(ui, id_at("loc-folder", idx), Some("folder"), folder.clone(), None, Some(remove)));
         }
     }
 
     let mut out = col()
         .w_full()
-        .child(page_title("Local music"))
+        .child(page_title("Music folders"))
         .child(
             row()
                 .w_full()
@@ -2085,7 +1231,7 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
                 .margin(0.0, 0.0, 14.0, 0.0)
                 .child_if(!crate::system::MOBILE, || action_pill(ui, id("loc-add"), "Add folder", false, true))
                 .child(action_pill(ui, id("loc-files"), "Import songs", false, crate::system::MOBILE))
-                .child_if(!crate::system::MOBILE, || action_pill(ui, id("loc-scan-os"), "Scan whole OS", false, false))
+                .child_if(!crate::system::MOBILE, || action_pill(ui, id("loc-scan-os"), "Look everywhere", false, false))
                 .child(action_pill(ui, id("loc-rescan"), "Rescan now", false, false)),
         )
         .child_if(!crate::system::MOBILE, || section_title("Watched folders"))
@@ -2094,31 +1240,13 @@ fn render_local<'a>(shell: &mut Shell, ui: &mut Ui, _dirty: &mut bool) -> El<'a>
     if !shell.settings.local_files.is_empty() {
         let mut files = card_group();
         for (idx, file) in shell.settings.local_files.iter().enumerate() {
-            if idx > 0 {
-                files = files.child(row_divider());
-            }
             let name = std::path::Path::new(file)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(file.as_str())
                 .to_string();
-            files = files.child(
-                row()
-                    .w_full()
-                    .px(14.0)
-                    .py(10.0)
-                    .gap(10.0)
-                    .child(light_badge("music"))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(text(name, font(13.0, TEXT).lines(1)))
-                            .child(text(file.clone(), font(11.0, TEXT_SECONDARY).lines(1))),
-                    )
-                    .child(action_pill(ui, id_at("loc-file-rm", idx), "Remove", true, false)),
-            );
+            let remove = action_pill(ui, id_at("loc-file-rm", idx), "Remove", true, false);
+            files = files.child(list_row(ui, id_at("loc-file", idx), Some("music"), name, None, Some(remove)));
         }
         out = out.child(section_title("Imported files")).child(files);
     }
@@ -2159,32 +1287,12 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
     let providers = shell.settings.provider_metas();
     let mut prov_group = card_group();
     for (idx, p) in providers.iter().enumerate() {
-        if idx > 0 {
-            prov_group = prov_group.child(row_divider());
-        }
-        let btn = |ui: &mut Ui, me: Id, sym: &'static str, disabled: bool| {
-            let h = if disabled { 0.0 } else { hover(ui, me) };
-            row()
-                .id(me)
-                .size(28.0, 28.0)
-                .radius(8.0)
-                .center()
-                .bg(Color::WHITE.with_alpha(if disabled { 0.03 } else { 0.08 + 0.08 * h }))
-                .child(text(sym, bold(13.0, Color::WHITE.with_alpha(if disabled { 0.25 } else { 0.9 }))))
-        };
-        let info = col().grow(1.0).min_w(0.0).child(text(format!("{}. {}", idx + 1, p.display_name), bold(13.5, TEXT)));
-        let tog_id = id_at("prov-tog", idx);
-        prov_group = prov_group.child(
-            row()
-                .w_full()
-                .px(14.0)
-                .py(9.0)
-                .gap(8.0)
-                .child(info)
-                .child(btn(ui, id_at("prov-up", idx), "↑", idx == 0))
-                .child(btn(ui, id_at("prov-dn", idx), "↓", idx + 1 >= providers.len()))
-                .child(div().id(tog_id).child(toggle_switch(ui, tog_id, p.enabled))),
-        );
+        let tog = id_at("prov-tog", idx);
+        let steps = row().gap(2.0).no_shrink()
+            .child(step_button(ui, id_at("prov-up", idx), "up", idx > 0))
+            .child(step_button(ui, id_at("prov-dn", idx), "down", idx + 1 < providers.len()))
+            .child(toggle_switch(ui, tog, p.enabled).id(tog).margin(0.0, 0.0, 0.0, 8.0));
+        prov_group = prov_group.child(row().w_full().h(58.0).no_shrink().child(text(format!("{}. {}", idx + 1, p.display_name), bold(16.0, TEXT)).grow(1.0).min_w(0.0)).child(steps).child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(LINE)));
     }
 
     // the phone's override lyrics sorting, off lets the source with the most features win and on lets this order decide
@@ -2215,8 +1323,7 @@ fn render_advanced<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_d
         .child(
             card_group()
                 .child(r_toast)
-                .child(row_divider())
-                .child(row().p(12.0).child(action_pill(ui, id("adv-reset"), "Reset all Settings to Default", true, false))),
+                .child(row().margin(16.0, 0.0, 0.0, 0.0).child(action_pill(ui, id("adv-reset"), "Put every setting back", true, false))),
         )
         .child(updates)
         .child(section_title("About"))
@@ -2229,25 +1336,17 @@ const MOCHY_DESKTOP_URL: &str = "https://github.com/ryukeicii/Mochy-Desktop";
 // hummoth is a changed copy of mochy, and the gpl and the people who made it both ask that this stays easy to find
 fn about_card<'a>(ui: &mut Ui) -> El<'a> {
     let links = [("about-mochy", "Mochy Music", MOCHY_URL), ("about-mochy-desktop", "Mochy Desktop", MOCHY_DESKTOP_URL), ("about-source", "Hummoth's code", super::integrations::GITHUB_URL)];
-    let mut pills = row().gap(8.0).wrap();
+    let mut list = col().w_full()
+        .child(text("Hummoth is built on Mochy", bold(16.0, TEXT)).margin(10.0, 0.0, 4.0, 0.0))
+        .child(text("It's a changed version of Mochy Desktop, which comes from Mochy Music by realidkroo. Both are free software under the GPL-3.0 license, and so is Hummoth. Thank you to everyone who made them.", font(15.0, TEXT_SECONDARY)))
+        .child(div().h(10.0));
     for (key, label, url) in links {
         if ui.clicked(id(key)) {
             let _ = mochy_core::integrations::open_in_browser(url);
         }
-        pills = pills.child(action_pill(ui, id(key), label, false, false));
+        list = list.child(list_row(ui, id(key), Some("link"), label, None, None));
     }
-    card_group().child(
-        col()
-            .w_full()
-            .p(14.0)
-            .gap(12.0)
-            .child(text("Hummoth is built on Mochy", bold(14.0, TEXT)))
-            .child(text(
-                "It's a changed version of Mochy Desktop, which comes from Mochy Music by realidkroo. Both are free software under the GPL-3.0 license, and so is Hummoth. Thank you to everyone who made them.",
-                font(12.5, TEXT_SECONDARY),
-            ))
-            .child(pills),
-    )
+    list
 }
 
 // experimental
@@ -2258,21 +1357,6 @@ fn render_experimental<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         shell.launch_onboarding();
     }
 
-    let row_el = row()
-        .w_full()
-        .min_h(56.0)
-        .px(14.0)
-        .py(10.0)
-        .gap(13.0)
-        .radius(20.0)
-        .align_center()
-        .child(light_badge("hummoth"))
-        .child(text("First-user onboarding", bold(14.0, TEXT)).grow(1.0).min_w(0.0))
-        .child(action_pill(ui, id("exp-onboarding"), "Launch", false, true));
-
-    col()
-        .w_full()
-        .child(page_title("Experimental"))
-        .child(section_title("Onboarding"))
-        .child(card_group().child(row_el))
+    let welcome = list_row(ui, id("exp-onboarding"), Some("hummoth"), "See the welcome again", Some(crate::i18n::tr_str("The first steps, from the start. Nothing is lost.").into()), None);
+    col().w_full().child(page_title("Experimental")).child(welcome)
 }

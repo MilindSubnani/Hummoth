@@ -1,6 +1,6 @@
 // the phone's TransitionPicture, two songs as rounded bars in a bow tie with the old one narrowing into the crossing while the next opens out of it
 
-use crate::gfx::{Color, Rect};
+use crate::gfx::Rect;
 use crate::ui::{paint, sub, Curve, El, Id, Painter, Ui};
 
 // overlap is how much of the width the blend takes (0 for gapless), and active lets a soft light drift along the songs
@@ -32,6 +32,7 @@ fn draw(p: &mut Painter<'_>, r: Rect, span: f32, on: f32, time: f32) {
     let sweep = left + (((time * 0.16) % 1.0) * 1.3 - 0.15) * wide;
     let sweep_w = wide * 0.08;
 
+    let look = super::moth::colours(p.scene);
     let step = 4.5;
     let bar_w = 1.8;
     let count = ((wide - step) / step) as i32;
@@ -46,19 +47,13 @@ fn draw(p: &mut Painter<'_>, r: Rect, span: f32, on: f32, time: f32) {
         let edge = smooth((u / 0.08).clamp(0.0, 1.0)) * smooth(((1.0 - u) / 0.08).clamp(0.0, 1.0));
         let reach = (half * open * loud * (1.0 + 0.14 * near)).max(0.8);
         let alpha = ((0.22 + 0.5 * open) * edge + 0.35 * near).min(1.0);
-        p.scene.fill(Rect::new(x - bar_w * 0.5, cy - reach, bar_w, reach * 2.0), bar_w * 0.5, Color::WHITE.with_alpha(alpha));
+        p.scene.fill(Rect::new(x - bar_w * 0.5, cy - reach, bar_w, reach * 2.0), bar_w * 0.5, if x < mid { look.figure } else { look.second }.with_alpha(alpha));
     }
 
-    // the volume as two smooth lines crossing in the middle, drawn as a run of small dots
-    let alpha = 0.5 + 0.3 * on;
-    let mut x = left;
-    while x <= right {
-        let o = opening(x);
-        for sign in [1.0f32, -1.0] {
-            let y = cy - sign * half * o;
-            p.scene.fill(Rect::new(x - 0.9, y - 0.9, 1.8, 1.8), 0.9, Color::WHITE.with_alpha(alpha));
-        }
-        x += 1.2;
+    // the volume as two smooth lines crossing in the middle
+    for (sign, ink) in [(1.0f32, look.figure), (-1.0, look.second)] {
+        let line: Vec<(f32, f32)> = (0..=60).map(|k| left + wide * k as f32 / 60.0).map(|x| (x, cy - sign * half * opening(x))).collect();
+        p.scene.path(&line, 1.6, ink.with_alpha(0.7 + 0.3 * on));
     }
 }
 

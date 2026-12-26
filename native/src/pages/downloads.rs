@@ -1,9 +1,10 @@
+// songs kept on this device: what's coming down now, whole playlists, and everything that plays without internet
+
 use crate::downloads::{offline_song, supported, Download, DownloadPlaylist, Status};
-use crate::gfx::Color;
 use crate::i18n::tr_str;
-use crate::theme::{bold, font, ACCENT, SURFACE, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, icon, id, image, row, text, El, Id, Ui};
-use crate::widgets::hover;
+use crate::theme::{bold, font, title, ACCENT, LIFT, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, image, row, text, text_raw, El, Id, Ui};
+use crate::widgets::{bounce, hover, icon_button, line, page_top};
 use mochy_core::youtube::models::SongItem;
 use std::collections::HashMap;
 
@@ -19,13 +20,19 @@ pub(crate) enum Action {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &[Download], playlists: &[DownloadPlaylist], left: f32, right: f32, viewport: (f32, f32)) -> (El<'a>, Option<Action>) {
-    let mut page = col().scroll_y(id("downloads-scroll")).w_full().h_full()
-        .pad(96.0, right, 128.0, left).gap(12.0)
-        .child(text("Downloads", bold(44.0, TEXT).tracking(-0.05)));
-    if downloads.is_empty() && playlists.is_empty() {
-        page = page.child(text("Downloaded songs are available here without internet.", font(14.0, TEXT_SECONDARY)));
-    }
+pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &[Download], playlists: &[DownloadPlaylist], frame: &super::shelves::Frame, viewport: (f32, f32)) -> (El<'a>, Option<Action>) {
+    let wide = viewport.0 >= 600.0;
+    let ready_count = downloads.iter().filter(|track| matches!(track.status, Status::Ready { .. })).count();
+    let lead = if downloads.is_empty() && playlists.is_empty() {
+        tr_str("Downloaded songs are available here without internet.").to_string()
+    } else {
+        crate::i18n::tr(format!("{} without internet.", super::local::count_label(ready_count, "song plays here", "songs play here")).into()).into_owned()
+    };
+    let mut page = col().scroll_y(id("downloads-scroll")).no_scrollbar().w_full().h_full()
+        .pad(frame.top, frame.gutter, frame.bottom, frame.content_x)
+        .child(page_top(ui, id("tab-back"), Vec::new()))
+        .child(text("Downloads", title(if wide { 38.0 } else { 31.0 }, TEXT)))
+        .child(text(lead, font(16.0, TEXT_SECONDARY)).margin(6.0, 0.0, 14.0, 0.0));
     let mut action = None;
     let ready = downloads.iter().filter(|track| matches!(track.status, Status::Ready { .. }));
     let missing_lyrics = ready.clone().any(|track| !track.has_lyrics);
@@ -33,7 +40,7 @@ pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &
     let retry_lyrics = id("downloads-retry-lyrics");
     let save_covers = id("downloads-save-covers");
     if missing_lyrics || missing_covers {
-        page = page.child(row().gap(8.0).wrap()
+        page = page.child(row().gap(8.0).wrap().margin(4.0, 0.0, 14.0, 0.0)
             .child_if(missing_lyrics, || button(ui, retry_lyrics, "Retry missing lyrics"))
             .child_if(missing_covers, || button(ui, save_covers, "Save missing covers")));
         if missing_lyrics && ui.clicked(retry_lyrics) {
@@ -59,28 +66,28 @@ pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &
         let retry = id(&format!("download-retry-{}", song.id));
         let retry_lyric = id(&format!("download-retry-lyrics-{}", song.id));
         let import_lyric = id(&format!("download-import-lyrics-{}", song.id));
-        let can_import = !crate::system::MOBILE && left + right + 590.0 <= viewport.0;
-        let mut details = col().min_w(0.0).grow(1.0).gap(5.0)
-            .child(text(song.title.clone(), bold(15.0, TEXT).lines(1)))
-            .child(text(song.artist_names(), font(12.0, TEXT_SECONDARY).lines(1)));
+        let can_import = !crate::system::MOBILE && frame.width >= 640.0;
+        let mut details = col().min_w(0.0).grow(1.0)
+            .child(text_raw(song.title.clone(), bold(16.0, TEXT).lines(1)))
+            .child(text_raw(song.artist_names(), font(14.5, TEXT_SECONDARY).lines(1)));
         let remove_label = match &download.status {
             Status::Downloading { bytes, total } => {
                 let progress = if *bytes > 0 && *total == Some(*bytes) {
                     tr_str("Finishing download…").into()
                 } else if let Some(total) = total.filter(|total| *total > 0) {
                     let fraction = (*bytes as f64 / total as f64).clamp(0.0, 1.0) as f32;
-                    details = details.child(div().w_full().h(4.0).radius(2.0).clip()
-                        .bg(Color::WHITE.with_alpha(0.15)).child(div().w_pct(fraction).h_full().bg(ACCENT)));
+                    details = details.child(div().w_full().h(2.0).margin(8.0, 0.0, 6.0, 0.0)
+                        .bg(LINE).child(div().w_pct(fraction).h_full().bg(ACCENT)));
                     format!("{} · {:.0}% · {} / {}", tr_str("Downloading"), (fraction * 100.0).floor(), size(*bytes), size(total))
                 } else {
                     format!("{} · {}", tr_str("Downloading"), size(*bytes))
                 };
-                details = details.child(text(progress, font(12.0, TEXT_SECONDARY)));
+                details = details.child(text(progress, font(14.0, TEXT_SECONDARY)));
                 "Cancel"
             }
             Status::Ready { bytes } => {
                 let lyrics = if download.has_lyrics { "Lyrics saved" } else { "Lyrics unavailable offline" };
-                details = details.child(text(format!("{} · {} · {}", tr_str("Available offline"), size(*bytes), tr_str(lyrics)), font(12.0, TEXT_SECONDARY)));
+                details = details.child(text(format!("{} · {} · {}", tr_str("Available offline"), size(*bytes), tr_str(lyrics)), font(14.0, TEXT_SECONDARY)));
                 if ui.clicked(play) {
                     let songs: Vec<_> = downloads.iter().filter_map(offline_song).collect();
                     if let Some(index) = songs.iter().position(|item| item.id == song.id) {
@@ -96,8 +103,8 @@ pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &
                 "Remove"
             }
             Status::Failed(message) => {
-                details = details.child(text(tr_str("Download failed"), bold(12.0, TEXT)))
-                    .child(text(crate::i18n::tr_exact(message).unwrap_or(message).to_string(), font(12.0, TEXT_SECONDARY)));
+                details = details.child(text(tr_str("Download failed"), bold(14.0, TEXT)))
+                    .child(text(crate::i18n::tr_exact(message).unwrap_or(message).to_string(), font(14.0, TEXT_SECONDARY)));
                 if ui.clicked(retry) {
                     action = Some(Action::Retry(song.clone()));
                 }
@@ -107,20 +114,22 @@ pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &
         if ui.clicked(remove) {
             action = Some(Action::Remove { id: song.id.clone(), cancel: matches!(download.status, Status::Downloading { .. }) });
         }
-        let mut actions = row().align_center().gap(8.0).no_shrink();
+        // tapping the row plays it, and only what's left to do gets a button
+        let mut actions = row().gap(6.0).no_shrink();
         match download.status {
-            Status::Ready { .. } => actions = actions.child(button(ui, play, "Play"))
-                .child_if(!download.has_lyrics, || button(ui, retry_lyric, "Retry lyrics"))
-                .child_if(can_import, || button(ui, import_lyric, "Import lyrics")),
+            Status::Ready { .. } => actions = actions
+                .child_if(wide && !download.has_lyrics, || button(ui, retry_lyric, "Find lyrics"))
+                .child_if(wide && can_import, || button(ui, import_lyric, "Import lyrics")),
             Status::Failed(_) => actions = actions.child(button(ui, retry, "Try again")),
             Status::Downloading { .. } => {}
         }
+        let away = icon_button(ui, remove, if remove_label == "Cancel" { "close" } else { "trash" }, (20.0, 20.0), 44.0, 0.76).margin(0.0, -11.0, 0.0, 0.0);
         let visible = ui.rect(art_id).map_or(index < 8, |rect| rect.bottom() > 0.0 && rect.y < viewport.1);
-        let art = cover(covers, if visible { download.cover_file.as_deref() } else { None }, "download", 44.0).id(art_id);
-        page = page.child(row().w_full().align_center().gap(12.0).px(14.0).py(12.0)
-            .radius(14.0).bg(SURFACE)
-            .child(art).child(details)
-            .child(actions.child(button(ui, remove, remove_label))));
+        let art = cover(covers, if visible { download.cover_file.as_deref() } else { None }, "download", 52.0).id(art_id);
+        let lit = hover(ui, play);
+        page = page.child(row().id(play).w_full().no_shrink().min_h(76.0).py(8.0).gap(15.0)
+            .child(div().absolute(Some(2.0), Some(-10.0), Some(2.0), Some(-10.0)).radius(12.0).bg(TEXT.with_alpha(0.04 * lit)))
+            .child(art).child(details).child(actions.child(away)));
     }
     (page, action)
 }
@@ -161,21 +170,22 @@ fn playlist_view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, playlist: &Dow
     } else {
         None
     };
-    let title = col().min_w(0.0).grow(1.0).gap(5.0)
-        .child(text(playlist.title.clone(), bold(15.0, TEXT).lines(1)))
-        .child(text(status, font(12.0, TEXT_SECONDARY)));
-    let card = col().w_full().gap(10.0).px(14.0).py(12.0).radius(14.0).bg(SURFACE)
-        .child(row().align_center().gap(12.0).child(cover(covers, playlist.cover_file.as_deref(), "playlistPlay", 56.0)).child(title))
+    let words = col().min_w(0.0).grow(1.0)
+        .child(text_raw(playlist.title.clone(), bold(16.0, TEXT).lines(1)))
+        .child(text(status, font(14.0, TEXT_SECONDARY)));
+    let card = col().w_full().no_shrink().gap(10.0).py(12.0)
+        .child(row().gap(15.0).child(cover(covers, playlist.cover_file.as_deref(), "playlistPlay", 72.0)).child(words))
         .child(row().gap(8.0).wrap()
             .child_if(ready > 0, || button(ui, play, if ready == total { "Play playlist" } else { "Play downloaded songs" }))
-            .child_if(missing > 0, || button(ui, retry, "Retry missing songs"))
-            .child(button(ui, ungroup, "Ungroup playlist")));
+            .child_if(missing > 0, || button(ui, retry, "Get the missing songs"))
+            .child(button(ui, ungroup, "Ungroup playlist")))
+        .child(line().margin(8.0, 0.0, 0.0, 0.0));
     (card, action)
 }
 
 fn cover<'a>(covers: &mut super::Covers<'_>, file: Option<&str>, fallback: &'static str, size: f32) -> El<'a> {
     let art = file.and_then(|file| covers.get(file, size, size));
-    div().size(size, size).no_shrink().radius(crate::theme::cover_corner(8.0)).clip().center().bg(Color::WHITE.with_alpha(0.06))
+    div().size(size, size).no_shrink().radius(crate::theme::cover_corner(8.0)).clip().center().bg(LIFT)
         .child(match art {
             Some(art) => image(art).size(size, size),
             None => icon(fallback, 20.0, TEXT_SECONDARY),
@@ -183,9 +193,8 @@ fn cover<'a>(covers: &mut super::Covers<'_>, file: Option<&str>, fallback: &'sta
 }
 
 pub(crate) fn button<'a>(ui: &mut Ui, key: Id, label: &'static str) -> El<'a> {
-    let glow = hover(ui, key);
-    row().id(key).center().px(12.0).py(8.0).radius(9.0).no_shrink()
-        .bg(Color::WHITE.with_alpha(0.08 + 0.10 * glow)).child(text(label, bold(12.0, TEXT)))
+    let (glow, press) = (hover(ui, key), bounce(ui, key, 1.0, 0.95));
+    row().id(key).h(42.0).px(18.0).radius(21.0).center().no_shrink().bg(LIFT.with_alpha(LIFT.a + 0.07 * glow)).scale(press).child(text(label, bold(15.0, TEXT)))
 }
 
 fn size(bytes: u64) -> String {

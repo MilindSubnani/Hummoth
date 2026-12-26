@@ -1,44 +1,34 @@
-// the first run onboarding, a splash with the hummoth, the phone sync modal, the importer, the profile creator and the welcome swipe
+// the first run, a few steps with nothing to get wrong: hello, a name and a face, where the music lives, an android phone to bring it from, and off you go
 
-use super::profiles::{id_card, load_avatar_file, IdCardProps};
-use super::settings_prefs::{
-    animations_enabled, ensure_profile_card_meta, profile_avatar_path, profile_card_number, profile_joined_label, profile_name, set_pref,
-};
-use super::Shell;
-use crate::gfx::{Color, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
-use crate::theme::{bold, font, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, damped_step, div, icon, id, id_at, image, paint, row, text, Curve, El, Painter, Ui};
-use crate::widgets::{bounce, hover, text_field, toggle_switch, TextFieldOpts};
-use resvg::{tiny_skia, usvg};
+use super::profiles::load_avatar_file;
+use super::settings::action_pill;
+use super::settings_prefs::{animations_enabled, ensure_profile_card_meta, profile_avatar_path, profile_name, set_pref};
+use super::{faces, moth, Shell};
+use crate::gfx::{Align, Color, Gpu, ImageId, Rect, Renderer, Scene, TextSystem};
+use crate::theme::{bold, font, title, ACCENT, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, icon, id, id_at, image, row, text, text_raw, Curve, El, Ui};
+use crate::widgets::{bounce, go, heading, hover, list_row, named, text_field, toggle_switch, TextFieldOpts};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-const CARD_BG: Color = Color::hex(0x242426);
-const CARD_HOVER: Color = Color::hex(0x2e2e32);
-const MODAL_BG: Color = Color::hex(0x141416);
-const BADGE_BG: Color = Color::hex(0x7c7c80);
-const CLOSE_BG: Color = Color::hex(0x4e4e52);
-const PILL_BG: Color = Color::hex(0x2a2a2e);
-const FIELD_PILL_BG: Color = Color::hex(0x4a4a4e);
-
-// how long the splash stays before auto-advancing to the first-time question
-const SPLASH_SECS: f32 = 2.6;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Step {
     Splash,
-    FirstTime,
-    Importer,
     Profile,
+    Importer,
+    // music that comes over from mochy on an android phone
+    Phone,
     Welcome,
 }
+
+const STEPS: [Step; 5] = [Step::Splash, Step::Profile, Step::Importer, Step::Phone, Step::Welcome];
 
 impl Step {
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
             "splash" | "0" => Some(Self::Splash),
-            "first" | "question" | "1" => Some(Self::FirstTime),
+            "first" | "phone" | "1" => Some(Self::Phone),
             "importer" | "import" | "2" => Some(Self::Importer),
             "profile" | "3" => Some(Self::Profile),
             "welcome" | "swipe" | "4" => Some(Self::Welcome),
@@ -66,19 +56,16 @@ impl PhoneModal {
     }
 }
 
-// the gap a phone keeps beside everything here
-const PHONE_PAD: f32 = 24.0;
-
 pub(crate) struct OnboardingUi {
     pub open: bool,
     pub step: Step,
     pub phone_modal: PhoneModal,
-    // prevents splash auto-advance when pinned for headless snapshots
+    // stays where it is for a picture
     pub pinned: bool,
     step_at: Option<f32>,
     modal_at: Option<f32>,
-    // crisp vector textures for the welcome swipe panel's outlined chevrons and display type
-    swipe_art: Option<(ImageId, ImageId)>,
+    // the faces to pick from, there while they're being picked
+    faces: Vec<ImageId>,
     // profile creator state + async avatar file picker
     pub username: String,
     username_seeded: bool,
@@ -97,10 +84,6 @@ pub(crate) struct OnboardingUi {
     manual_code: String,
     peer_code: String,
     pub pair_note: Option<(String, bool)>,
-    // welcome swipe gesture state
-    swipe_drag_x: Option<f32>,
-    swipe_progress: f32,
-    swipe_vel: f32,
     completing: bool,
     exit_progress: f32,
     // whether we already checked first-run auto-launch after settings + library landed
@@ -116,7 +99,7 @@ impl Default for OnboardingUi {
             pinned: false,
             step_at: None,
             modal_at: None,
-            swipe_art: None,
+            faces: Vec::new(),
             username: String::new(),
             username_seeded: false,
             avatar_path: None,
@@ -132,9 +115,6 @@ impl Default for OnboardingUi {
             manual_code: String::new(),
             peer_code: String::new(),
             pair_note: None,
-            swipe_drag_x: None,
-            swipe_progress: 0.0,
-            swipe_vel: 0.0,
             completing: false,
             exit_progress: 0.0,
             // only the running app greets a first start, snapshots never do
@@ -153,8 +133,6 @@ impl OnboardingUi {
         self.modal_at = None;
         self.completing = false;
         self.exit_progress = 0.0;
-        self.swipe_progress = 0.0;
-        self.swipe_drag_x = None;
         self.sync_started_at = None;
         self.sync_finished = false;
         self.username = profile_name(settings);
@@ -172,8 +150,6 @@ impl OnboardingUi {
     pub(crate) fn go(&mut self, step: Step, now: f32) {
         self.step = step;
         self.step_at = Some(now);
-        self.swipe_progress = 0.0;
-        self.swipe_drag_x = None;
     }
 
     pub(crate) fn open_modal(&mut self, modal: PhoneModal, now: f32) {
@@ -185,12 +161,11 @@ impl OnboardingUi {
         }
     }
 
-    // uploads the welcome art and avatar textures lazily while open, and frees them as soon as onboarding closes
+    // the faces and the picked picture are only kept while this is open
     pub(crate) fn sync_resources(&mut self, gpu: &Gpu, renderer: &mut Renderer) {
         if !self.open {
-            if let Some((a, b)) = self.swipe_art.take() {
-                renderer.remove_image(a);
-                renderer.remove_image(b);
+            for face in self.faces.drain(..) {
+                renderer.remove_image(face);
             }
             if let Some(av) = self.avatar_tex.take() {
                 renderer.remove_image(av);
@@ -203,8 +178,8 @@ impl OnboardingUi {
         if let Some(stale) = self.stale_avatar_tex.take() {
             renderer.remove_image(stale);
         }
-        if self.swipe_art.is_none() {
-            self.swipe_art = upload_welcome_art(gpu, renderer);
+        if self.faces.is_empty() && self.step == Step::Profile {
+            self.faces = (0..faces::COUNT).filter_map(faces::draw).map(|p| renderer.upload_image_premul(gpu, faces::SIDE, faces::SIDE, p.data())).collect();
         }
         // poll async avatar picker result
         if let Some(rx) = &self.avatar_rx {
@@ -297,15 +272,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let step_age = if shell.onboarding.pinned { 4.0 } else { (time - step_at).max(0.0) };
 
     // keep frames ticking smoothly while onboarding animations or timers are active
-    if anim || shell.onboarding.step == Step::Splash || shell.onboarding.phone_modal != PhoneModal::Closed {
+    if anim || shell.onboarding.phone_modal != PhoneModal::Closed {
         ui.keep_moving();
-    }
-
-    // splash auto-advances after loading finishes, or immediately on click
-    if shell.onboarding.step == Step::Splash && !shell.onboarding.pinned {
-        if step_age >= SPLASH_SECS || ui.clicked(id("ob-splash-hit")) {
-            shell.onboarding.go(Step::FirstTime, time);
-        }
     }
 
     // advance phone syncing modal once sync completes and the bar has had a beat to fill
@@ -318,9 +286,8 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     }
     if shell.onboarding.phone_modal == PhoneModal::AllSet && !shell.onboarding.pinned {
         let start = *shell.onboarding.modal_at.get_or_insert(time);
-        if (time - start) >= 1.8 || ui.clicked(id("ob-allset-go")) {
-            shell.onboarding.phone_modal = PhoneModal::Closed;
-            shell.onboarding.go(Step::Welcome, time);
+        if (time - start) >= 1.8 {
+            turn_to(shell, Step::Welcome, time);
         }
     }
 
@@ -354,27 +321,33 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     if exit_e > 0.001 {
         scene.push_transform(1.0 + 0.03 * exit_e, (w * 0.5, h * 0.5), (0.0, 0.0));
     }
-    // pure black obsidian backdrop
-    scene.fill(full, 0.0, Color::BLACK);
+    let look = moth::colours(scene);
+    moth::room(scene, full, &look, (w * 0.5, h * 0.3), (w.max(620.0), h * 0.8));
 
-    let top_inset = if shell.phone { shell.insets.top + 14.0 } else if shell.mac { 54.0 } else { 30.0 };
-    match shell.onboarding.step {
-        Step::Splash => draw_splash(shell, ui, scene, text_system, full, step_age, time, anim),
-        Step::FirstTime => draw_first_time(shell, ui, scene, text_system, full, step_age, time, anim),
-        Step::Importer => draw_importer(shell, ui, scene, text_system, full, top_inset, step_age, time, anim),
-        Step::Profile => draw_profile(shell, ui, scene, text_system, full, top_inset, step_age, time, anim),
-        Step::Welcome => draw_welcome(shell, ui, scene, text_system, full, top_inset, step_age, time, anim),
-    }
-
-    // phone sync overlay modal can appear over FirstTime or Importer
-    if shell.onboarding.phone_modal != PhoneModal::Closed {
-        draw_phone_modal(shell, ui, scene, text_system, full, time, anim);
-    }
+    let safe = shell.insets;
+    let at = if shell.phone { Rect::from_edges(28.0, safe.top + 18.0, w - 28.0, h - safe.bottom.max(14.0) - 6.0) } else { Rect::new((w - 520.0) * 0.5, 46.0, 520.0, h - 76.0) };
+    page(shell, ui, scene, text_system, at, step_age, time, anim);
 
     if exit_e > 0.001 {
         scene.pop_transform();
     }
     scene.pop_opacity();
+}
+
+// goes to another step, with the pairing window open only while the phone's step shows
+fn turn_to(shell: &mut Shell, step: Step, now: f32) {
+    let was = shell.onboarding.step;
+    if step == Step::Phone {
+        shell.onboarding.known_devices = shell.link_state.as_ref().map_or(0, |s| s.devices.len());
+        shell.backend.link_open_pairing();
+        shell.onboarding.open_modal(PhoneModal::Connect, now);
+    } else {
+        if was == Step::Phone {
+            shell.backend.link_close_pairing();
+        }
+        shell.onboarding.phone_modal = PhoneModal::Closed;
+    }
+    shell.onboarding.go(step, now);
 }
 
 fn finish_onboarding(shell: &mut Shell) {
@@ -399,730 +372,104 @@ fn finish_onboarding(shell: &mut Shell) {
     shell.onboarding.exit_progress = 0.0;
 }
 
-// a smooth staggered entrance, giving back alpha and a y offset
-fn stagger(age: f32, delay: f32, dur: f32, lift: f32, anim: bool) -> (f32, f32) {
-    if !anim {
-        return (1.0, 0.0);
-    }
-    let u = ((age - delay) / dur.max(0.01)).clamp(0.0, 1.0);
-    let e = Curve::Ios.at(u);
-    (e, lift * (1.0 - e))
-}
-
-// crisp dot-matrix grid matching Figma splash & welcome swipe panels
-fn draw_dot_grid(scene: &mut Scene, r: Rect, spacing: f32, dot_size: f32, alpha: f32, time: f32, animated: bool) {
-    let mut y = r.y + spacing * 0.5;
-    while y < r.bottom() {
-        let mut x = r.x + spacing * 0.5;
-        while x < r.right() {
-            let shimmer = if animated {
-                let wave = (x * 0.007 + y * 0.005 - time * 1.1).sin() * 0.5 + 0.5;
-                0.68 + 0.32 * wave
-            } else {
-                0.85
-            };
-            scene.fill(Rect::new(x - dot_size * 0.5, y - dot_size * 0.5, dot_size, dot_size), dot_size * 0.5, Color::WHITE.with_alpha(alpha * shimmer));
-            x += spacing;
-        }
-        y += spacing;
-    }
-}
-
-// screen 0, the hello splash with the moth
-
-fn draw_splash(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, age: f32, time: f32, anim: bool) {
-    draw_dot_grid(scene, full, 24.0, 2.2, 0.13, time, anim);
-
-    // the moth on the right half
-    let (moth_a, moth_y) = stagger(age, 0.04, 0.85, 44.0, anim);
-    let (size, center) = if shell.phone {
-        // a phone is too narrow for the moth to sit beside the words, so it goes above them
-        ((full.w * 0.62).min(full.h * 0.34), (full.x + full.w * 0.5, full.y + full.h * 0.36 + moth_y))
-    } else {
-        ((full.h * 0.62).min(full.w * 0.42).clamp(200.0, 620.0), (full.x + full.w * 0.72, full.y + full.h * 0.5 + moth_y))
-    };
-    super::onboarding_moth::draw(scene, Rect::new(center.0 - size * 0.5, center.1 - size * 0.5, size, size), time, anim, moth_a);
-
-    let (logo_a, logo_y) = stagger(age, 0.04, 0.65, 18.0, anim);
-    let (title_a, title_y) = stagger(age, 0.16, 0.65, 22.0, anim);
-    let (sub_a, sub_y) = stagger(age, 0.28, 0.65, 16.0, anim);
-
-    let load_frac = if shell.onboarding.pinned { 0.68 } else { Curve::Ios.at((age / SPLASH_SECS).clamp(0.0, 1.0)) };
-    let dots_n = ((time * 2.4) as usize) % 4;
-    let sub_label = format!("{}{}", crate::i18n::tr_str("loading hummoth"), ".".repeat(if shell.onboarding.pinned { 0 } else { dots_n }));
-
-    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.11).clamp(64.0, 150.0) };
-    let left_block = col()
-        .gap(10.0)
-        .child_if(!shell.phone, || {
-            div()
-                .opacity(logo_a)
-                .offset(0.0, logo_y)
-                .margin(0.0, 0.0, 14.0, 0.0)
-                .child(icon("hummoth", 72.0, Color::WHITE))
-        })
-        .child(
-            text("Hello, Stranger!", bold(if shell.phone { 38.0 } else { 42.0 }, TEXT).tracking(-0.03))
-                .opacity(title_a)
-                .offset(0.0, title_y),
-        )
-        .child(
-            text(sub_label, font(15.0, TEXT_SECONDARY))
-                .opacity(sub_a)
-                .offset(0.0, sub_y),
-        )
-        .child(
-            div()
-                .w(188.0)
-                .h(3.0)
-                .radius(1.5)
-                .margin(12.0, 0.0, 0.0, 0.0)
-                .bg(Color::WHITE.with_alpha(0.14))
-                .opacity(sub_a)
-                .child(div().w(188.0 * load_frac).h(3.0).radius(1.5).bg(Color::WHITE.with_alpha(0.88))),
-        );
-
-    let root = row()
-        .id(id("ob-splash-hit"))
-        .w_full()
-        .h_full()
-        .align_center()
-        .pad(if shell.phone { full.h * 0.44 } else { 0.0 }, if shell.phone { left_x } else { 48.0 }, 0.0, left_x)
-        .child(left_block);
-    ui.render(scene, text_system, root, full);
-}
-
-// screen 1, asks if this is the first time, yes goes to sync and no starts from scratch
-
-fn draw_first_time(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, age: f32, time: f32, anim: bool) {
-    if shell.onboarding.phone_modal == PhoneModal::Closed {
-        if ui.clicked(id("ob-yes")) {
-            shell.onboarding.known_devices = shell.link_state.as_ref().map(|s| s.devices.len()).unwrap_or(0);
-            shell.backend.link_open_pairing();
-            shell.onboarding.open_modal(PhoneModal::Connect, time);
-        }
-        if ui.clicked(id("ob-no")) {
-            shell.onboarding.go(Step::Importer, time);
-        }
-    }
-
-    let (logo_a, logo_y) = stagger(age, 0.0, 0.55, 16.0, anim);
-    let (h1_a, h1_y) = stagger(age, 0.10, 0.58, 20.0, anim);
-    let (h2_a, h2_y) = stagger(age, 0.18, 0.58, 18.0, anim);
-    let (c1_a, c1_y) = stagger(age, 0.28, 0.62, 26.0, anim);
-    let (c2_a, c2_y) = stagger(age, 0.36, 0.62, 26.0, anim);
-
-    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.08).clamp(56.0, 112.0) };
-    let card = if shell.phone { (full.w - left_x * 2.0, 96.0) } else { (292.0, 120.0) };
-    let yes_card = choice_card(ui, card, id("ob-yes"), "phone", "Yes", "let's sync it").opacity(c1_a).offset(0.0, c1_y);
-    let no_card = choice_card(ui, card, id("ob-no"), "sparkles", "No", "start from scratch").opacity(c2_a).offset(0.0, c2_y);
-
-    let body = col()
-        .w_full()
-        .h_full()
-        .justify_center()
-        .pad(40.0, left_x, 48.0, left_x)
-        .child(div().opacity(logo_a).offset(0.0, logo_y).margin(0.0, 0.0, 26.0, 0.0).child(icon("hummoth", 76.0, Color::WHITE)))
-        .child(text("Looks like it's the first time you are here!", bold(38.0, TEXT).tracking(-0.03)).opacity(h1_a).offset(0.0, h1_y))
-        .child(
-            text("have you ever used Mochy on an Android phone?", font(21.0, Color::WHITE.with_alpha(0.76)))
-                .margin(12.0, 0.0, 44.0, 0.0)
-                .opacity(h2_a)
-                .offset(0.0, h2_y),
-        )
-        .child(row().gap(if shell.phone { 14.0 } else { 26.0 }).wrap().child(yes_card).child(no_card));
-
-    ui.render(scene, text_system, body, full);
-}
-
-fn choice_card<'a>(ui: &mut Ui, size: (f32, f32), me: crate::ui::Id, ic: &'static str, title: &'static str, subtitle: &'static str) -> El<'a> {
-    let h = hover(ui, me);
-    let s = bounce(ui, me, 1.02, 0.97);
-    row()
-        .id(me)
-        .size(size.0, size.1)
-        .px(22.0)
-        .gap(18.0)
-        .radius(28.0)
-        .align_center()
-        .bg(lerp_color(CARD_BG, CARD_HOVER, h))
-        .scale(s)
-        .child(
-            row()
-                .size(62.0, 62.0)
-                .radius(31.0)
-                .center()
-                .no_shrink()
-                .bg(BADGE_BG)
-                .child(icon(ic, 26.0, Color::WHITE)),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(text(title, bold(20.0, TEXT).lines(1)))
-                .child(text(subtitle, font(13.0, Color::WHITE.with_alpha(0.74)).lines(1))),
-        )
-}
-
-// the phone connect, syncing and all set modal
-
-fn draw_phone_modal(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, time: f32, anim: bool) {
-    if ui.clicked(id("ob-modal-close")) || ui.clicked(id("ob-modal-scrim")) {
-        if shell.onboarding.phone_modal == PhoneModal::Connect {
-            shell.backend.link_close_pairing();
-        }
-        shell.onboarding.phone_modal = PhoneModal::Closed;
-        return;
-    }
-
-    let modal_at = *shell.onboarding.modal_at.get_or_insert(time);
-    let age = if shell.onboarding.pinned { 2.0 } else { (time - modal_at).max(0.0) };
-    let pop = if anim { Curve::Ios.at((age / 0.42).clamp(0.0, 1.0)) } else { 1.0 };
-
-    scene.fill(full, 0.0, Color::BLACK.with_alpha(0.68 * pop));
-    ui.render(scene, text_system, div().id(id("ob-modal-scrim")).w_full().h_full(), full);
-
-    let card_w = (full.w - 120.0).clamp(680.0, 960.0);
-    let card_h = (full.h - 110.0).clamp(480.0, 620.0);
-    let card_rect = if shell.phone {
-        // the whole screen between the notch and the home bar, less a small gap all round
-        let (top, bottom) = (shell.insets.top + 8.0, shell.insets.bottom.max(12.0));
-        Rect::new(12.0, top, full.w - 24.0, full.h - top - bottom)
-    } else {
-        Rect::new((full.w - card_w) * 0.5, (full.h - card_h) * 0.5, card_w, card_h)
-    };
-
-    let close_id = id("ob-modal-close");
-    let ch = hover(ui, close_id);
-    let cs = bounce(ui, close_id, 1.06, 0.92);
-    let close_btn = row()
-        .id(close_id)
-        .size(44.0, 44.0)
-        .radius(22.0)
-        .center()
-        .bg(Color::rgba(CLOSE_BG.r + 0.08 * ch, CLOSE_BG.g + 0.08 * ch, CLOSE_BG.b + 0.08 * ch, 0.96))
-        .scale(cs)
-        .child(icon("close", 16.0, Color::WHITE))
-        .absolute(Some(if shell.phone { 18.0 } else { 28.0 }), Some(if shell.phone { 18.0 } else { 28.0 }), None, None);
-
-    let content = match shell.onboarding.phone_modal {
-        PhoneModal::Closed => div(),
-        PhoneModal::Connect => build_phone_connect(shell, ui, time, anim),
-        PhoneModal::Syncing => build_phone_syncing(shell, time, anim),
-        PhoneModal::AllSet => build_phone_allset(shell, age, anim),
-    };
-
-    let card = div()
-        .w_full()
-        .h_full()
-        .radius(38.0)
-        .bg(MODAL_BG)
-        .stroke(1.0, Color::WHITE.with_alpha(0.07))
-        .shadow(24.0, 80.0, Color::BLACK.with_alpha(0.60 * pop))
-        .opacity(pop)
-        .scale(0.95 + 0.05 * pop)
-        .offset(0.0, 18.0 * (1.0 - pop))
-        .child(content)
-        .child(close_btn);
-
-    ui.render(scene, text_system, card, card_rect);
-}
-
-fn phone_silhouette<'a>() -> El<'a> {
-    row()
-        .size(58.0, 88.0)
-        .radius(16.0)
-        .center()
-        .bg(Color::hex(0xd8d8dc))
-        .child(icon("hummoth", 22.0, Color::hex(0x1a1a1d)))
-}
-
-fn modal_action_pill<'a>(ui: &mut Ui, me: crate::ui::Id, label: &'static str) -> El<'a> {
-    let h = hover(ui, me);
-    let s = bounce(ui, me, 1.03, 0.96);
-    row()
-        .id(me)
-        .h(38.0)
-        .px(16.0)
-        .radius(19.0)
-        .center()
-        .no_shrink()
-        .bg(Color::WHITE.with_alpha(0.88 + 0.12 * h))
-        .scale(s)
-        .child(text(label, bold(13.0, Color::hex(0x111113))))
-}
-
-fn build_phone_connect<'a>(shell: &mut Shell, ui: &mut Ui, time: f32, anim: bool) -> El<'a> {
-    let tog_id = id("ob-sync-local");
-    if ui.clicked(tog_id) {
-        shell.settings.share_local_files = !shell.settings.share_local_files;
-        shell.backend.update_settings(shell.settings.clone());
-    }
-    let th = hover(ui, tog_id);
-
-    let state = shell.link_state.clone();
-    let pairing = state.as_ref().and_then(|s| s.pairing.clone());
-    let nearby_peer = state.as_ref().and_then(|s| s.nearby.first().cloned());
-    let existing_dev = state.as_ref().and_then(|s| s.devices.first().cloned());
-
-    let code_str = if let Some(p) = &pairing {
-        p.code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("  ")
-    } else if shell.onboarding.pinned {
-        "2  4  2  1  4  5".to_string()
-    } else {
-        let pulse = if anim { ((time * 3.0) as usize) % 3 } else { 0 };
-        format!("•  •  •  •  •  {}", if pulse == 0 { "•" } else { "◦" })
-    };
-
-    let addr_hint = pairing
-        .as_ref()
-        .map(|p| match &p.address {
-            Some(ip) => format!("{}  ·  {}:{}", p.name, ip, p.port),
-            None => format!("{}  ·  {} {}", p.name, crate::i18n::tr_str("port"), p.port),
-        })
-        .or_else(|| {
-            shell
-                .link_state
-                .as_ref()
-                .and_then(|s| s.address.as_ref().map(|ip| format!("{}  ·  {}:{}", s.name, ip, mochy_core::link::PAIR_PORT)))
-                .or_else(|| mochy_core::link::local_address().map(|ip| format!("{}  ·  {ip}:{}", crate::i18n::tr_str("This PC"), mochy_core::link::PAIR_PORT)))
-        });
-
-    if let Some(dev) = &existing_dev {
-        if ui.clicked(id("ob-sync-existing")) {
-            let dev_id = dev.id.clone();
-            shell.onboarding.start_syncing_existing(dev_id, &shell.backend);
-        }
-    }
-
-    if ui.clicked(id("ob-manual-toggle")) {
-        shell.onboarding.manual_open = !shell.onboarding.manual_open;
-        if shell.onboarding.manual_open && shell.onboarding.manual_addr.trim().is_empty() {
-            if let Some(gw) = state.as_ref().and_then(|s| s.gateway.as_ref()) {
-                shell.onboarding.manual_addr = format!("{gw}:{}", mochy_core::link::PAIR_PORT);
+// one step: dots for how far along it is, what it's about, and the way on and back at the foot
+#[allow(clippy::too_many_arguments)]
+fn page(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, at: Rect, age: f32, time: f32, anim: bool) {
+    let step = shell.onboarding.step;
+    let place = STEPS.iter().position(|s| *s == step).unwrap_or(0);
+    let on = STEPS.get(place + 1).copied();
+    if !shell.onboarding.completing {
+        if ui.clicked(id("ob-on")) {
+            ui.blur();
+            match on {
+                Some(next) => turn_to(shell, next, time),
+                None => shell.onboarding.completing = true,
             }
+            return;
         }
-    }
-
-    let nearby_row = nearby_peer.map(|peer| {
-        let (code_el, _, sub) = text_field(
-            ui,
-            id("ob-peer-code"),
-            &mut shell.onboarding.peer_code,
-            TextFieldOpts {
-                placeholder: "Code",
-                max_len: 6,
-                digits_only: true,
-                height: 38.0,
-                radius: 19.0,
-                font_size: 13.5,
-                tracking: 0.1,
-                ..TextFieldOpts::default()
-            },
-        );
-        let pair_btn = id("ob-peer-pair");
-        let code_now = shell.onboarding.peer_code.trim().to_string();
-        if (sub || ui.clicked(pair_btn)) && code_now.len() == 6 {
-            shell.onboarding.pair_note = Some((format!("Pairing with {}...", peer.name), false));
-            shell.backend.link_pair(Some(peer.id.clone()), None, code_now);
-        }
-        row()
-            .w_full()
-            .pad(10.0, 14.0, 10.0, 14.0)
-            .gap(10.0)
-            .radius(18.0)
-            .align_center()
-            .bg(PILL_BG)
-            .stroke(1.0, Color::WHITE.with_alpha(0.08))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(1.0)
-                    .child(text(crate::i18n::tr((format!("Found {}", peer.name)).into()), bold(13.5, TEXT).lines(1)))
-                    .child(text(format!("{}:{}", peer.host, peer.port), font(11.0, TEXT_SECONDARY))),
-            )
-            .child(div().w(104.0).no_shrink().child(code_el))
-            .child(modal_action_pill(ui, pair_btn, "Pair"))
-    });
-
-    let existing_row = existing_dev.as_ref().map(|dev| {
-        row()
-            .w_full()
-            .pad(10.0, 14.0, 10.0, 14.0)
-            .gap(10.0)
-            .radius(18.0)
-            .align_center()
-            .bg(PILL_BG)
-            .stroke(1.0, Color::WHITE.with_alpha(0.08))
-            .child(text(crate::i18n::tr((format!("Already paired: {}", dev.name)).into()), bold(13.5, TEXT).lines(1)).grow(1.0).min_w(0.0))
-            .child(modal_action_pill(ui, id("ob-sync-existing"), "Sync now"))
-    });
-
-    let manual_link_h = hover(ui, id("ob-manual-toggle"));
-    let manual_toggle = row()
-        .id(id("ob-manual-toggle"))
-        .self_start()
-        .py(4.0)
-        .child(text(
-            if shell.onboarding.manual_open { "Hide manual IP" } else { "Enter phone IP instead" },
-            bold(12.5, Color::WHITE.with_alpha(0.56 + 0.36 * manual_link_h)),
-        ));
-
-    let manual_form = if shell.onboarding.manual_open {
-        let (addr_el, _, sub1) = text_field(
-            ui,
-            id("ob-manual-addr"),
-            &mut shell.onboarding.manual_addr,
-            TextFieldOpts {
-                placeholder: "192.168.1.42:47802",
-                max_len: 64,
-                height: 38.0,
-                radius: 19.0,
-                font_size: 13.0,
-                ..TextFieldOpts::default()
-            },
-        );
-        let (code_el, _, sub2) = text_field(
-            ui,
-            id("ob-manual-code"),
-            &mut shell.onboarding.manual_code,
-            TextFieldOpts {
-                placeholder: "Code",
-                max_len: 6,
-                digits_only: true,
-                height: 38.0,
-                radius: 19.0,
-                font_size: 13.5,
-                tracking: 0.1,
-                ..TextFieldOpts::default()
-            },
-        );
-        if sub1 || sub2 || ui.clicked(id("ob-manual-go")) {
-            let addr = shell.onboarding.manual_addr.trim().to_string();
-            let code = shell.onboarding.manual_code.trim().to_string();
-            if addr.is_empty() || code.len() != 6 {
-                shell.onboarding.pair_note = Some(("Enter both phone IP and 6-digit code.".into(), true));
+        if ui.clicked(id("ob-back")) {
+            ui.blur();
+            if step == Step::Phone {
+                turn_to(shell, Step::Welcome, time);
             } else {
-                shell.onboarding.pair_note = Some((format!("Connecting to {addr}..."), false));
-                shell.backend.link_pair(None, Some(addr), code);
+                step_back(shell, time);
             }
-        }
-        Some(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(div().grow(1.0).min_w(0.0).child(addr_el))
-                .child(div().w(96.0).no_shrink().child(code_el))
-                .child(modal_action_pill(ui, id("ob-manual-go"), "Link")),
-        )
-    } else {
-        None
-    };
-
-    let note_el = shell.onboarding.pair_note.as_ref().map(|(msg, err)| {
-        text(crate::i18n::tr((msg.clone()).into()), font(12.0, if *err { Color::hex(0xff6b6b) } else { TEXT_SECONDARY }))
-    });
-
-    let options_pill = row()
-        .id(tog_id)
-        .h(48.0)
-        .px(16.0)
-        .gap(14.0)
-        .radius(16.0)
-        .align_center()
-        .bg(Color::rgba(PILL_BG.r + 0.03 * th, PILL_BG.g + 0.03 * th, PILL_BG.b + 0.03 * th, 1.0))
-        .stroke(1.0, Color::WHITE.with_alpha(0.08))
-        .child(text("Sync local & downloaded too", bold(14.0, Color::WHITE.with_alpha(0.84))).grow(if shell.phone { 1.0 } else { 0.0 }))
-        .child(toggle_switch(ui, tog_id, shell.settings.share_local_files));
-
-    let code_size = if shell.phone { 34.0 } else { 44.0 };
-    let code = |pad: (f32, f32, f32, f32)| {
-        col()
-            .align_start()
-            .gap(10.0)
-            .pad(pad.0, pad.1, pad.2, pad.3)
-            .child(text("Code", bold(if shell.phone { 22.0 } else { 34.0 }, Color::WHITE.with_alpha(0.76)).tracking(-0.02)))
-            .child(text(code_str, font(code_size, TEXT).tracking(0.08)))
-            .child_opt(addr_hint.map(|h| text(h, font(12.0, Color::WHITE.with_alpha(0.55)))))
-    };
-    let options = col()
-        .gap(8.0)
-        .child(text("Options", bold(14.0, TEXT_SECONDARY)))
-        .child(options_pill);
-
-    // one column on a phone, with the code right under the words that ask for it
-    if shell.phone {
-        return col()
-            .scroll_y(id("ob-connect-scroll"))
-            .w_full()
-            .h_full()
-            .pad(28.0, 24.0, 28.0, 24.0)
-            .gap(12.0)
-            .child(phone_silhouette())
-            .child(text("Lets connect to\nyour phone", bold(28.0, TEXT).tracking(-0.025).line_height(1.12)))
-            .child(text("open Settings → Device integration → Add device", font(13.5, TEXT_SECONDARY)))
-            .child(code((16.0, 0.0, 16.0, 0.0)))
-            .child_opt(existing_row)
-            .child_opt(nearby_row)
-            .child(manual_toggle)
-            .child_opt(manual_form)
-            .child_opt(note_el)
-            .child(options);
-    }
-
-    let left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .justify_between()
-        .child(
-            col()
-                .gap(10.0)
-                .child(phone_silhouette())
-                .child(text("Lets connect to\nyour phone", bold(30.0, TEXT).tracking(-0.025).line_height(1.12)))
-                .child(text("open Settings → Device integration → Add device", font(13.5, TEXT_SECONDARY)))
-                .child_opt(existing_row)
-                .child_opt(nearby_row)
-                .child(manual_toggle)
-                .child_opt(manual_form)
-                .child_opt(note_el),
-        )
-        .child(options);
-
-    let right = code((0.0, 12.0, 6.0, 20.0)).h_full().justify_end();
-
-    row().w_full().h_full().pad(44.0, 48.0, 40.0, 48.0).gap(24.0).child(left).child(right)
-}
-
-fn build_phone_syncing<'a>(shell: &Shell, time: f32, anim: bool) -> El<'a> {
-    let frac = if shell.onboarding.pinned {
-        0.72
-    } else {
-        let start = shell.onboarding.sync_started_at.unwrap_or(time);
-        let t = ((time - start) / 2.2).clamp(0.0, 1.0);
-        if shell.onboarding.sync_finished {
-            1.0
-        } else {
-            (0.18 + 0.72 * Curve::Ios.at(t)).min(0.92)
-        }
-    };
-    let bar = paint(move |p: &mut Painter<'_>, r: Rect| {
-        p.scene.fill(r, r.h * 0.5, Color::WHITE.with_alpha(0.16));
-        let w = (r.w * frac).max(r.h);
-        p.scene.fill(Rect::new(r.x, r.y, w, r.h), r.h * 0.5, Color::WHITE);
-        if anim && frac < 0.99 {
-            let glow_x = r.x + w - 28.0;
-            p.scene.soft(Rect::new(glow_x.max(r.x), r.y - 2.0, 32.0, r.h + 4.0), 6.0, 8.0, Color::WHITE.with_alpha(0.35));
-        }
-    })
-    .w_full()
-    .h(6.0);
-
-    col()
-        .w_full()
-        .h_full()
-        .pad(if shell.phone { 72.0 } else { 112.0 }, if shell.phone { 28.0 } else { 64.0 }, 68.0, if shell.phone { 28.0 } else { 64.0 })
-        .justify_between()
-        .child(
-            col()
-                .gap(22.0)
-                .child(phone_silhouette())
-                .child(text("syncing...", bold(32.0, TEXT).tracking(-0.02))),
-        )
-        .child(bar)
-}
-
-fn build_phone_allset<'a>(shell: &Shell, age: f32, anim: bool) -> El<'a> {
-    let pop = if anim { Curve::Ios.at((age / 0.55).clamp(0.0, 1.0)) } else { 1.0 };
-    let display_name = if shell.onboarding.username.trim().is_empty() {
-        "friend".to_string()
-    } else {
-        shell.onboarding.username.trim().to_string()
-    };
-    let avatar = if let Some(tex) = shell.onboarding.avatar_tex {
-        div().size(144.0, 144.0).radius(72.0).clip().child(image(tex).w_full().h_full().radius(72.0))
-    } else {
-        row()
-            .size(144.0, 144.0)
-            .radius(72.0)
-            .center()
-            .bg(Color::hex(0xd8d8dc))
-            .child(icon("profile", 54.0, Color::hex(0x18181b)))
-    };
-
-    col()
-        .id(id("ob-allset-go"))
-        .w_full()
-        .h_full()
-        .center()
-        .gap(30.0)
-        .child(avatar.scale(0.84 + 0.16 * pop).opacity(pop))
-        .child(text(crate::i18n::tr(format!("all set, {display_name}!").into()), bold(28.0, TEXT).tracking(-0.02)).opacity(pop))
-}
-
-// screen 2, import from your favourite music app
-
-fn draw_importer(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, top_inset: f32, age: f32, time: f32, anim: bool) {
-    if ui.clicked(id("ob-crumb-root")) {
-        shell.onboarding.go(Step::FirstTime, time);
-        return;
-    }
-    if ui.clicked(id("ob-imp-skip")) {
-        shell.onboarding.go(Step::Profile, time);
-        return;
-    }
-    if ui.clicked(id("ob-imp-local")) {
-        // a phone has no folders to give, only songs
-        if crate::system::MOBILE {
-            shell.backend.pick_local_files();
-        } else {
-            shell.backend.pick_music_folder();
-            shell.toast("Choose a local music folder to index.".into());
+            return;
         }
     }
-    if ui.clicked(id("ob-imp-backup")) {
-        shell.backend.import_user_data();
+    let come = if anim { Curve::Ios.at((age / 0.6).clamp(0.0, 1.0)) } else { 1.0 };
+
+    // the moth takes the upper half on the first page and the last
+    if matches!(step, Step::Splash | Step::Welcome) {
+        let across = (at.w * 0.36).min(at.h * 0.24);
+        moth::step(shell, ui, at.w, false);
+        scene.push_opacity(come);
+        moth::draw(shell, ui, scene, moth::Perch { center: (at.x + at.w * 0.5, at.y + at.h * 0.3 + 26.0 * (1.0 - come)), across, wings: 1.0, reach: at.w * 0.52, loose: 0.0 });
+        let glyph = across * 0.5;
+        let mark = row().w_full().h_full().center().child(icon("hummoth", glyph, ACCENT));
+        ui.render(scene, text_system, mark, Rect::new(at.x + (at.w - glyph) * 0.5, at.y + at.h * 0.3 - glyph * 0.5, glyph, glyph));
+        scene.pop_opacity();
     }
-    if ui.clicked(id("ob-imp-phone")) {
-        shell.onboarding.known_devices = shell.link_state.as_ref().map(|s| s.devices.len()).unwrap_or(0);
-        shell.backend.link_open_pairing();
-        shell.onboarding.open_modal(PhoneModal::Connect, time);
+
+    let mut beads = row().w_full().h(20.0).gap(8.0).justify_center().no_shrink();
+    for i in 0..STEPS.len() {
+        beads = beads.child(div().size(22.0, 2.0).bg(if i <= place { ACCENT } else { LINE }));
     }
-    for idx in 0..3 {
-        if ui.clicked(id_at("ob-imp-svc", idx)) {
-            if idx == 2 {
-                shell.toast("YouTube Music is already built into Hummoth.".into());
-            } else {
-                super::import_sheet::open(shell);
-            }
+    let body = match step {
+        Step::Splash => talk("Hello.\nI'm Hummoth.".into(), "All your music in one place, lit by the song that's playing."),
+        Step::Profile => profile(shell, ui),
+        Step::Importer => sources(shell, ui),
+        Step::Phone => phone(shell, ui, time),
+        Step::Welcome => {
+            let name = shell.onboarding.username.trim();
+            let words = if name.is_empty() { crate::i18n::tr_str("All yours.").to_string() } else { crate::i18n::tr(format!("All yours, {name}.").into()).into_owned() };
+            talk(words, "Press play, and watch the room change colour.")
         }
-    }
-
-    let (h_a, h_y) = stagger(age, 0.04, 0.55, 18.0, anim);
-    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.065).clamp(48.0, 92.0) };
-
-    let crumb = breadcrumb(ui, &[(crumb_root(shell), Some(id("ob-crumb-root"))), ("Importer", None)]);
-
-    let top_cards = [
-        (id_at("ob-imp-svc", 0), "music", "Spotify", "Import playlists", 0.12),
-        (id_at("ob-imp-svc", 1), "album", "Apple Music", "Import playlists", 0.18),
-        (id_at("ob-imp-svc", 2), "radio", "YouTube Music", "Built into Hummoth", 0.24),
-        (id("ob-imp-local"), "download", "Local music", if crate::system::MOBILE { "Import songs" } else { "Add a folder" }, 0.30),
-    ];
-    // two to a row fills a phone's width, with the icon above the words so names fit
-    let gap = if shell.phone { 12.0 } else { 20.0 };
-    let card_w = shell.phone.then_some((full.w - left_x * 2.0 - gap) * 0.5);
-    let row1 = row()
-        .gap(gap)
-        .child(importer_card(ui, card_w, top_cards[0], age, anim))
-        .child(importer_card(ui, card_w, top_cards[1], age, anim));
-    let row2 = row()
-        .gap(gap)
-        .child(importer_card(ui, card_w, top_cards[2], age, anim))
-        .child(importer_card(ui, card_w, top_cards[3], age, anim));
-    let row3 = row()
-        .gap(gap)
-        .child(importer_card(ui, card_w, (id("ob-imp-backup"), "library", "Hummoth Backup", "Import .json file", 0.38), age, anim))
-        .child(importer_card(ui, card_w, (id("ob-imp-phone"), "phone", "Android Phone", "Sync over Wi-Fi", 0.44), age, anim));
-
-    let skip_id = id("ob-imp-skip");
-    let sh = hover(ui, skip_id);
-    let ss = bounce(ui, skip_id, 1.03, 0.96);
-    let skip_btn = row()
-        .id(skip_id)
-        .h(54.0)
-        .px(26.0)
-        .gap(10.0)
-        .radius(27.0)
-        .center()
-        .bg(Color::rgba(PILL_BG.r + 0.06 * sh, PILL_BG.g + 0.06 * sh, PILL_BG.b + 0.06 * sh, 1.0))
-        .scale(ss)
-        .child(text("SKIP", bold(16.0, TEXT).tracking(0.03)))
-        .child(icon("chevron", 16.0, TEXT))
-        .absolute(None, Some(if shell.phone { left_x } else { 52.0 }), Some(if shell.phone { shell.insets.bottom + 16.0 } else { 48.0 }), None);
-
-    let (or_a, or_y) = stagger(age, 0.34, 0.45, 10.0, anim);
-    let root = col()
-        .w_full()
-        .h_full()
-        .pad(top_inset, left_x, 44.0, left_x)
-        .child(crumb)
-        .child(
-            text("Let's import from your favorite music app", bold(if shell.phone { 32.0 } else { 38.0 }, TEXT).tracking(-0.03))
-                .margin(if shell.phone { 28.0 } else { 42.0 }, 0.0, if shell.phone { 22.0 } else { 28.0 }, 0.0)
-                .opacity(h_a)
-                .offset(0.0, h_y),
-        )
-        .child(col().gap(if shell.phone { gap } else { 18.0 }).child(row1).child(row2))
-        .child(text("or", bold(18.0, TEXT)).margin(if shell.phone { 14.0 } else { 22.0 }, 0.0, if shell.phone { 12.0 } else { 18.0 }, 4.0).opacity(or_a).offset(0.0, or_y))
-        .child(row3)
-        .child(skip_btn);
-
-    ui.render(scene, text_system, root, full);
+    };
+    let (go_on, go_back) = match step {
+        Step::Splash => ("Let's begin", "Skip all this"),
+        Step::Phone => ("Continue", "I don't have one"),
+        Step::Welcome => ("Start listening", "Back"),
+        _ => ("Continue", "Back"),
+    };
+    let quiet = id("ob-back");
+    let lit = hover(ui, quiet);
+    let foot = col().w_full().no_shrink().pad(22.0, 0.0, 0.0, 0.0)
+        .child(go(ui, id("ob-on"), go_on, true).w_full())
+        .child(row().id(quiet).w_full().h(48.0).center().child(text(go_back, bold(16.0, TEXT_SECONDARY.lerp(TEXT, lit)))));
+    let inner = col().scroll_y(id_at("ob-page", place)).no_scrollbar().w_full().grow(1.0).min_h(0.0).pad(14.0, 0.0, 0.0, 0.0).opacity(come).offset(0.0, 18.0 * (1.0 - come)).child(body);
+    ui.render(scene, text_system, col().w_full().h_full().child(beads).child(inner).child(foot), at);
 }
 
-fn importer_card<'a>(ui: &mut Ui, phone_w: Option<f32>, spec: (crate::ui::Id, &'static str, &'static str, &'static str, f32), age: f32, anim: bool) -> El<'a> {
-    let (me, ic, title, sub_txt, delay) = spec;
-    let (a, y) = stagger(age, delay, 0.55, 20.0, anim);
-    let h = hover(ui, me);
-    let s = bounce(ui, me, 1.02, 0.97);
-    if let Some(w) = phone_w {
-        return col()
-            .id(me)
-            .w(w)
-            .p(14.0)
-            .gap(12.0)
-            .radius(22.0)
-            .bg(lerp_color(CARD_BG, CARD_HOVER, h))
-            .opacity(a)
-            .offset(0.0, y)
-            .scale(s)
-            .child(row().size(36.0, 36.0).radius(18.0).center().no_shrink().bg(BADGE_BG).child(icon(ic, 17.0, Color::WHITE)))
-            .child(
-                col()
-                    .w_full()
-                    .gap(2.0)
-                    .child(text(title, bold(15.5, TEXT).lines(1)))
-                    .child(text(sub_txt, font(12.0, Color::WHITE.with_alpha(0.68)).lines(1))),
-            );
+// the quiet button, the phone's back swipe and escape all come here, and before the first step there's only the app
+pub(super) fn step_back(shell: &mut Shell, now: f32) {
+    let place = STEPS.iter().position(|s| *s == shell.onboarding.step).unwrap_or(0);
+    match place.checked_sub(1) {
+        Some(before) => turn_to(shell, STEPS[before], now),
+        None => shell.onboarding.completing = true,
     }
-    row()
-        .id(me)
-        .w(292.0)
-        .h(108.0)
-        .px(22.0)
-        .gap(18.0)
-        .radius(26.0)
-        .align_center()
-        .bg(lerp_color(CARD_BG, CARD_HOVER, h))
-        .opacity(a)
-        .offset(0.0, y)
-        .scale(s)
-        .child(row().size(56.0, 56.0).radius(28.0).center().no_shrink().bg(BADGE_BG).child(icon(ic, 24.0, Color::WHITE)))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(text(title, bold(18.0, TEXT).lines(1)))
-                .child(text(sub_txt, font(12.5, Color::WHITE.with_alpha(0.68)).lines(1))),
-        )
 }
 
-// screen 3, make your profile
+fn big<'a>(words: String) -> El<'a> {
+    text_raw(words, title(34.0, TEXT))
+}
 
-fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, top_inset: f32, age: f32, time: f32, anim: bool) {
-    if ui.clicked(id("ob-crumb-root")) {
-        shell.onboarding.go(Step::FirstTime, time);
-        return;
-    }
-    if ui.clicked(id("ob-crumb-imp")) {
-        shell.onboarding.go(Step::Importer, time);
-        return;
-    }
+fn soft<'a>(words: &'static str) -> El<'a> {
+    text(words, font(16.5, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0)
+}
+
+// words resting at the foot of the page, under the moth
+fn talk<'a>(head: String, words: &'static str) -> El<'a> {
+    col().w_full().grow(1.0).child(div().grow(1.0)).child(big(crate::i18n::tr(head.into()).into_owned())).child(soft(words))
+}
+
+fn say(words: &'static str) -> String {
+    crate::i18n::tr_str(words).to_string()
+}
+
+// a name and a face
+fn profile<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let (name, ..) = text_field(ui, id("ob-prof-name"), &mut shell.onboarding.username, TextFieldOpts { placeholder: "Name", max_len: 32, ..TextFieldOpts::default() });
     if ui.clicked(id("ob-prof-avatar")) && shell.onboarding.avatar_rx.is_none() {
         let (tx, rx) = mpsc::channel();
         let wake = shell.wake.clone();
@@ -1133,296 +480,159 @@ fn draw_profile(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: 
             wake();
         });
     }
-
-    let (name_field, _, submitted) = text_field(
-        ui,
-        id("ob-prof-name"),
-        &mut shell.onboarding.username,
-        TextFieldOpts {
-            placeholder: "Your name",
-            max_len: 32,
-            height: 50.0,
-            radius: 25.0,
-            font_size: 16.0,
-            bg: Some(FIELD_PILL_BG),
-            ..TextFieldOpts::default()
-        },
-    );
-
-    if submitted || ui.clicked(id("ob-prof-next")) {
-        ui.blur();
-        shell.onboarding.go(Step::Welcome, time);
-        return;
+    let mut faces = col().w_full().gap(16.0).margin(14.0, 0.0, 0.0, 0.0);
+    let pictures = shell.onboarding.faces.clone();
+    for (r, line) in pictures.chunks(4).enumerate() {
+        let mut four = row().w_full().justify_between();
+        for (k, tex) in line.iter().enumerate() {
+            let i = r * 4 + k;
+            let me = id_at("ob-face", i);
+            if ui.clicked(me) {
+                if let Some(path) = faces::save(i) {
+                    shell.onboarding.avatar_path = Some(path.to_string_lossy().into_owned());
+                    shell.onboarding.stale_avatar_tex = shell.onboarding.avatar_tex.take();
+                }
+            }
+            let mine = shell.onboarding.avatar_path.as_deref().is_some_and(|p| p.ends_with(&format!("face-{i}.png")));
+            let shown = ui.flag(crate::ui::sub(me, 3), mine, 0.25);
+            let press = bounce(ui, me, 1.05, 0.93);
+            four = four.child(row().id(me).size(76.0, 76.0).radius(38.0).center().no_shrink().scale(press).stroke(2.0, ACCENT.with_alpha(shown)).child(image(*tex).size(68.0, 68.0).radius(34.0).opacity(0.72 + 0.28 * shown)));
+        }
+        faces = faces.child(four);
     }
-
-    let (h1_a, h1_y) = stagger(age, 0.04, 0.55, 18.0, anim);
-    let (h2_a, h2_y) = stagger(age, 0.12, 0.55, 14.0, anim);
-    let (card_a, card_y) = stagger(age, 0.22, 0.62, 26.0, anim);
-    let left_x = if shell.phone { PHONE_PAD } else { (full.w * 0.065).clamp(48.0, 92.0) };
-
-    let crumb = breadcrumb(
-        ui,
-        &[
-            (crumb_root(shell), Some(id("ob-crumb-root"))),
-            ("Importer", Some(id("ob-crumb-imp"))),
-            ("Profile Creator", None),
-        ],
-    );
-
-    // smaller on a phone, so the name stays in sight above the keyboard
-    let av = if shell.phone { 92.0 } else { 144.0 };
-    let av_id = id("ob-prof-avatar");
-    let ah = hover(ui, av_id);
-    let av_s = bounce(ui, av_id, 1.04, 0.95);
-    let avatar_btn = if let Some(tex) = shell.onboarding.avatar_tex {
-        div()
-            .id(av_id)
-            .size(av, av)
-            .radius(av * 0.5)
-            .clip()
-            .scale(av_s)
-            .stroke(2.0, Color::WHITE.with_alpha(0.18 + 0.35 * ah))
-            .child(image(tex).w_full().h_full().radius(av * 0.5))
-    } else {
-        row()
-            .id(av_id)
-            .size(av, av)
-            .radius(av * 0.5)
-            .center()
-            .bg(Color::rgba(0.42 + 0.07 * ah, 0.42 + 0.07 * ah, 0.44 + 0.07 * ah, 1.0))
-            .scale(av_s)
-            .child(icon("plus", av * 0.3, Color::WHITE))
-    };
-
-    let card = col()
-        .w(if shell.phone { full.w - left_x * 2.0 } else { 490.0 })
-        .p(if shell.phone { 22.0 } else { 43.0 })
-        .gap(if shell.phone { 20.0 } else { 32.0 })
-        .radius(34.0)
-        .bg(MODAL_BG)
-        .stroke(1.0, Color::WHITE.with_alpha(0.06))
-        .opacity(card_a)
-        .offset(0.0, card_y)
-        .child(avatar_btn)
-        .child(
-            col()
-                .w_full()
-                .gap(12.0)
-                .child(text("Username", bold(20.0, Color::WHITE.with_alpha(0.70))))
-                .child(name_field),
-        );
-
-    let next_id = id("ob-prof-next");
-    let nh = hover(ui, next_id);
-    let ns = bounce(ui, next_id, 1.06, 0.92);
-    let next_btn = row()
-        .id(next_id)
-        .size(56.0, 56.0)
-        .radius(28.0)
-        .center()
-        .bg(Color::rgba(PILL_BG.r + 0.08 * nh, PILL_BG.g + 0.08 * nh, PILL_BG.b + 0.08 * nh, 1.0))
-        .scale(ns)
-        .child(icon("chevron", 20.0, Color::WHITE))
-        .absolute(None, Some(if shell.phone { left_x } else { 52.0 }), Some(if shell.phone { shell.insets.bottom + 16.0 } else { 48.0 }), None);
-
-    let root = col()
-        .w_full()
-        .h_full()
-        .pad(top_inset, left_x, 44.0, left_x)
-        .child(crumb)
-        .child(text("Let's create your profile", bold(if shell.phone { 32.0 } else { 40.0 }, TEXT).tracking(-0.03)).margin(if shell.phone { 28.0 } else { 42.0 }, 0.0, 4.0, 0.0).opacity(h1_a).offset(0.0, h1_y))
-        .child(text("make it cool", bold(22.0, TEXT)).margin(0.0, 0.0, if shell.phone { 20.0 } else { 36.0 }, 0.0).opacity(h2_a).offset(0.0, h2_y))
-        .child(card)
-        .child(next_btn);
-
-    ui.render(scene, text_system, root, full);
+    let own = shell.onboarding.avatar_tex.filter(|_| !shell.onboarding.avatar_path.as_deref().unwrap_or("face-").contains("face-"));
+    let photo = id("ob-prof-avatar");
+    let lit = hover(ui, photo);
+    let mine = row().id(photo).h(56.0).gap(12.0).self_start().no_shrink()
+        .child_opt(own.map(|tex| image(tex).size(44.0, 44.0).radius(22.0)))
+        .child(text("Use my own photo", bold(16.0, ACCENT.lerp(TEXT, 0.3 * lit))));
+    col().w_full()
+        .child(big(say("What should I call you?")))
+        .child(named("Your name", name))
+        .child(heading("Pick a face").margin(28.0, 0.0, 0.0, 0.0))
+        .child(faces)
+        .child(mine.margin(10.0, 0.0, 0.0, 0.0))
 }
 
-// screen 4, the welcome swipe to continue
-
-fn draw_welcome(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, full: Rect, top_inset: f32, age: f32, time: f32, anim: bool) {
-    // a phone has no room beside the card, so the panel lies along the foot of the screen there and a swipe anywhere counts
-    let phone = shell.phone;
-    let panel_w = if phone { full.w } else { (full.w * 0.40).clamp(320.0, 540.0) };
-    let panel_base_x = full.w - panel_w;
-    let panel_top = if phone { full.h * 0.64 } else { 0.0 };
-
-    // interactive swipe / drag / trackpad / click on the right panel
-    if !shell.onboarding.completing && !shell.onboarding.pinned {
-        let over_panel = ui.input.pointer.is_some_and(|(px, _)| px >= panel_base_x - 24.0);
-        if ui.input.pressed && over_panel {
-            shell.onboarding.swipe_drag_x = ui.input.pointer.map(|(px, _)| px);
-        }
-        if ui.input.down {
-            if let (Some(start_x), Some((px, _))) = (shell.onboarding.swipe_drag_x, ui.input.pointer) {
-                let dx = (start_x - px).max(0.0);
-                shell.onboarding.swipe_progress = (dx / 240.0).clamp(0.0, 1.0);
-            }
-        }
-        if ui.input.released && shell.onboarding.swipe_drag_x.is_some() {
-            let dragged = shell.onboarding.swipe_progress;
-            shell.onboarding.swipe_drag_x = None;
-            if dragged >= 0.30 || (dragged < 0.03 && over_panel) {
-                shell.onboarding.completing = true;
-            }
-        }
-        // horizontal two-finger trackpad swipe left also drives the panel
-        let sx = ui.input.raw_scroll_x();
-        if sx.abs() > 0.5 {
-            shell.onboarding.swipe_progress = (shell.onboarding.swipe_progress + sx.abs() / 320.0).clamp(0.0, 1.0);
-            if shell.onboarding.swipe_progress >= 0.36 {
-                shell.onboarding.completing = true;
-            }
-        }
-        // spring back gently when released short of the threshold
-        if !ui.input.down && !shell.onboarding.completing && shell.onboarding.swipe_progress > 0.001 {
-            let (p, v) = damped_step(shell.onboarding.swipe_progress, shell.onboarding.swipe_vel, 0.0, 0.14, ui.dt());
-            shell.onboarding.swipe_progress = p.max(0.0);
-            shell.onboarding.swipe_vel = v;
-        }
+// where the music already is
+fn sources<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
+    let note = |words: &'static str| Some(crate::i18n::tr_str(words).into());
+    if ui.clicked(id("ob-imp-youtube")) {
+        shell.toast("YouTube Music is already built into Hummoth.".into());
     }
-
-    let (w_a, w_y) = stagger(age, 0.04, 0.58, 18.0, anim);
-    let (card_a, card_y) = stagger(age, 0.16, 0.62, 24.0, anim);
-    let (hint_a, hint_y) = stagger(age, 0.28, 0.58, 14.0, anim);
-    let (panel_a, panel_slide) = stagger(age, 0.12, 0.72, 60.0, anim);
-
-    let swipe = shell.onboarding.swipe_progress;
-    let panel_x = panel_base_x + panel_slide - swipe * (panel_w * 0.55);
-    let panel_rect = Rect::new(panel_x, panel_top, full.w - panel_x + 40.0, full.h - panel_top + if phone { 80.0 } else { 0.0 });
-
-    // draw the rounded-left dot-matrix swipe panel on the right
-    scene.push_opacity(panel_a);
-    scene.push_clip(panel_rect, 72.0);
-    scene.fill_corners(panel_rect, if phone { [72.0, 72.0, 0.0, 0.0] } else { [72.0, 0.0, 0.0, 72.0] }, Color::hex(0x0f0f11));
-    draw_dot_grid(scene, panel_rect, 22.0, 2.2, 0.15, time, anim);
-    if let Some((chev_tex, word_tex)) = shell.onboarding.swipe_art {
-        let wave = if anim { (time * 2.2).sin() * 7.0 } else { 0.0 };
-        let chev_w = if phone { ((full.h - panel_top - shell.insets.bottom - 84.0) * 1.2).min(full.w * 0.8) } else { (panel_w * 1.05).min(480.0) };
-        let chev_h = chev_w * (220.0 / 480.0);
-        let chev_y = if phone { panel_top + 32.0 } else { full.h * 0.24 };
-        scene.image(chev_tex, Rect::new(panel_x + 48.0 + wave, chev_y, chev_w, chev_h), 0.0, 0.85 + 0.15 * swipe);
-
-        let word_w = chev_w;
-        let word_h = word_w * (180.0 / 480.0);
-        let word_y = chev_y + chev_h + if phone { 20.0 } else { 44.0 };
-        scene.image(word_tex, Rect::new(panel_x + 56.0, word_y, word_w, word_h), 0.0, 0.78 + 0.22 * swipe);
+    if ui.clicked(id("ob-imp-spotify")) || ui.clicked(id("ob-imp-apple")) {
+        super::import_sheet::open(shell);
     }
-    scene.pop_clip();
-    scene.pop_opacity();
-
-    let display_name = if shell.onboarding.username.trim().is_empty() {
-        "Stranger".to_string()
-    } else {
-        shell.onboarding.username.trim().to_string()
-    };
-    let left_x = if phone { PHONE_PAD } else { (full.w * 0.075).clamp(52.0, 108.0) };
-    let pulse_hint = if anim { 0.65 + 0.35 * (time * 2.4).sin().abs() } else { 0.88 };
-
-    let card_number = profile_card_number(&shell.settings);
-    let joined_label = profile_joined_label(&shell.settings);
-    let marquee = shell.profiles.marquee_for(&display_name, true);
-    let (profile_card, _) = id_card(
-        ui,
-        IdCardProps {
-            name: display_name.clone(),
-            card_number,
-            joined_label,
-            avatar: shell.onboarding.avatar_tex,
-            avatar_click_id: None,
-            marquee,
-            silver: true,
-            show_edit_hint: false,
-            edit_name: None,
-            width: if phone { full.w - left_x * 2.0 } else { 432.0 },
-            time,
-            anim,
-        },
-    );
-    let profile_card = profile_card
-        .opacity(card_a)
-        .offset(-swipe * 26.0, card_y);
-
-    let top_bar = row()
-        .gap(12.0)
-        .align_center()
-        .child(icon("hummoth", 22.0, Color::WHITE.with_alpha(0.55)))
-        .child(text("welcome to hummoth", font(13.0, Color::WHITE.with_alpha(0.55))));
-
-    let left_col = col()
-        .w(if phone { full.w } else { panel_base_x })
-        .h_full()
-        .pad(top_inset, if phone { left_x } else { 32.0 }, if phone { 0.0 } else { 48.0 }, left_x)
-        .child(top_bar)
-        .child(
-            col()
-                .grow(1.0)
-                .justify_center()
-                .gap(28.0)
-                .child(text(crate::i18n::tr(format!("Welcome {display_name}").into()), bold(38.0, TEXT).tracking(-0.03)).opacity(w_a).offset(-swipe * 18.0, w_y))
-                .child(profile_card)
-                .child(
-                    text("swipe to continue", bold(16.0, Color::WHITE.with_alpha(pulse_hint)))
-                        .opacity(hint_a)
-                        .offset(-swipe * 12.0, hint_y),
-                ),
-        );
-
-    ui.render(scene, text_system, left_col, Rect::new(full.x, full.y, full.w, if phone { panel_top } else { full.h }));
-}
-
-// the long name leaves no room for the rest of the trail on a phone
-fn crumb_root(shell: &Shell) -> &'static str {
-    if shell.phone { "Hummoth" } else { "hummoth onboarding" }
-}
-
-fn breadcrumb<'a>(ui: &mut Ui, items: &[(&'static str, Option<crate::ui::Id>)]) -> El<'a> {
-    let mut r = row().gap(10.0).align_center().child(icon("hummoth", 22.0, Color::WHITE.with_alpha(0.55)));
-    for (idx, (label, click_id)) in items.iter().enumerate() {
-        if idx > 0 {
-            r = r.child(text(">", font(13.0, Color::WHITE.with_alpha(0.36))));
-        }
-        if let Some(cid) = click_id {
-            let h = hover(ui, *cid);
-            r = r.child(div().id(*cid).child(text(*label, font(13.0, Color::WHITE.with_alpha(0.56 + 0.34 * h)))));
+    if ui.clicked(id("ob-imp-local")) {
+        // a phone has no folders to give, only songs
+        if crate::system::MOBILE {
+            shell.backend.pick_local_files();
         } else {
-            r = r.child(text(*label, font(13.0, Color::WHITE.with_alpha(0.76))));
+            shell.backend.pick_music_folder();
         }
     }
-    r
+    if ui.clicked(id("ob-imp-backup")) {
+        shell.backend.import_user_data();
+    }
+    col().w_full()
+        .child(big(say("Where does your music live?")))
+        .child(soft("Bring it with you. You can do this later too."))
+        .child(div().h(14.0))
+        .child(list_row(ui, id("ob-imp-youtube"), Some("play"), "YouTube Music", note("Already built in"), Some(icon("check", 20.0, ACCENT))))
+        .child(list_row(ui, id("ob-imp-spotify"), Some("link"), "Spotify", note("Paste a playlist link"), None))
+        .child(list_row(ui, id("ob-imp-apple"), Some("link"), "Apple Music", note("Paste a playlist link"), None))
+        .child(list_row(ui, id("ob-imp-local"), Some("folder"), "Files on this device", None, None))
+        .child(list_row(ui, id("ob-imp-backup"), Some("cloud"), "A Hummoth backup", None, None))
 }
 
-fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    Color::rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t)
-}
+// everything mochy has on an android phone, over the wi-fi
+fn phone<'a>(shell: &mut Shell, ui: &mut Ui, time: f32) -> El<'a> {
+    match shell.onboarding.phone_modal {
+        PhoneModal::Syncing => {
+            let start = shell.onboarding.sync_started_at.unwrap_or(time);
+            let part = if shell.onboarding.pinned { 0.72 } else if shell.onboarding.sync_finished { 1.0 } else { (0.18 + 0.72 * Curve::Ios.at(((time - start) / 2.2).clamp(0.0, 1.0))).min(0.92) };
+            return col().w_full()
+                .child(big(say("Bringing it all over")))
+                .child(soft("Keep both close to your Wi-Fi."))
+                .child(div().w_full().h(2.0).bg(LINE).margin(34.0, 0.0, 0.0, 0.0).child(div().h_full().w_pct(part).bg(ACCENT)));
+        }
+        PhoneModal::AllSet => return col().w_full().child(big(say("Everything's here"))).child(soft("Your library and playlists came over.")),
+        _ => {}
+    }
+    let share = id("ob-sync-local");
+    if ui.clicked(share) {
+        shell.settings.share_local_files = !shell.settings.share_local_files;
+        shell.backend.update_settings(shell.settings.clone());
+    }
+    let state = shell.link_state.clone();
+    let pairing = state.as_ref().and_then(|s| s.pairing.clone());
+    let known = state.as_ref().and_then(|s| s.devices.first().cloned());
+    let found = state.as_ref().and_then(|s| s.nearby.first().cloned());
 
-// draws the outlined chevrons and the big outlined LET for the welcome swipe panel
-fn upload_welcome_art(gpu: &Gpu, renderer: &mut Renderer) -> Option<(ImageId, ImageId)> {
-    let chev_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 220" width="960" height="440">
-  <g fill="none" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M138 22 L42 96 C26 108 26 112 42 124 L138 198 C154 210 174 198 164 180 L88 110 L164 40 C174 22 154 10 138 22 Z"/>
-    <path d="M292 22 L196 96 C180 108 180 112 196 124 L292 198 C308 210 328 198 318 180 L242 110 L318 40 C328 22 308 10 292 22 Z"/>
-    <path d="M446 22 L350 96 C334 108 334 112 350 124 L446 198 C462 210 482 198 472 180 L396 110 L472 40 C482 22 462 10 446 22 Z"/>
-  </g>
-</svg>"##;
-    let word_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 180" width="960" height="360">
-  <g fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="3.2" stroke-linejoin="miter">
-    <path d="M22 18 H64 V126 H134 V162 H22 Z"/>
-    <path d="M162 18 H280 V52 H204 V72 H270 V106 H204 V128 H284 V162 H162 Z"/>
-    <path d="M306 18 H446 V54 H397 V162 H355 V54 H306 Z"/>
-  </g>
-</svg>"##;
-    Some((upload_svg(gpu, renderer, chev_svg, 960, 440)?, upload_svg(gpu, renderer, word_svg, 960, 360)?))
-}
+    let code: Vec<char> = match &pairing {
+        Some(p) => p.code.chars().collect(),
+        None if shell.onboarding.pinned => "242145".chars().collect(),
+        None => vec![' '; 6],
+    };
+    let mut digits = row().w_full().gap(9.0).justify_center().margin(20.0, 0.0, 12.0, 0.0);
+    for digit in code {
+        digits = digits.child(row().w(0.0).grow(1.0).max_w(60.0).h(70.0).center().child(text_raw(digit.to_string(), title(33.0, TEXT))).child(div().absolute(None, Some(0.0), Some(0.0), Some(0.0)).h(1.0).bg(ACCENT)));
+    }
+    let place = pairing.as_ref().and_then(|p| p.address.as_ref().map(|ip| format!("{} · {ip}:{}", p.name, p.port)))
+        .or_else(|| mochy_core::link::local_address().map(|ip| format!("{ip}:{}", mochy_core::link::PAIR_PORT)));
+    let mut page = col().w_full()
+        .child(big(say("Mochy on an Android phone?")))
+        .child(soft("On the phone, open Settings, Device integration, Add device, and type this code there."))
+        .child(digits)
+        .child_opt(place.map(|p| text_raw(p, font(14.5, TEXT_SECONDARY).align(Align::Center)).w_full()))
+        .child(div().h(12.0));
 
-fn upload_svg(gpu: &Gpu, renderer: &mut Renderer, svg: &str, w: u32, h: u32) -> Option<ImageId> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
-    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
-    let sx = w as f32 / tree.size().width();
-    let sy = h as f32 / tree.size().height();
-    resvg::render(&tree, tiny_skia::Transform::from_scale(sx, sy), &mut pixmap.as_mut());
-    Some(renderer.upload_image_premul(gpu, w, h, pixmap.data()))
+    if let Some(dev) = known {
+        if ui.clicked(id("ob-sync-existing")) {
+            shell.onboarding.start_syncing_existing(dev.id.clone(), &shell.backend);
+        }
+        let sync = action_pill(ui, id("ob-sync-existing"), "Sync now", false, true);
+        page = page.child(list_row(ui, id("ob-known"), Some("phone"), dev.name.clone(), Some(say("Already connected").into()), Some(sync)));
+    }
+    let digits_only = |placeholder| TextFieldOpts { placeholder, max_len: 6, digits_only: true, ..TextFieldOpts::default() };
+    if let Some(peer) = found {
+        let (entry, _, entered) = text_field(ui, id("ob-peer-code"), &mut shell.onboarding.peer_code, digits_only("Code"));
+        let pair = id("ob-peer-pair");
+        let typed = shell.onboarding.peer_code.trim().to_string();
+        if (entered || ui.clicked(pair)) && typed.len() == 6 {
+            shell.onboarding.pair_note = Some((format!("Pairing with {}...", peer.name), false));
+            shell.backend.link_pair(Some(peer.id.clone()), None, typed);
+        }
+        let entry = row().gap(10.0).no_shrink().child(div().w(84.0).child(entry)).child(action_pill(ui, pair, "Pair", false, true));
+        page = page.child(list_row(ui, id("ob-found"), Some("phone"), peer.name.clone(), Some(say("Found on your Wi-Fi").into()), Some(entry)));
+    }
+    let switch = toggle_switch(ui, share, shell.settings.share_local_files);
+    page = page.child(list_row(ui, share, Some("music"), "Bring downloaded songs too", None, Some(switch)));
+
+    if ui.clicked(id("ob-manual-toggle")) {
+        shell.onboarding.manual_open = !shell.onboarding.manual_open;
+        if shell.onboarding.manual_open && shell.onboarding.manual_addr.trim().is_empty() {
+            if let Some(gateway) = state.as_ref().and_then(|s| s.gateway.as_ref()) {
+                shell.onboarding.manual_addr = format!("{gateway}:{}", mochy_core::link::PAIR_PORT);
+            }
+        }
+    }
+    page = page.child(list_row(ui, id("ob-manual-toggle"), Some("link"), if shell.onboarding.manual_open { "Hide the address" } else { "Type its address instead" }, None, None));
+    if shell.onboarding.manual_open {
+        let (address, _, a) = text_field(ui, id("ob-manual-addr"), &mut shell.onboarding.manual_addr, TextFieldOpts { placeholder: "192.168.1.42:47802", max_len: 64, ..TextFieldOpts::default() });
+        let (code, _, b) = text_field(ui, id("ob-manual-code"), &mut shell.onboarding.manual_code, digits_only("Code"));
+        if a || b || ui.clicked(id("ob-manual-go")) {
+            let (to, code) = (shell.onboarding.manual_addr.trim().to_string(), shell.onboarding.manual_code.trim().to_string());
+            if to.is_empty() || code.len() != 6 {
+                shell.onboarding.pair_note = Some(("Enter both phone IP and 6-digit code.".into(), true));
+            } else {
+                shell.onboarding.pair_note = Some((format!("Connecting to {to}..."), false));
+                shell.backend.link_pair(None, Some(to), code);
+            }
+        }
+        page = page.child(row().w_full().gap(10.0).child(div().w(0.0).grow(1.0).child(address)).child(div().w(84.0).no_shrink().child(code)).child(action_pill(ui, id("ob-manual-go"), "Link", false, true)));
+    }
+    page.child_opt(shell.onboarding.pair_note.clone().map(|(words, bad)| text(crate::i18n::tr(words.into()), font(15.0, if bad { Color::hex(0xff8a80) } else { TEXT_SECONDARY })).margin(12.0, 0.0, 0.0, 0.0)))
 }
 
 #[cfg(test)]
@@ -1432,19 +642,12 @@ mod tests {
     #[test]
     fn step_and_modal_parsing_round_trips() {
         assert_eq!(Step::from_str("splash"), Some(Step::Splash));
-        assert_eq!(Step::from_str("first"), Some(Step::FirstTime));
+        assert_eq!(Step::from_str("first"), Some(Step::Phone));
         assert_eq!(Step::from_str("importer"), Some(Step::Importer));
         assert_eq!(Step::from_str("profile"), Some(Step::Profile));
         assert_eq!(Step::from_str("welcome"), Some(Step::Welcome));
         assert_eq!(PhoneModal::from_str("connect"), Some(PhoneModal::Connect));
         assert_eq!(PhoneModal::from_str("syncing"), Some(PhoneModal::Syncing));
         assert_eq!(PhoneModal::from_str("allset"), Some(PhoneModal::AllSet));
-    }
-
-    #[test]
-    fn welcome_svgs_parse_cleanly() {
-        let opts = usvg::Options::default();
-        let chev = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 220"><path d="M138 22 L42 96 L138 198 Z"/></svg>"##;
-        assert!(usvg::Tree::from_str(chev, &opts).is_ok());
     }
 }

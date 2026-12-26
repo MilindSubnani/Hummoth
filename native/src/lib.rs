@@ -978,6 +978,10 @@ impl Running {
                 self.finger = Some(Finger { id: touch.id, from: at, last: at, down_at: now, moved_at: now, velocity: (0.0, 0.0), scrolling: caught, held: false, dragging: false });
                 self.ui.input.moved(at.0, at.1);
                 self.ui.input.touching = true;
+                if !caught && self.ui.finger_holds(at) {
+                    self.finger.as_mut().expect("just put down").dragging = true;
+                    self.ui.pointer_button(true);
+                }
             }
             TouchPhase::Moved => {
                 let Some(finger) = self.finger.as_mut().filter(|f| f.id == touch.id) else { return };
@@ -1059,7 +1063,7 @@ impl Running {
     }
 
     // after a tap or a scroll the finger is gone, so nothing should stay lit as if a mouse rested there, and the keyboard follows the text field
-    fn after_touch_frame(&mut self, window: &Window) {
+    fn after_touch_frame(&mut self, _window: &Window) {
         #[cfg(target_os = "ios")]
         if self.ui.clicked_rect().is_some() && shell::knocks(&self.shell.settings) {
             ios::knock();
@@ -1786,7 +1790,6 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
             t_shell.as_secs_f64() * 1000.0,
         );
     }
-    shell.sidebar_open = args.iter().any(|a| a == "--sidebar");
     shell.phone |= args.iter().any(|a| a == "--phone");
     if let Some((top, bottom)) = pair("--insets") {
         shell.insets = shell::Insets { top, bottom, ..Default::default() };
@@ -1802,6 +1805,7 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         Some("downloads") => shell::Tab::Downloads,
         Some("stats") => shell::Tab::Stats,
         Some("search") => shell::Tab::Search,
+        Some("dj") => shell::Tab::Dj,
         _ => shell::Tab::Home,
     };
     if shell.tab == shell::Tab::Stats || args.iter().any(|a| a == "--story") {
@@ -1933,7 +1937,7 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         shell.queue_open = flag("--queue");
         shell.lyrics_open = flag("--lyrics");
         if flag("--menu") {
-            shell.open_menu_for_current();
+            shell.open_menu_for_current(value("--menu-page").map(String::as_str));
         }
         // pinned fully open unless asked otherwise, since the frames here never move the clock and the slide would never finish
         shell.full_progress = Some(value("--full-at").and_then(|v| v.parse().ok()).unwrap_or(1.0));
@@ -1945,12 +1949,22 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         }
     }
     match value("--sheet").map(String::as_str) {
-        Some("together") => shell.open_sheet_sample(true),
-        Some("playlist") => shell.open_sheet_sample(false),
+        Some("together") => shell.open_sheet_sample(true, false),
+        Some("room") => shell.open_sheet_sample(true, true),
+        Some("playlist") => shell.open_sheet_sample(false, false),
         _ => {}
     }
     if let Some(stage) = value("--dj") {
         shell.open_dj_sample(stage == "on");
+    }
+    if let Some(words) = value("--toast") {
+        shell.say(words);
+    }
+    if flag("--throw") {
+        shell.hold_up();
+    }
+    if flag("--alert") {
+        shell.show_alert_sample();
     }
     if let Some(stage) = value("--import") {
         shell.open_import_sample(stage);
@@ -1979,12 +1993,28 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         }
         draw(&mut ui, &mut shell, time - 1.8);
     }
+    if let Some(path) = value("--sample") {
+        shell.snapshot_sample(path, value("--page").map(String::as_str));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        draw(&mut ui, &mut shell, time - 1.9);
+        while shell.waiting() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            draw(&mut ui, &mut shell, time - 1.9);
+        }
+    }
     if let Some(filter) = value("--filter").and_then(|v| v.parse::<usize>().ok()) {
         shell.snapshot_library_filter(filter);
         draw(&mut ui, &mut shell, time - 1.8);
     }
     // --scroll moves the page on the open tab, home or library
-    let page = if value("--tab").map(String::as_str) == Some("library") { "library" } else { "home" };
+    let page = match value("--tab").map(String::as_str) {
+        Some("library") => "library",
+        Some("stats") => "stats-page",
+        _ => "home",
+    };
+    if value("--scroll").is_some() {
+        draw(&mut ui, &mut shell, time - 1.6);
+    }
     ui.scroll_to(ui::id(page), number("--scroll", 0.0));
     // --scroll-settings moves the settings page or list that's showing
     if let Some(y) = value("--scroll-settings").and_then(|v| v.parse::<f32>().ok()) {

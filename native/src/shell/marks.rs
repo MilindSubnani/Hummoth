@@ -1,13 +1,14 @@
 // what someone changed on a song by hand, and the songs and artists they don't want suggested, laid over everything youtube sends (the phone's SongEdits.kt and BlockedArtists.kt)
 
-use super::settings_prefs::{blur_enabled, pref_bool, pref_value, set_pref};
-use super::sheet::{centred, panel, scrim, TILE};
+use super::settings::action_pill;
+use super::settings_prefs::{pref_bool, pref_value, set_pref};
+use super::sheet::{centred, fit, panel, scrim, PAD, WIDTH};
 use super::Shell;
 use crate::backend::Reply;
-use crate::gfx::{Color, Scene, TextSystem};
-use crate::theme::{bold, cover_corner, font, TEXT, TEXT_SECONDARY, TEXT_TERTIARY};
-use crate::ui::{col, div, icon, id, image, row, text, Id, Ui};
-use crate::widgets::{bounce, hover, text_field, TextFieldOpts};
+use crate::gfx::{Scene, TextSystem};
+use crate::theme::{cover_corner, font, LINE, TEXT, TEXT_SECONDARY};
+use crate::ui::{col, div, id, image, row, text, Ui};
+use crate::widgets::{go, hover, icon_button, named, text_field, TextFieldOpts};
 use mochy_core::library::{AppSettings, LibrarySnapshot};
 use mochy_core::youtube::models::{AlbumRef, ArtistRef, SongItem, YTItem};
 use serde::{Deserialize, Serialize};
@@ -318,11 +319,7 @@ fn submit(shell: &mut Shell) {
     shell.toast("Saved your changes.".into());
 }
 
-const WIDTH: f32 = 400.0;
-const PAD: f32 = 18.0;
-const COVER: f32 = 132.0;
-const FIELD_H: f32 = 44.0;
-const HEIGHT: f32 = PAD * 2.0 + 36.0 + 14.0 + COVER + (22.0 + FIELD_H + 12.0) * 3.0 + 8.0 + 46.0;
+const COVER: f32 = 120.0;
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, w: f32, h: f32) {
     let showing = shell.song_form.open;
@@ -344,7 +341,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         shell.song_form.open = false;
         shell.toast("Put the song back the way it was.".into());
     }
-    let look = |placeholder| TextFieldOpts { placeholder, max_len: 200, height: FIELD_H, radius: 16.0, ..TextFieldOpts::default() };
+    let look = |placeholder| TextFieldOpts { placeholder, max_len: 200, ..TextFieldOpts::default() };
     let (title, _, a) = text_field(ui, id("sf-title"), &mut shell.song_form.title, look("Title"));
     let (by, _, b) = text_field(ui, id("sf-artists"), &mut shell.song_form.artists, look("Artists, with a comma between them"));
     let (album, _, c) = text_field(ui, id("sf-album"), &mut shell.song_form.album, look("No album"));
@@ -357,49 +354,31 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     scrim(ui, scene, text_system, id("sf-scrim"), open, w, h);
     let url = shell.song_form.picture.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| shell.backend.downloads.song_cover(&song));
     let art = shell.images.get(&shell.backend, &url, COVER, COVER, scene.scale());
-    let round = |ui: &mut Ui, me: Id, glyph: &'static str| {
-        let lit = hover(ui, me);
-        row().id(me).size(32.0, 32.0).radius(16.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(icon(glyph, 13.0, TEXT))
-    };
-    let label = |words: &'static str| text(words, bold(12.5, TEXT_SECONDARY)).h(16.0).margin(0.0, 0.0, 6.0, 4.0);
-    let cover_lit = hover(ui, id("sf-cover"));
-    let corner = cover_corner(16.0);
+    let lit = hover(ui, id("sf-cover"));
+    let corner = cover_corner(12.0);
     let cover = match art {
         Some(picture) => image(picture).size(COVER, COVER).radius(corner),
-        None => div().size(COVER, COVER).radius(corner).bg(TILE),
+        None => div().size(COVER, COVER).radius(corner).bg(LINE),
     };
-    let cover = row().id(id("sf-cover")).size(COVER, COVER).no_shrink().opacity(1.0 - 0.15 * cover_lit).child(cover);
-    let mut beside = col().grow(1.0).min_w(0.0).gap(10.0).child(text("Click the cover to use your own picture.", font(12.5, TEXT_SECONDARY)));
+    let mut beside = col().grow(1.0).min_w(0.0).gap(12.0).child(text("Tap the cover to use your own picture.", font(15.5, TEXT_SECONDARY)));
     if edited {
-        let lit = hover(ui, id("sf-undo"));
-        beside = beside.child(row().id(id("sf-undo")).self_start().h(34.0).px(14.0).radius(17.0).center().bg(Color::WHITE.with_alpha(0.08 + 0.08 * lit)).child(text("Undo my changes", bold(12.5, TEXT))));
+        beside = beside.child(row().child(action_pill(ui, id("sf-undo"), "Undo my changes", false, false)));
     }
-    let lit = hover(ui, id("sf-save"));
-    let press = bounce(ui, id("sf-save"), 1.0, 0.97);
-    let save = row()
-        .id(id("sf-save"))
-        .w_full()
-        .h(46.0)
-        .radius(23.0)
-        .center()
-        .bg(if ready { Color::WHITE.with_alpha(0.9 + 0.1 * lit) } else { TILE })
-        .scale(press)
-        .child(text("Save", bold(14.0, if ready { Color::BLACK } else { TEXT_TERTIARY })));
     let body = col()
+        .id(id("sf-body"))
         .w_full()
-        .child(row().h(36.0).align_center().justify_between().child(text("Edit song", bold(17.0, TEXT))).child(round(ui, id("sf-close"), "close")))
-        .child(row().margin(14.0, 0.0, 16.0, 0.0).gap(16.0).align_center().child(cover).child(beside))
-        .child(label("Title"))
-        .child(title)
-        .child(label("Artists").margin(12.0, 0.0, 6.0, 4.0))
-        .child(by)
-        .child(label("Album").margin(12.0, 0.0, 6.0, 4.0))
-        .child(album)
-        .child(div().h(16.0))
-        .child(save);
-    let rect = centred(shell, ui, w, h, WIDTH, HEIGHT + 10.0);
-    let (width, height) = (rect.w, rect.h);
-    ui.render(scene, text_system, panel(id("sf-panel"), open, 0.0, width, height, PAD, blur_enabled(&shell.settings)).child(body), rect);
+        .no_shrink()
+        .child(row().h(44.0).justify_between().margin(-8.0, -10.0, 0.0, 0.0).child(text("Edit song", crate::theme::title(19.0, TEXT))).child(icon_button(ui, id("sf-close"), "close", (20.0, 20.0), 44.0, 1.0)))
+        .child(text("Only changes how it looks for you.", font(15.5, TEXT_SECONDARY)))
+        .child(row().margin(18.0, 0.0, 0.0, 0.0).gap(18.0).child(row().id(id("sf-cover")).no_shrink().opacity(1.0 - 0.15 * lit).child(cover)).child(beside))
+        .child(named("Title", title))
+        .child(named("Artists", by))
+        .child(named("Album", album))
+        .child(go(ui, id("sf-save"), "Save", ready).w_full().margin(26.0, 0.0, 0.0, 0.0).opacity(if ready { 1.0 } else { 0.5 }));
+    let tall = fit(ui, id("sf-body"), open, 540.0) + PAD * 2.0;
+    let rect = centred(shell, ui, w, h, WIDTH, tall);
+    let inner = col().scroll_y(id("sf-scroll")).no_scrollbar().w_full().grow(1.0).min_h(0.0).child(body);
+    ui.render(scene, text_system, panel(shell, id("sf-panel"), open, rect, PAD).child(inner), rect);
 }
 
 #[cfg(test)]
