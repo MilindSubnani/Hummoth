@@ -1,0 +1,14 @@
+name: Speed
+on: { push: { branches: [speed-check] } }
+permissions: { contents: read }
+jobs:
+  speed:
+    strategy: { fail-fast: false, matrix: { os: [macos-latest, macos-15-intel, windows-latest, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release scnet -- --nocapture
+      - run: cargo run --release
+      - run: rustup target add aarch64-apple-ios && cargo build --release --target aarch64-apple-ios
+        if: startsWith(matrix.os, 'macos')
