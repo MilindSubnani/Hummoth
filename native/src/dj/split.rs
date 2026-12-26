@@ -1,24 +1,27 @@
-// tells a song's voice, drums and bass apart, with deezer's spleeter model (mit, see assets/models), run here in plain rust so it's the same on every device
-// each part is a share of the song's own sound, and what's left over is the rest of the band, so all four together are always exactly the song
+// tells a song's voice, drums and bass apart with scnet, and where in it someone sings with the voice half of deezer's spleeter model (both mit, see assets/models)
+// what's left over is the rest of the band, so all four together are always exactly the song
 
+use super::scnet;
 use realfft::num_complex::Complex32;
 use realfft::RealFftPlanner;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-static MODEL: &[u8] = include_bytes!("../../assets/models/parts.bin");
+static MODEL: &[u8] = include_bytes!("../../assets/models/voice.bin");
 
 pub const VOICE: usize = 0;
 pub const DRUMS: usize = 1;
 pub const BASS: usize = 2;
 pub const REST: usize = 3;
 
-// the model looks at 1024 bands up to 11 khz, 512 moments at a time
+// the one that hears voices looks at 1024 bands up to 11 khz, 512 moments at a time, the ones either side only giving it something to go by
 const BANDS: usize = 1024;
 const MOMENTS: usize = 512;
-// this many moments either side of what's kept only give the model something to go by
 const EDGE: usize = 64;
+// the one that takes a song apart needs fewer, and twice as many hardly make it better
+const PICTURE: usize = 256;
+const BESIDE: usize = 16;
 // what one picture is worth, in moments
-const PIECE: usize = MOMENTS - EDGE * 2;
+const PIECE: usize = PICTURE - BESIDE * 2;
 // a piece comes back with this many more at both ends, to lean into the ones beside it
 const LEAN: usize = 2;
 // its own look at the sound, in seconds, so any sample rate shows it the same picture
@@ -72,15 +75,11 @@ impl Page {
     }
 }
 
-fn nets() -> Vec<Net> {
+fn voice_net() -> Net {
     let mut page = Page(MODEL);
-    (0..4)
-        .map(|_| {
-            let down = (0..6).map(|l| page.layer(if l == 0 { 2 } else { WIDTHS[l - 1] }, WIDTHS[l], KERNEL, false)).collect();
-            let up = (0..6).map(|l| page.layer(if l == 0 { WIDTHS[5] } else { WIDTHS[5 - l] * 2 }, if l == 5 { 1 } else { WIDTHS[4 - l] }, KERNEL, true)).collect();
-            Net { down, up, last: page.layer(1, 2, 4, false) }
-        })
-        .collect()
+    let down = (0..6).map(|l| page.layer(if l == 0 { 2 } else { WIDTHS[l - 1] }, WIDTHS[l], KERNEL, false)).collect();
+    let up = (0..6).map(|l| page.layer(if l == 0 { WIDTHS[5] } else { WIDTHS[5 - l] * 2 }, if l == 5 { 1 } else { WIDTHS[4 - l] }, KERNEL, true)).collect();
+    Net { down, up, last: page.layer(1, 2, 4, false) }
 }
 
 // moments by bands by channels, one after another
@@ -102,11 +101,15 @@ fn times(rows: usize, into: usize, out: usize, a: &[f32], b: &[f32], c: &mut [f3
     unsafe { matrixmultiply::sgemm(rows, into, out, 1.0, a.as_ptr(), into as isize, 1, b.as_ptr(), out as isize, 1, 0.0, c.as_mut_ptr(), out as isize, 1) }
 }
 
+// half the processor at most, since a song is playing and a screen is drawing
+pub(super) fn hands() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
+}
+
 // shares the rows of a result out between a few threads
-fn shared(out: &mut [f32], row: usize, each: impl Fn(usize, &mut [f32]) + Sync) {
+pub(super) fn shared(out: &mut [f32], row: usize, each: impl Fn(usize, &mut [f32]) + Sync) {
     let rows = out.len() / row;
-    // half the processor at most, since a song is playing and a screen is drawing
-    let hands = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 3)).min(rows);
+    let hands = hands().min(rows);
     std::thread::scope(|s| {
         for (n, part) in out.chunks_mut(rows.div_ceil(hands) * row).enumerate() {
             let each = &each;
@@ -196,20 +199,20 @@ impl Net {
     }
 }
 
-// a sound taken to bands over time, and back
+// a sound taken to bands over time
 struct Looks {
     size: usize,
     hop: usize,
-    window: Vec<f32>,
     // moments, each both sides' bands
     all: Vec<[Vec<Complex32>; 2]>,
 }
 
 impl Looks {
-    fn take(stereo: &[f32], rate: u32) -> Self {
+    // soft looks fade in and out, as the one that hears voices was taught, the other one's begin and end at once
+    fn take(stereo: &[f32], rate: u32, soft: bool) -> Self {
         let hop = hop(rate);
         let size = hop * 4;
-        let window: Vec<f32> = (0..size).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / size as f32).cos()).collect();
+        let window: Vec<f32> = (0..size).map(|i| if soft { 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / size as f32).cos() } else { 1.0 }).collect();
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(size);
         let frames = stereo.len() / 2;
         let all = (0..frames.div_ceil(hop) + 3)
@@ -223,41 +226,15 @@ impl Looks {
                 })
             })
             .collect();
-        Self { size, hop, window, all }
+        Self { size, hop, all }
     }
 
-    // the sound of a share of every band
-    fn sound(&self, frames: usize, share: impl Fn(usize, usize, usize) -> f32) -> Vec<f32> {
-        let fft = RealFftPlanner::<f32>::new().plan_fft_inverse(self.size);
-        let mut out = vec![0.0f32; frames * 2];
-        // four windows squared over each other add up to one and a half
-        let gain = 1.0 / (1.5 * self.size as f32);
-        for (m, sides) in self.all.iter().enumerate() {
-            for (side, bands) in sides.iter().enumerate() {
-                let mut bands: Vec<Complex32> = bands.iter().enumerate().map(|(b, v)| v * share(m, side, b)).collect();
-                bands[0].im = 0.0;
-                if let Some(last) = bands.last_mut() {
-                    last.im = 0.0;
-                }
-                let mut real = fft.make_output_vec();
-                let _ = fft.process(&mut bands, &mut real);
-                for (i, v) in real.iter().enumerate() {
-                    if let Some(at) = (m * self.hop + i).checked_sub(self.size - self.hop).filter(|at| *at < frames) {
-                        out[at * 2 + side] += v * self.window[i] * gain;
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    // the picture the model sees from this moment on, empty before the start and after the end
-    fn picture(&self, from: isize) -> Sheet {
+    // the picture the one that hears voices sees from the start, empty after the end
+    fn picture(&self) -> Sheet {
         let mut data = vec![0.0; MOMENTS * BANDS * 2];
         // the model was taught on looks of 4096 samples, whatever length they are here
         let scale = 4096.0 / self.size as f32;
-        for t in 0..MOMENTS {
-            let Some(sides) = usize::try_from(from + t as isize).ok().and_then(|m| self.all.get(m)) else { continue };
+        for (t, sides) in self.all.iter().take(MOMENTS).enumerate() {
             for (side, bands) in sides.iter().enumerate() {
                 bands.iter().take(BANDS).enumerate().for_each(|(b, v)| data[(t * BANDS + b) * 2 + side] = v.norm() * scale);
             }
@@ -265,9 +242,14 @@ impl Looks {
         Sheet { tall: MOMENTS, wide: BANDS, deep: 2, data }
     }
 
-    // the pictures that go through the whole sound, where each begins and the moments of it that count
+    // the pictures that go through the whole sound, equally long, where each begins and the moments of it that count
     fn all_of_it(&self) -> Vec<(isize, std::ops::Range<usize>)> {
-        (0..self.all.len()).step_by(PIECE).map(|from| (from as isize - EDGE as isize, EDGE..EDGE + PIECE.min(self.all.len() - from))).collect()
+        let each = self.all.len().div_ceil(self.all.len().div_ceil(PIECE));
+        (0..self.all.len()).step_by(each).map(|from| (from as isize - BESIDE as isize, BESIDE..BESIDE + each)).collect()
+    }
+
+    fn at(&self, from: isize, t: usize) -> Option<(usize, &[Vec<Complex32>; 2])> {
+        usize::try_from(from + t as isize).ok().and_then(|m| Some((m, self.all.get(m)?)))
     }
 }
 
@@ -285,8 +267,8 @@ static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // voice, drums and bass, each interleaved stereo as long as the song, none when nobody wants it any more
 pub fn split(stereo: &[f32], rate: u32, wanted: impl Fn() -> bool) -> Option<[Vec<f32>; 3]> {
-    let looks = Looks::take(stereo, rate);
-    take_apart(&looks, stereo.len() / 2, &looks.all_of_it(), stereo.len() as f32 / 2.0 / rate as f32, false, wanted)
+    let looks = Looks::take(stereo, rate, false);
+    take_apart(&looks, stereo.len() / 2, &looks.all_of_it(), stereo.len() as f32 / 2.0 / rate as f32, wanted)
 }
 
 fn hop(rate: u32) -> usize {
@@ -295,7 +277,7 @@ fn hop(rate: u32) -> usize {
 
 // for going through a song a picture at a time: the frames of one piece, the frames it needs to hear before it, and all it needs to hear
 pub fn piece_frames(rate: u32) -> (usize, usize, usize) {
-    (PIECE * hop(rate), EDGE * hop(rate), MOMENTS * hop(rate))
+    (PIECE * hop(rate), BESIDE * hop(rate), PICTURE * hop(rate))
 }
 
 // how far a piece reaches into the ones beside it, in frames
@@ -308,52 +290,68 @@ pub fn piece(stereo: &[f32], rate: u32, wanted: impl Fn() -> bool) -> Option<[Ve
     let (long, before, all) = piece_frames(rate);
     assert_eq!(stereo.len(), all * 2);
     // a moment is heard over the three before it as well
-    let kept = EDGE - LEAN..MOMENTS - EDGE + LEAN + 3;
-    let parts = take_apart(&Looks::take(stereo, rate), all, &[(0, kept)], long as f32 / rate as f32, true, wanted)?;
+    let kept = BESIDE - LEAN..PICTURE - BESIDE + LEAN + 3;
+    let parts = take_apart(&Looks::take(stereo, rate, false), all, &[(0, kept)], long as f32 / rate as f32, wanted)?;
     let lean = lean_frames(rate);
     Some(parts.map(|p| p[(before - lean) * 2..(before + long + lean) * 2].to_vec()))
 }
 
-// keen gives the singer the benefit of the doubt, for when nobody should hear them any more
-fn take_apart(looks: &Looks, frames: usize, pictures: &[(isize, std::ops::Range<usize>)], secs: f32, keen: bool, wanted: impl Fn() -> bool) -> Option<[Vec<f32>; 3]> {
+fn take_apart(looks: &Looks, frames: usize, pictures: &[(isize, std::ops::Range<usize>)], secs: f32, wanted: impl Fn() -> bool) -> Option<[Vec<f32>; 3]> {
     let _busy = BUSY.lock();
     let began = std::time::Instant::now();
-    let nets = nets();
-    // the share each of the three has of every moment, side and band
-    let mut shares = [(); 3].map(|()| vec![0.0f32; looks.all.len() * BANDS * 2]);
+    let net = scnet::Net::load();
+    let fft = RealFftPlanner::<f32>::new().plan_fft_inverse(looks.size);
+    let mut parts = [(); 3].map(|()| vec![0.0f32; frames * 2]);
     for (from, kept) in pictures {
-        let picture = looks.picture(*from);
-        let mut loud: Vec<Vec<f32>> = Vec::new();
-        for net in &nets {
-            if !wanted() {
-                return None;
-            }
-            loud.push(net.run(&picture));
+        if !wanted() {
+            return None;
         }
-        let row = BANDS * 2;
-        for t in kept.clone() {
-            let Some(to) = usize::try_from(from + t as isize).ok().filter(|m| *m < looks.all.len()) else { continue };
-            for i in 0..row {
-                let l: [f32; 4] = std::array::from_fn(|p| {
-                    let v = loud[p][t * row + i];
-                    // measured on a real voice in a band: this leaves 5 db less of the singer behind, for half a db off the band
-                    if keen { (v * if p == VOICE { 1.6 } else { 1.0 }).powi(4) } else { v * v }
-                });
-                let all: f32 = l.iter().sum::<f32>() + 1e-10;
-                (0..3).for_each(|p| shares[p][to * row + i] = l[p] / all);
+        let moments = (kept.end + BESIDE - LEAN).min(PICTURE).next_multiple_of(2);
+        let seen = || (0..moments).filter_map(|t| Some((t, looks.at(*from, t)?.1)));
+        // as loud as the songs the model was taught on, whatever this one is: the square of a middling sample of both sides together
+        let power = seen().map(|(_, [l, r])| l.iter().zip(r).skip(1).map(|(l, r)| (l + r).norm_sqr()).sum::<f32>()).sum::<f32>() / 2.0 / (looks.size as f32).powi(2) / seen().count().max(1) as f32;
+        // nothing to take apart in silence
+        if power < 1e-10 {
+            continue;
+        }
+        // it was also taught on looks of 4096 samples, whatever length they are here, made this much smaller
+        let scale = 4096.0 / looks.size as f32 / 64.0 / power.sqrt();
+        let mut picture = scnet::Sheet::empty(scnet::BANDS, moments, scnet::DEEP);
+        for (t, sides) in seen() {
+            for (side, bands) in sides.iter().enumerate() {
+                for (b, v) in bands.iter().take(scnet::BANDS).enumerate() {
+                    let at = (b * moments + t) * scnet::DEEP + side * 2;
+                    (picture.data[at], picture.data[at + 1]) = (v.re * scale, v.im * scale);
+                }
+            }
+        }
+        let made = net.run(picture, &wanted)?;
+        // four looks lie over each other everywhere
+        let gain = 1.0 / (4.0 * looks.size as f32 * scale);
+        let mut real = fft.make_output_vec();
+        for (part, which) in parts.iter_mut().zip([scnet::VOICE, scnet::DRUMS, scnet::BASS]) {
+            for (t, side) in kept.clone().flat_map(|t| [(t, 0), (t, 1)]).filter(|(t, _)| *t < moments) {
+                let Some((m, _)) = looks.at(*from, t) else { continue };
+                // what's above the bands it sees stays with the rest of the band
+                let mut bands = fft.make_input_vec();
+                for (b, v) in bands.iter_mut().take(scnet::BANDS).enumerate() {
+                    let at = (b * moments + t) * scnet::DEEP * 4 + which * scnet::DEEP + side * 2;
+                    *v = Complex32::new(made.data[at], made.data[at + 1]);
+                }
+                bands[0].im = 0.0;
+                if let Some(last) = bands.last_mut() {
+                    last.im = 0.0;
+                }
+                // only fails on wrong lengths, and these are the planner's own
+                let _ = fft.process(&mut bands, &mut real);
+                for (i, v) in real.iter().enumerate() {
+                    if let Some(at) = (m * looks.hop + i).checked_sub(looks.size - looks.hop).filter(|at| *at < frames) {
+                        part[at * 2 + side] += v * gain;
+                    }
+                }
             }
         }
     }
-    let parts = std::array::from_fn(|p| {
-        looks.sound(frames, |m, side, b| {
-            if b < BANDS {
-                return shares[p][(m * BANDS + b) * 2 + side];
-            }
-            // above what the model sees, a part keeps the share it has of the band's top end, which for drums is most of it
-            let top = &shares[p][(m * BANDS + BANDS * 3 / 4) * 2..(m + 1) * BANDS * 2];
-            top.iter().skip(side).step_by(2).sum::<f32>() / (BANDS / 4) as f32
-        })
-    });
     PACE.store((began.elapsed().as_secs_f32() / secs.max(1.0) * 1000.0).max(1.0) as u32, Ordering::Relaxed);
     Some(parts)
 }
@@ -361,9 +359,9 @@ fn take_apart(looks: &Looks, frames: usize, pictures: &[(isize, std::ops::Range<
 // how loud the voice is, and everything, at every moment of a song as it's read, with only the quarter of the model that hears voices
 // a moment is about a fortieth of a second, and none comes back when nobody wants it any more
 pub fn voices(rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>, wanted: impl Fn() -> bool) -> Option<Vec<[f32; 2]>> {
-    let net = nets().swap_remove(VOICE);
+    let net = voice_net();
     let hop = hop(rate);
-    let step = PIECE;
+    let step = MOMENTS - EDGE * 2;
     let mut held = vec![0.0f32; EDGE * hop * 2];
     let (mut out, mut read, mut over) = (Vec::new(), 0usize, false);
     loop {
@@ -383,7 +381,7 @@ pub fn voices(rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>, wanted: imp
             return None;
         }
         let began = std::time::Instant::now();
-        let picture = Looks::take(&held[..held.len().min(MOMENTS * hop * 2)], rate).picture(0);
+        let picture = Looks::take(&held[..held.len().min(MOMENTS * hop * 2)], rate, true).picture();
         let voice = {
             let _busy = BUSY.lock();
             net.run(&picture)
@@ -431,16 +429,11 @@ mod tests {
         let read = |p: &str| -> Vec<f32> { std::fs::read(p).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect() };
         let picture = Sheet { tall: 512, wide: 1024, deep: 2, data: read("/tmp/split/in.f32") };
         let theirs = read("/tmp/split/ref.f32");
-        for (n, net) in nets().iter().enumerate() {
-            let began = std::time::Instant::now();
-            let ours = net.run(&picture);
-            let secs = began.elapsed().as_secs_f32();
-            let theirs = &theirs[n * ours.len()..(n + 1) * ours.len()];
-            let off = ours.iter().zip(theirs).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
-            let all = theirs.iter().map(|v| v * v).sum::<f32>();
-            println!("part {n}: {secs:.2}s, off by {:.1} db", 10.0 * (off / all).log10());
-            assert!(off < all * 0.003);
-        }
+        let ours = voice_net().run(&picture);
+        let off = ours.iter().zip(&theirs).map(|(a, b)| (a - b) * (a - b)).sum::<f32>();
+        let all = theirs[..ours.len()].iter().map(|v| v * v).sum::<f32>();
+        println!("off by {:.1} db", 10.0 * (off / all).log10());
+        assert!(off < all * 0.003);
     }
 
     // SPLIT=in.f32 (stereo 48k floats) writes the four parts beside it
@@ -458,19 +451,9 @@ mod tests {
     }
 
     #[test]
-    fn sound_comes_back_as_it_went_in() {
-        for rate in [44_100, 48_000] {
-            let sound: Vec<f32> = (0..rate as usize * 2).flat_map(|i| { let t = i as f32 / rate as f32; [(t * 1000.0).sin() * 0.3, (t * 7000.0).sin() * 0.2] }).collect();
-            let back = Looks::take(&sound, rate).sound(sound.len() / 2, |_, _, _| 1.0);
-            let off = sound.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-            assert!(off < 1e-4, "{rate}: {off}");
-        }
-    }
-
-    #[test]
     fn a_low_note_is_bass_and_nobody_waits_for_what_is_not_wanted() {
         let rate = 48_000u32;
-        let low: Vec<f32> = (0..rate as usize * 4).flat_map(|i| { let t = i as f32 / rate as f32; [0.25 * (std::f32::consts::TAU * 65.4 * t).sin() * (-(t % 0.5) * 3.0).exp(); 2] }).collect();
+        let low: Vec<f32> = (0..rate as usize * 4).flat_map(|i| { let t = i as f32 / rate as f32; [(1..9).map(|k| 0.15 * (std::f32::consts::TAU * 65.4 * k as f32 * t).sin() / k as f32).sum::<f32>(); 2] }).collect();
         let parts = split(&low, rate, || true).unwrap();
         let size = |v: &[f32]| v.iter().map(|v| v * v).sum::<f32>();
         assert!(size(&parts[BASS]) > size(&low) * 0.6 && size(&parts[VOICE]) < size(&low) * 0.05, "{} {}", size(&parts[BASS]) / size(&low), size(&parts[VOICE]) / size(&low));

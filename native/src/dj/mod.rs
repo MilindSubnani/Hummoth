@@ -8,4 +8,5 @@ pub mod hear;
 pub mod known;
 pub mod moves;
 pub mod plan;
+pub mod scnet;
 pub mod split;

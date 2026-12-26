@@ -33,8 +33,12 @@ Changes since 23 December 2026:
   the best parts and mixes them live. The listening, transitions and planning
   started from Crossmix in Mochy Music for Android; finding the tempo over whole
   bars, best parts, set planning and the live buttons are new
-- Songs are taken apart into voice, drums, bass and the rest with the 4stems model
-  of Spleeter by Deezer Research, MIT licence (native/assets/models/), repacked by
+- Songs are taken apart into voice, drums, bass and the rest with SCNet by Weinan
+  Tong and others (github.com/starrytong/SCNet), its small model as trained on
+  MUSDB18-HQ and shared by Roman Solovyev's Music-Source-Separation-Training, MIT
+  licence (native/assets/models/), repacked by scripts/scnet-to-parts.py and run
+  by new code in native/src/dj/scnet.rs. Where someone sings is heard with the voice
+  part of the 4stems model of Spleeter by Deezer Research, MIT licence, repacked by
   scripts/spleeter-to-parts.py and run by new code in native/src/dj/split.rs
 - Pictures to share, song edits, blocked songs and artists, a custom font, a home
   page that can be rearranged, and naming a song that's playing nearby

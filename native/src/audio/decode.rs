@@ -1480,7 +1480,7 @@ mod tests {
         let r = rate as usize;
         let off = |from: usize, to: usize, gone: f32| rms((from * r..to * r).map(|i| out[i * 2] - (whole[i] - parts[0][i] * gone)));
         assert!(off(1, 3, 0.0) < 0.001, "untouched it's the song, off by {}", off(1, 3, 0.0));
-        // over the seams between pieces too, which fall near 9 and 18 seconds
+        // over the seams between pieces too, which fall about every five seconds
         assert!(off(5, 20, 1.0) < 0.002, "off by {}", off(5, 20, 1.0));
     }
 
@@ -1538,8 +1538,8 @@ mod tests {
         let at_once = split::split(&stereo, rate, || true).unwrap();
         let stems = Stems::new(song.clone(), 28.0, rate, 0);
         let began = std::time::Instant::now();
-        (0..3).for_each(|n| stems.put(n, piece(song.clone(), rate, n, || true).unwrap()));
-        println!("{:.2} s for each second", began.elapsed().as_secs_f64() / 26.7);
+        (0..6).for_each(|n| stems.put(n, piece(song.clone(), rate, n, || true).unwrap()));
+        println!("{:.2} s for each second", began.elapsed().as_secs_f64() / 28.0);
         let frames = 48_000 * 26;
         let mut wide = vec![0.0; frames * WIDE];
         stems.lay(&mut wide, 0);
@@ -1559,8 +1559,7 @@ mod tests {
                 all += b * b;
             }
             println!("part {p}: {:.1} db", 10.0 * (off / all).log10());
-            // keener on the singer than the dj is, so near but not the same
-            assert!(off < all * 0.2);
+            assert!(off < all * 0.05);
         }
     }
 

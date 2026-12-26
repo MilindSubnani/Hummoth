@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-// pieces of about nine seconds kept ready ahead, each about five megabytes
-const AHEAD: u64 = 5;
+// pieces of about five seconds kept ready ahead, each about three megabytes
+const AHEAD: u64 = 9;
 
 pub(crate) struct Stems {
     pub song: Arc<StreamBuffer>,
