@@ -1754,9 +1754,20 @@ mod tests {
             let songs = [wav(&made_up(44_100, a, 130.0, 110.0, 0.0), 44_100), wav(&made_up(44_100, b, 130.0, down, 0.0), 44_100)];
             let [ours, theirs] = songs.each_ref().map(|s| Heard { voiced: true, ..listen(s.clone()).unwrap() });
             let mix = plan(&ours, &theirs, &Wish { earliest: 40_000.0, swap: (55_000.0, 95_000.0), parts: true, wild: 0.4, tricks: false, urge: None, recent: Vec::new(), apart_from: None, likes: Default::default() });
-            let judged = rehearse(&mix, tone(&theirs), 0.0, songs, [1.0; 2]).unwrap();
+            let judged = rehearse(&mix, tone(&theirs), 0.0, songs.clone(), [1.0; 2]).unwrap();
             println!("{a} into {b}: {:?} over {} beats, {judged:?} {:.2}", mix.mv, mix.length, judged.whole());
             assert!(mix.matched && judged.beat > 0.85 && judged.whole() > 0.8, "{judged:?} {mix:?}");
+            // and the pair somebody trains the dj with really is two different ways, each a sound that can be played
+            let wish = Wish { earliest: 10_000.0, swap: (45_000.0, 95_000.0), parts: true, wild: 0.6, tricks: false, urge: None, recent: Vec::new(), apart_from: None, likes: Default::default() };
+            let two = crate::dj::plan::two_ways(&ours, &theirs, &wish).unwrap();
+            assert!(crate::dj::known::apart(&two[0], &two[1]) > 0.5);
+            for way in two {
+                let (sound, length) = crate::audio::sample(&way, tone(&theirs), songs.clone(), [1.0; 2]).unwrap();
+                let mut d = decoder(48_000, sound);
+                let out = play(&mut d, length - 1.0);
+                let loud = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+                assert!(length > 12.0 && loud(&out[..48_000]) < loud(&out[480_000..576_000]) && loud(&out[480_000..576_000]) > 0.02, "{length} {:?}", way.mv);
+            }
         }
     }
 
