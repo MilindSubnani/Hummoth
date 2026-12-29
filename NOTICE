@@ -40,6 +40,14 @@ Changes since 23 December 2026:
   by new code in native/src/dj/scnet.rs. Where someone sings is heard with the voice
   part of the 4stems model of Spleeter by Deezer Research, MIT licence, repacked by
   scripts/spleeter-to-parts.py and run by new code in native/src/dj/split.rs
+- Beats and bars are counted with Beat This! by Francesco Foscarin, Jan Schlueter and
+  Gerhard Widmer (github.com/CPJKU/beat_this), MIT licence (native/assets/models/),
+  packed to 8 bits by scripts/beat-this-to-parts.py and run by new code in
+  native/src/dj/count.rs
+- Every hand-over is played through silently first and judged, mashups, build-ups,
+  training the DJ by ear, and a page where friends tap Fire
+- Screen readers through AccessKit (MIT or Apache-2.0) on Windows and Apple's own
+  on iPhone, keyboard control and bigger text
 - Pictures to share, song edits, blocked songs and artists, a custom font, a home
   page that can be rearranged, and naming a song that's playing nearby
 - Playlists from YouTube Music, Deezer, SoundCloud and Tidal links, and from a
