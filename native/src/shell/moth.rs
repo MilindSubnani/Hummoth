@@ -282,8 +282,10 @@ pub(super) fn step(shell: &mut Shell, ui: &mut Ui, w: f32, throwable: bool) {
 
     let still = |s: &Spring, to: f32| s.settled(to);
     let resting = still(&m.side, 0.0) && still(&m.lift, 0.0) && still(&m.lean, 0.0) && still(&m.burst, 0.0) && still(&m.size, 1.0) && still(&m.pull, 0.0) && (still(&m.knob, 0.0) || held) && still(&m.wings, spread);
-    if !resting || (playing && anim) {
+    if !resting {
         ui.keep_moving();
+    } else if playing && anim {
+        ui.keep_swaying();
     }
     if away {
         super::play_on::throw(shell);

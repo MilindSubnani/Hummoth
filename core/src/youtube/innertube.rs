@@ -21,7 +21,8 @@ pub struct InnerTube {
     visitor_data: RwLock<Option<String>>,
     own_visitor_ids: RwLock<HashMap<&'static str, String>>,
     visitor_mint_lock: tokio::sync::Mutex<()>,
-    stream_cache: RwLock<HashMap<String, StreamInfo>>,
+    // each song's link, and the quality it was looked up in
+    stream_cache: RwLock<HashMap<String, (String, StreamInfo)>>,
     proxy_port: RwLock<u16>,
     // the signed in account's cookies, only ever sent with the few asks that are about the account
     account: RwLock<Option<String>>,
@@ -1264,7 +1265,8 @@ impl InnerTube {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        if let Some(cached) = self.stream_cache.read().await.get(video_id).cloned() {
+        let wanted = quality.unwrap_or(if prefer_high_quality { "high" } else { "low" });
+        if let Some((_, cached)) = self.stream_cache.read().await.get(video_id).filter(|(tier, _)| tier == wanted).cloned() {
             if cached.expires_at_unix > now_unix {
                 return Ok(cached);
             }
@@ -1300,14 +1302,14 @@ impl InnerTube {
             info.patched_init = patched_init;
             // prune expired links and cap the cache so long sessions never pile up stream entries
             let mut cache = self.stream_cache.write().await;
-            cache.retain(|_, v| v.expires_at_unix > now_unix);
+            cache.retain(|_, (_, v)| v.expires_at_unix > now_unix);
             while cache.len() >= 48 {
-                let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.expires_at_unix).map(|(k, _)| k.clone()) else {
+                let Some(oldest) = cache.iter().min_by_key(|(_, (_, v))| v.expires_at_unix).map(|(k, _)| k.clone()) else {
                     break;
                 };
                 cache.remove(&oldest);
             }
-            cache.insert(video_id.to_string(), info.clone());
+            cache.insert(video_id.to_string(), (wanted.to_string(), info.clone()));
             return Ok(info);
         }
 
@@ -1318,7 +1320,7 @@ impl InnerTube {
     }
 
     pub async fn cached_stream(&self, video_id: &str) -> Option<StreamInfo> {
-        self.stream_cache.read().await.get(video_id).cloned()
+        self.stream_cache.read().await.get(video_id).map(|(_, info)| info.clone())
     }
 
     pub async fn invalidate_stream(&self, video_id: &str) {

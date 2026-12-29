@@ -204,6 +204,10 @@ impl Shell {
         if self.steer.is_some() {
             return self.backend.link_remote_play(vec![song], 0, 0.0, "next", None);
         }
+        // the dj plays what it likes best next, unless it's told
+        if self.dj.on() {
+            return self.dj_next(song);
+        }
         let at = (self.index + 1).min(self.queue.len());
         self.queue.insert(at, song.clone());
         if let Some(original) = self.unshuffled.as_mut() {

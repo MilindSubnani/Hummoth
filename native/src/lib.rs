@@ -17,6 +17,7 @@ mod gnome_panel;
 mod images;
 mod look;
 mod importing;
+mod kept;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
@@ -73,6 +74,9 @@ const FRAME_STALL: Duration = Duration::from_millis(250);
 
 // an unfocused window, or one drawn on the cpu by a software renderer, keeps animating at 30 fps instead of the screen's full rate
 const CAPPED_FRAME: Duration = Duration::from_millis(33);
+
+// how often what only sways while a song plays is drawn when nothing else moves
+const SWAY_FRAME: Duration = Duration::from_millis(33);
 
 // how close to the window's edge the pointer has to be to resize a window that has no frame of its own
 const RESIZE_EDGE: f32 = 6.0;
@@ -1279,7 +1283,13 @@ impl Running {
             self.next_wake = None;
             return;
         }
-        let delay = if ui_moving { Some(Duration::ZERO) } else { self.shell.next_wakeup(&self.ui, lh, time) };
+        let delay = if ui_moving {
+            Some(Duration::ZERO)
+        } else {
+            let next = self.shell.next_wakeup(&self.ui, lh, time);
+            // a moth swaying on its own looks the same at half the frames, and drawing is what empties a battery
+            if self.ui.swaying() { Some(next.map_or(SWAY_FRAME, |d| d.min(SWAY_FRAME.saturating_sub(now.elapsed())))) } else { next }
+        };
         match delay {
             // lyrics ask for every frame even while unfocused, so the cap counts from when this frame started
             Some(delay) if delay.is_zero() => match self.frame_cap() {

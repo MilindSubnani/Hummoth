@@ -242,7 +242,6 @@ pub struct Listener {
     band_of: Vec<usize>,
     band_bins: [f32; 4],
     pitch_of: Vec<Option<usize>>,
-    chroma: [f32; 12],
     flux: Vec<f32>,
     lead: Vec<f32>,
     share: Vec<f32>,
@@ -273,7 +272,6 @@ impl Default for Listener {
             band_of,
             band_bins,
             pitch_of,
-            chroma: [0.0; 12],
             flux: Vec::new(),
             lead: Vec::new(),
             share: Vec::new(),
@@ -387,7 +385,6 @@ impl Listener {
                 voiced_log += (power + 1e-10).ln();
             }
             if let Some(pitch) = self.pitch_of[bin] {
-                self.chroma[pitch] += magnitude;
                 // under 300 hz a bin is wider than a note, so chords are only read above it
                 if bin >= harmony_from {
                     chroma[pitch] += magnitude;
@@ -424,7 +421,10 @@ impl Listener {
         let beat_frames: Vec<usize> = beats.iter().map(|b| ms_to_frame(*b, f.rms.len())).collect();
         let (meter, bars, sections) = bars::find(&beat_frames, f);
         let sound = self.sounds(&beats, &beat_frames);
-        let (key, key_sure) = key_of(&self.chroma);
+        // from the long looks, since in the short ones a bin is wider than a note and every song came out in f or c
+        let mut notes = [0.0; 12];
+        self.looks.iter().for_each(|(look, _)| notes.iter_mut().zip(look).for_each(|(a, b)| *a += b));
+        let (key, key_sure) = key_of(&notes);
         let length_ms = self.total as f64 * 1000.0 / f64::from(RATE);
         // sound starts and stops 45 db under the loudest frame
         let quiet = f.rms.iter().fold(0.0f32, |a, b| a.max(*b)) * 0.0056;
@@ -806,6 +806,16 @@ pub(crate) mod tests {
         }
         // though the one heard once is the loudest
         assert!(h.energy_around(72_000.0, 8000.0) > h.energy_around(24_000.0, 8000.0));
+    }
+
+    #[test]
+    fn the_key_moves_with_the_song() {
+        // the same song played in every key there is, a minor one counted as the major one that shares its notes
+        let major = |step: u8| heard(120.0, 30.0, 220.0 * 2f64.powf(f64::from(step) / 12.0), 0.0).key.map(|(root, minor)| (root + if minor { 3 } else { 0 }) % 12).unwrap();
+        let first = major(0);
+        for step in 1..12 {
+            assert_eq!(major(step), (first + step) % 12, "{step} up");
+        }
     }
 
     #[test]

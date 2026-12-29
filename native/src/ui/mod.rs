@@ -150,6 +150,7 @@ pub struct Ui {
     time: f32,
     dt: f32,
     moving: bool,
+    swaying: bool,
 }
 
 impl Default for Ui {
@@ -193,6 +194,7 @@ impl Ui {
             time: 0.0,
             dt: 1.0 / 60.0,
             moving: false,
+            swaying: false,
         }
     }
 
@@ -202,6 +204,7 @@ impl Ui {
         self.time = time;
         self.dt = dt;
         self.moving = false;
+        self.swaying = false;
         let pointer = self.input.pointer;
         let under = |scroll: Option<Axis>| -> Option<Id> {
             let (x, y) = pointer?;
@@ -329,6 +332,15 @@ impl Ui {
     // something drawn by hand is still moving, so another frame is wanted
     pub fn keep_moving(&mut self) {
         self.moving = true;
+    }
+
+    // something only sways by itself, which needs far fewer frames than a hand on the screen does
+    pub fn keep_swaying(&mut self) {
+        self.swaying = true;
+    }
+
+    pub fn swaying(&self) -> bool {
+        self.swaying
     }
 
     // a value this element keeps from frame to frame, made fresh the first time it's asked for

@@ -65,6 +65,19 @@ impl StreamBuffer {
         }
     }
 
+    pub fn save(&self, to: &std::path::Path) -> io::Result<()> {
+        match &self.backing {
+            Backing::Memory { bytes, .. } => {
+                let whole = bytes.lock().map_err(|_| io::Error::other("the download stopped"))?;
+                if !whole.done || whole.failed {
+                    return Err(io::Error::other("the song isn't all here"));
+                }
+                std::fs::write(to, &whole.data)
+            }
+            Backing::File { path, .. } => std::fs::copy(path, to).map(drop),
+        }
+    }
+
     pub fn finish(&self, ok: bool) {
         if let Backing::Memory { bytes, arrived } = &self.backing {
             if let Ok(mut b) = bytes.lock() {

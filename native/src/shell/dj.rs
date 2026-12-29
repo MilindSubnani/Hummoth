@@ -31,6 +31,8 @@ const VERY_LAST_CALL: f64 = 35_000.0;
 
 // songs already played that are kept whole, so the music goes on when the internet doesn't
 const CRATE: usize = 5;
+// longer than this it's a whole set by another dj, in seconds
+const LONGEST_SONG: i64 = 15 * 60;
 // tries before a song that won't load is given up on, as long as others do
 const TRIES: u32 = 3;
 // how long after a hand-over it can still be called fire, in seconds of set
@@ -271,6 +273,28 @@ impl Shell {
         self.queue.insert(at.min(self.queue.len()), song);
     }
 
+    // a song that has to be the very next one, mixed in as well as it can be
+    pub(super) fn dj_next(&mut self, song: SongItem) {
+        if self.current.as_ref().is_some_and(|c| c.id == song.id) {
+            return;
+        }
+        let first = self.dj.wants.iter().map(|w| w.1 + 1).max().unwrap_or(0).max(2);
+        self.dj.wants.retain(|(id, _)| *id != song.id);
+        self.dj.wants.push((song.id.clone(), first));
+        self.dj.heard.retain(|id, heard| *id != song.id || heard.is_some());
+        self.dj.trouble.remove(&song.id);
+        // behind one that's already coming in
+        let at = self.index + if self.dj_locked() { 2 } else { 1 };
+        if let Some(from) = self.queue.iter().skip(self.index + 1).position(|s| s.id == song.id).map(|p| p + self.index + 1) {
+            self.move_in_queue(from, at.min(self.queue.len() - 1));
+        } else {
+            self.queue.insert(at.min(self.queue.len()), song);
+        }
+        if !self.dj_locked() {
+            self.dj_rethink();
+        }
+    }
+
     // the last hand-over was loved, and so are more like it
     pub(super) fn dj_fire(&mut self) {
         let Some((mix, _)) = self.dj.last_mix.take() else { return };
@@ -498,7 +522,9 @@ impl Shell {
         let mut at = self.index + 1;
         while at < self.queue.len() && at <= self.index + AHEAD {
             let id = &self.queue[at].id;
-            if self.dj.heard.get(id).is_some_and(Option::is_none) && !self.dj.shelf.contains_key(id) {
+            // an hour of somebody else's mixing isn't a song, unless it was asked for
+            let long = self.queue[at].duration.is_some_and(|d| d > LONGEST_SONG) && !self.dj.wants.iter().any(|(w, _)| w == id);
+            if long || self.dj.heard.get(id).is_some_and(Option::is_none) && !self.dj.shelf.contains_key(id) {
                 self.queue.remove(at);
             } else {
                 at += 1;
@@ -828,6 +854,12 @@ mod tests {
         assert!(shell.dj.wants.is_empty() && shell.dj.last_mix.is_some());
         shell.dj_fire();
         assert!(shell.dj.taste.of(&asked.id, None) > 0.3 && shell.dj.last_mix.is_none());
+        // play next means the very next one, whatever the dj would rather
+        run(&mut shell, 40.0, &|s| s.dj.next.is_some() && !s.dj_locked());
+        let rather = shell.dj.next.as_ref().unwrap().id.clone();
+        let told = [2, 3].map(song).into_iter().find(|s| s.id != rather && s.id != asked.id).unwrap();
+        shell.play_next(told.clone());
+        assert!(run(&mut shell, 60.0, &|s| s.dj.next.as_ref().is_some_and(|n| n.id == told.id)), "it chose {:?} over {}", shell.dj.next.as_ref().map(|n| &n.id), told.id);
         // the internet goes: everything still to come is out of reach, and one from earlier takes over
         shell.dj_rethink();
         shell.queue.truncate(shell.index + 1);

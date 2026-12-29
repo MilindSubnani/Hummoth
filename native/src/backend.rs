@@ -807,6 +807,7 @@ impl Backend {
                                     }
                                     if fresh {
                                         innertube.invalidate_stream(&song_id).await;
+                                        crate::kept::forget(&crate::kept::folder(), &song_id);
                                     }
                                     // a module that plays songs gets the first go, and youtube plays what none of them have
                                     let sources: Vec<Module> = mods.read().await.iter().filter(|m| m.enabled && m.plays_songs()).cloned().collect();
@@ -2471,6 +2472,9 @@ fn clear_covers_cache(library: &Library) -> u64 {
     let cache = library.data_dir().join("cache");
     let freed = dir_bytes(&cache);
     let _ = std::fs::remove_dir_all(&cache);
+    let songs = crate::kept::folder();
+    let freed = freed + if songs.starts_with(&cache) { 0 } else { dir_bytes(&songs) };
+    let _ = std::fs::remove_dir_all(&songs);
     freed
 }
 
@@ -2763,11 +2767,18 @@ fn youtube_meta(song_id: &str, info: &StreamInfo) -> StreamMeta {
 
 // asks youtube where the song lives and starts downloading it, answering as soon as the first bytes can
 async fn start_stream(innertube: &Arc<InnerTube>, song_id: &str, high_quality: bool) -> Result<Playable, String> {
+    if let Some(kept) = crate::kept::find(&crate::kept::folder(), song_id, high_quality) {
+        return Ok(kept);
+    }
     let info = youtube_audio(innertube, song_id, high_quality).await?;
     let buffer = StreamBuffer::new();
     let (duration, loudness_db) = (info.approx_duration, info.loudness_db);
     let meta = youtube_meta(song_id, &info);
-    tokio::spawn(download(innertube.clone(), song_id.to_string(), high_quality, info, buffer.clone()));
+    let (innertube, id, whole, about) = (innertube.clone(), song_id.to_string(), buffer.clone(), meta.clone());
+    tokio::spawn(async move {
+        download(innertube, id.clone(), high_quality, info, whole.clone()).await;
+        let _ = tokio::task::spawn_blocking(move || crate::kept::keep(&crate::kept::folder(), &id, high_quality, &whole, &about, duration)).await;
+    });
     Ok(Playable { buffer, duration, loudness_db, meta })
 }
 

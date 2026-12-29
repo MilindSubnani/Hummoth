@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 // goes up whenever the listening changes, so songs are heard afresh
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const KEPT: usize = 800;
 
 fn folder() -> PathBuf {
