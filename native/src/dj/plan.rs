@@ -730,8 +730,8 @@ pub struct Pick {
 impl Pick {
     // out of a hundred, for people
     pub fn match_score(&self) -> u32 {
-        // a pair that shares nothing scores about nothing, and the best of a big library a little over five
-        (45.0 + 54.0 * (1.0 - (-(self.score + 0.6).max(0.0) / 1.9).exp())).round() as u32
+        // a pair that shares nothing scores about nothing, and the best pairs in real sets about seven
+        (45.0 + 54.0 * (1.0 - (-(self.score + 0.6).max(0.0) / 3.2).exp())).round() as u32
     }
 }
 

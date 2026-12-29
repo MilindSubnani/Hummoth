@@ -1153,7 +1153,7 @@ mod tests {
         let started = Instant::now();
         let secs: u64 = std::env::var("MOCHY_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(540);
         let (mut on, mut mixes) = (String::new(), 0);
-        let mut worst = Duration::ZERO;
+        let (mut worst, mut offered) = (Duration::ZERO, Vec::new());
         while started.elapsed() < Duration::from_secs(secs) {
             let wanted: Vec<String> = shell.play.want_now.iter().chain(&shell.dj.asked).cloned().collect();
             for name in wanted {
@@ -1167,9 +1167,12 @@ mod tests {
             shell.pump(&gpu, &mut renderer);
             shell.tick_playback(started.elapsed().as_secs_f32());
             worst = worst.max(tick.elapsed());
+            if !shell.dj.offers.is_empty() {
+                offered = shell.dj.offers.iter().map(|o| o.score).collect();
+            }
             let now = shell.current.as_ref().map(|s| s.title.clone()).unwrap_or_default();
             if now != on {
-                println!("{:>4}s now {now} by {:?}", started.elapsed().as_secs(), shell.dj.moves.last());
+                println!("{:>4}s now {now} by {:?}, the choices were {offered:?}", started.elapsed().as_secs(), shell.dj.moves.last());
                 (on, mixes) = (now, mixes + 1);
             }
             assert!(shell.dj.on());
