@@ -8,7 +8,7 @@ use crate::canvas::{apple_art, apple_art_format, ArtistEditorial};
 use crate::gfx::{Fill, ImageId, Rect};
 use crate::shell::moth;
 use crate::theme::{bold, font, title, LIFT, TEXT, TEXT_SECONDARY};
-use crate::ui::{col, div, id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
+use crate::ui::{col, div, id, Id, image, paint, row, sub, text, text_raw, El, Painter, Ui};
 use crate::widgets::{back_button, bounce, go_with, heading, icon_button};
 use mochy_core::youtube::models::{ArtistPage, SongItem, YTItem};
 
@@ -33,6 +33,11 @@ pub enum ArtistAction {
 }
 
 impl ArtistView {
+    // its own place on the page, kept while another artist is looked at
+    pub fn rows(&self) -> Id {
+        id(&format!("artist {}", self.id))
+    }
+
     pub fn new(id: String, name: String) -> Self {
         Self { id, name, loaded: None, apple: None }
     }
@@ -102,7 +107,7 @@ impl ArtistView {
             action = ArtistAction::Radio;
         }
         let hero_h = Self::hero_height(area.h);
-        let scroll = ui.scroll_offset(id("artist"));
+        let scroll = ui.scroll_offset(self.rows());
         let still = self.still(area.w, hero_h).and_then(|url| covers.get(&url, area.w, hero_h));
         let logo = self.logo(covers);
         let thumb = match &self.loaded {
@@ -168,7 +173,7 @@ impl ArtistView {
             .child(icon_button(ui, id("artist-shuffle"), "shuffle", (23.0, 23.0), 48.0, 1.0))
             .child(icon_button(ui, id("artist-radio"), "radio", (23.0, 23.0), 48.0, 1.0));
 
-        let mut page = col().scroll_y(id("artist")).no_scrollbar().w_full().h_full().child(hero).child(buttons);
+        let mut page = col().scroll_y(self.rows()).no_scrollbar().w_full().h_full().child(hero).child(buttons);
         match &self.loaded {
             None => page = page.child(text("Opening...", font(15.5, TEXT_SECONDARY)).margin(16.0, 0.0, 0.0, frame.content_x)),
             Some(Err(message)) => {

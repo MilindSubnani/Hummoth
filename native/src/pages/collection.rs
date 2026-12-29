@@ -47,7 +47,7 @@ impl CollectionPage {
         if !self.editable || count == 0 {
             return (Reorder::default(), None);
         }
-        let drag = ui.reorder(id("collection-rows"), count, STRIDE, |i| id_at("collection-grip", i));
+        let drag = ui.reorder(self.opened.rows(), count, STRIDE, |i| id_at("collection-grip", i));
         let Some((from, to, _)) = drag.dropped else { return (drag, None) };
         let Some(Ok(collection)) = self.loaded.as_mut() else { return (drag, None) };
         let moved = (collection.songs[from].id.clone(), collection.songs[to].id.clone());
@@ -212,7 +212,7 @@ impl CollectionPage {
         drag: &Reorder,
         action: &mut Action,
     ) -> El<'a> {
-        let list_id = id("collection-rows");
+        let list_id = self.opened.rows();
         let list = col()
             .scroll_y(list_id)
             .w_full()

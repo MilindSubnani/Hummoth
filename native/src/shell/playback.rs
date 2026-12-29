@@ -637,6 +637,9 @@ impl Shell {
         if handoff.is_none() && self.play.want_now.as_deref() != Some(song_id.as_str()) && self.dj.take(&song_id, &result) {
             return;
         }
+        if handoff.is_none() && ![&self.play.want_now, &self.play.want_next].iter().any(|w| w.as_deref() == Some(song_id.as_str())) && self.take_lent(&song_id, &result) {
+            return;
+        }
         let expected = self.play.handoff.as_ref().filter(|_| !self.play.handoff_finished);
         if handoff.as_ref() != expected && (handoff.is_some() || self.play.want_now.as_deref() == Some(song_id.as_str())) {
             return;

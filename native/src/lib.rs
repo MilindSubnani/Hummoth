@@ -2150,7 +2150,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         ui.scroll_to(shell.settings_scroll_id(), y);
     }
     // --scroll-collection moves the song list of an album or playlist page opened with --open-playlist
-    ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
+    if let Some(rows) = shell.rows_shown() {
+        ui.scroll_to(rows, number("--scroll-collection", 0.0));
+    }
     if let Some(n) = value("--tabs").and_then(|v| v.parse().ok()) {
         ui.step(n);
         draw(&mut ui, &mut shell, time - 1.2);

@@ -1745,6 +1745,21 @@ mod tests {
         assert!(followed.0 > 8 && followed.2 < 12.0 && counted.2 > followed.2 * 2.0, "{followed:?} {counted:?}");
     }
 
+    // everything from hearing two songs to playing one into the other, so a change anywhere that makes mixes worse is caught
+    #[test]
+    fn mixes_stay_as_good_as_they_are() {
+        use crate::dj::hear::tests::made_up;
+        use crate::dj::plan::{plan, tone, Wish};
+        for (a, b, down) in [(124.0, 126.0, 110.0), (100.0, 97.0, 130.8)] {
+            let songs = [wav(&made_up(44_100, a, 130.0, 110.0, 0.0), 44_100), wav(&made_up(44_100, b, 130.0, down, 0.0), 44_100)];
+            let [ours, theirs] = songs.each_ref().map(|s| Heard { voiced: true, ..listen(s.clone()).unwrap() });
+            let mix = plan(&ours, &theirs, &Wish { earliest: 40_000.0, swap: (55_000.0, 95_000.0), parts: true, wild: 0.4, tricks: false, urge: None, recent: Vec::new(), apart_from: None, likes: Default::default() });
+            let judged = rehearse(&mix, tone(&theirs), 0.0, songs, [1.0; 2]).unwrap();
+            println!("{a} into {b}: {:?} over {} beats, {judged:?} {:.2}", mix.mv, mix.length, judged.whole());
+            assert!(mix.matched && judged.beat > 0.85 && judged.whole() > 0.8, "{judged:?} {mix:?}");
+        }
+    }
+
     #[test]
     fn a_seek_lands_on_the_very_frame() {
         use crate::dj::hear::tests::made_up;

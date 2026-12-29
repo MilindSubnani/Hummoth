@@ -38,6 +38,9 @@ pub(crate) struct Ready {
     tried: HashMap<String, u32>,
     studying: Option<(String, Receiver<()>)>,
     done: bool,
+    // songs a paired phone asked about, and the one being fetched for it
+    lent: std::collections::VecDeque<String>,
+    fetching: Option<(String, std::time::Instant)>,
 }
 
 fn file() -> std::path::PathBuf {
@@ -92,6 +95,45 @@ impl Shell {
         self.ready.tried.clear();
     }
 
+    // a paired phone wants to know how a song sounds, and one that never comes isn't waited for
+    pub(super) fn study_later(&mut self, id: &str) {
+        if !known::knows(id) && self.ready.lent.len() < 200 && !self.ready.lent.iter().any(|l| l == id) && self.ready.studying.as_ref().is_none_or(|(s, _)| s != id) {
+            self.ready.lent.push_back(id.into());
+        }
+    }
+
+    fn study_for_others(&mut self) {
+        if self.ready.fetching.as_ref().is_some_and(|(_, since)| since.elapsed().as_secs() > 60) {
+            self.ready.fetching = None;
+        }
+        if self.ready.studying.is_some() || self.ready.fetching.is_some() {
+            return;
+        }
+        let Some(id) = self.ready.lent.pop_front() else { return };
+        let Ok(song) = serde_json::from_value::<SongItem>(json!({ "id": id, "title": "", "artists": [], "duration": null, "thumbnail": "" })) else { return };
+        self.ready.fetching = Some((id, std::time::Instant::now()));
+        self.backend.stream(&song, high_quality_stream(&self.settings), false);
+    }
+
+    // the song a phone asked about came in, false when it's for something else
+    pub(super) fn take_lent(&mut self, id: &str, result: &Result<crate::backend::Playable, String>) -> bool {
+        if self.ready.fetching.take_if(|(f, _)| f == id).is_none() {
+            return false;
+        }
+        if let Ok(whole) = result {
+            let (tell, news) = channel();
+            let (name, buffer) = (id.to_string(), whole.buffer.clone());
+            std::thread::spawn(move || {
+                if let Some(heard) = crate::audio::listen(buffer.clone()).and_then(|h| crate::audio::listen_voice(buffer, &h)) {
+                    known::keep(&name, &heard);
+                }
+                let _ = tell.send(());
+            });
+            self.ready.studying = Some((id.into(), news));
+        }
+        true
+    }
+
     // looked at every few seconds, and does one thing at a time so the phone stays cool and the music that's on isn't disturbed
     pub(super) fn tick_ready(&mut self) {
         if !std::mem::replace(&mut self.ready.loaded, true) {
@@ -110,7 +152,8 @@ impl Shell {
             }
             self.ready.studying = None;
         }
-        if !self.ready.at_work() {
+        self.study_for_others();
+        if self.ready.studying.is_some() || !self.ready.at_work() {
             return;
         }
         let there = self.there();
@@ -148,6 +191,11 @@ impl Shell {
             let (tell, news) = channel();
             let name = id.clone();
             std::thread::spawn(move || {
+                // a computer that's paired and on does it for a phone, which is kinder to the battery
+                if cfg!(target_os = "ios") && known::heard_anywhere(&name, true).is_some() {
+                    let _ = tell.send(());
+                    return;
+                }
                 if let Some(heard) = crate::audio::listen(whole.buffer.clone()).and_then(|h| crate::audio::listen_voice(whole.buffer, &h)) {
                     known::keep(&name, &heard);
                 }

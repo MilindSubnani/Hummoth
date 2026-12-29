@@ -109,6 +109,7 @@ pub(super) fn handle_command(shell: &mut Shell, cmd: serde_json::Value) {
                 shell.add_to_queue(s);
             }
         }
+        "study" => shell.study_later(cmd["id"].as_str().unwrap_or_default()),
         "jump" => {
             if let Some(i) = cmd.get("index").and_then(|v| v.as_i64()) {
                 if i >= 0 && (i as usize) < shell.queue.len() {

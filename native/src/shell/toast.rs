@@ -13,6 +13,8 @@ pub(crate) enum ToastAct {
     TakeOut(Vec<String>),
     PutBack(Box<SongItem>, usize),
     Playlists,
+    // a playlist that was just made
+    Playlist(String, String),
     UseDownloads,
 }
 
@@ -50,8 +52,17 @@ impl Shell {
                 self.close_artist();
                 self.tab = super::Tab::Library;
             }
+            ToastAct::Playlist(id, title) => {
+                self.full_open = false;
+                self.open(crate::pages::Opened { id: crate::backend::CollectionId::Playlist(id), title, cover: None }, None);
+            }
             ToastAct::UseDownloads => self.play_from_here(),
         }
+    }
+
+    // the list of the album or playlist that's open, for snapshots
+    pub fn rows_shown(&self) -> Option<crate::ui::Id> {
+        self.route.as_ref().map(|r| r.opened.rows())
     }
 
     // the word that's showing, for a screen reader

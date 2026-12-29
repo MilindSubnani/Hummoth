@@ -84,6 +84,13 @@ pub struct Opened {
     pub cover: Option<String>,
 }
 
+impl Opened {
+    // its own list, so another one opened from it starts at its top and going back finds this one where it was
+    pub fn rows(&self) -> crate::ui::Id {
+        crate::ui::id(&format!("collection-rows {:?}", self.id))
+    }
+}
+
 // what clicking an item opens, albums and playlists get a page while songs and artists go through the covers' activate
 pub fn opens(item: &YTItem) -> Option<Opened> {
     match item {

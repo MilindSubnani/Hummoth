@@ -82,6 +82,8 @@ pub(crate) struct Dj {
     // when in the set something nobody saw coming, a mashup and a build up last were, in seconds, and the song that had its build up
     surprised: f32,
     mashed: f32,
+    // the song a mashup was made over and where in it, which goes when the plan changes before it's reached
+    mash: Option<(String, f64)>,
     wound: f32,
     built: Option<String>,
     // the song the queue was last looked through for
@@ -146,7 +148,7 @@ impl Dj {
         let name = id.to_string();
         std::thread::spawn(move || {
             // a song from another night is known already, and a new one is heard quickly first and then closely
-            let heard = known::heard(&name).or_else(|| crate::audio::listen(buffer.clone()));
+            let heard = known::heard_anywhere(&name, false).or_else(|| crate::audio::listen(buffer.clone()));
             let close = heard.clone().filter(|h| !h.voiced);
             let _ = tell.send(heard);
             if let Some(heard) = close.and_then(|h| crate::audio::listen_voice(buffer, &h)) {
@@ -897,6 +899,9 @@ impl Shell {
         // a song that comes without youtube's own measure is evened out by what was heard, which reads about a db over it
         let loudness = self.settings.normalize_volume.then(|| song.loudness_db.unwrap_or(f64::from(heard.loud_db) + 13.0));
         self.queued_stream_meta = Some(song.meta);
+        if self.dj.mash.as_ref().is_some_and(|(s, at)| self.dj.song.as_ref() == Some(s) && position < *at) {
+            (self.dj.mash, self.dj.mashed) = (None, self.dj.played - 1000.0);
+        }
         let extras = self.dj_borrow(&id, &heard, &mix, position);
         self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard), extras);
         self.play.queued_id = Some(id.clone());
@@ -911,7 +916,7 @@ impl Shell {
     fn dj_wind_up(&mut self, position: f64, until: f64) {
         let every = if self.dj_brave() < 0.6 { 600.0 } else { 300.0 };
         let energy = plan::arc(self.dj_through(), self.dj_push(), &self.dj_night());
-        if !self.dj_may("builds") || self.dj.urge.is_some() || energy < 0.5 || self.dj.played - self.dj.wound < every || self.dj.mashed == self.dj.played || self.dj.built == self.dj.song {
+        if !self.dj_may("builds") || self.dj.urge.is_some() || energy < 0.5 || self.dj.played - self.dj.wound < every || self.dj.mash.as_ref().is_some_and(|m| self.dj.song.as_ref() == Some(&m.0)) || self.dj.built == self.dj.song {
             return;
         }
         let Some(out) = self.dj.song.as_ref().and_then(|s| self.dj.of(s)).filter(|h| h.steady()).cloned() else { return };
@@ -919,6 +924,7 @@ impl Shell {
         let bar = out.meter() as f32;
         self.dj.built = self.dj.song.clone();
         self.dj.wound = self.dj.played;
+        crate::diag::log(&format!("the dj winds it up to {:.0} s", top.first / 1000.0));
         self.player.build_up(top.first - f64::from(bar) * 4.0 * top.period, top.period, bar);
     }
 
@@ -945,8 +951,8 @@ impl Shell {
                 found.push((p.clone(), id.clone(), extra));
             }
         }
-        if !found.is_empty() {
-            self.dj.mashed = self.dj.played;
+        if let Some((_, _, extra)) = found.first() {
+            (self.dj.mash, self.dj.mashed) = (Some((song.clone(), extra.at)), self.dj.played);
         }
         // every other song, a word of the next one
         if found.is_empty() && self.dj.set.len() % 2 == 1 {

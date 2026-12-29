@@ -487,6 +487,9 @@ impl Backend {
                     let local = LocalMusic::new(&library.data_dir());
                     let mods = Arc::new(tokio::sync::RwLock::new(modules::load(&library.data_dir())));
                     let link = LinkHub::new(library.clone(), local.clone());
+                    let (near, home) = (link.clone(), tokio::runtime::Handle::current());
+                    // asked from the dj's own threads, never from one of these
+                    let _ = crate::dj::known::ELSEWHERE.set(Box::new(move |version, song, patient| home.block_on(near.heard_there(version, song, patient))));
                     // caps concurrent cover decodes so startup shelves never pile up dozens of decoded bitmaps in ram
                     let image_gate = Arc::new(tokio::sync::Semaphore::new(4));
                     // caps concurrent mood category cover prefetches to avoid YouTube rate-limiting

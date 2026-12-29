@@ -26,6 +26,24 @@ pub fn heard(id: &str) -> Option<Heard> {
     serde_json::from_slice(&std::fs::read(file(&folder(), id)).ok()?).ok()
 }
 
+// asks the devices paired with this one what they heard in a song, true to let them listen to it first
+type Ask = Box<dyn Fn(u32, &str, bool) -> Option<Vec<u8>> + Send + Sync>;
+pub static ELSEWHERE: std::sync::OnceLock<Ask> = std::sync::OnceLock::new();
+
+// known here, or by a paired device, and then it's known here too
+pub fn heard_anywhere(id: &str, patient: bool) -> Option<Heard> {
+    heard(id).or_else(|| {
+        let theirs: Heard = serde_json::from_slice(&ELSEWHERE.get()?(VERSION, id, patient)?).ok()?;
+        // one that isn't whole would be believed for good
+        let whole = theirs.voiced && theirs.length_ms > 0.0 && theirs.sound.len() <= theirs.beats.len() && theirs.bars.iter().chain(&theirs.sections).all(|b| *b <= theirs.beats.len());
+        whole.then(|| {
+            crate::diag::log("a paired device had listened to this song already");
+            keep(id, &theirs);
+            theirs
+        })
+    })
+}
+
 pub fn keep(id: &str, heard: &Heard) {
     keep_in(&folder(), id, heard);
     let mut gists = GISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

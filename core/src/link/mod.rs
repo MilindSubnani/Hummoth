@@ -497,6 +497,13 @@ pub fn gateway_address() -> Option<String> {
     }
 }
 
+// where the dj keeps what it heard in one of youtube's songs, asked for as version/id, and none for anything else so nobody reads other files with it
+fn study_file(asked: &str) -> Option<(PathBuf, &str)> {
+    let (version, id) = asked.split_once('/')?;
+    let fine = version.parse::<u32>().is_ok() && id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    fine.then(|| (crate::profiles::base_dir().join("dj").join(format!("heard-{}", version.parse::<u32>().unwrap_or(0))).join(format!("{id}.json")), id))
+}
+
 // twelve letters and digits nobody can guess, for a link that's the only way in
 pub fn secret_word() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
@@ -1085,6 +1092,18 @@ impl LinkHub {
                 }
                 Response::ok()
             }
+            // how a song sounds, when the dj here has listened to it, so a phone doesn't spend its battery on finding out
+            p if p.starts_with("/dj/heard/") => {
+                let Some((path, id)) = study_file(&p["/dj/heard/".len()..]) else { return Response::status(404, "no such song") };
+                if let Ok(bytes) = tokio::fs::read(&path).await {
+                    return Response::bytes(bytes, "application/json");
+                }
+                if req.query.contains_key("study") && self.window_open.load(Ordering::Relaxed) {
+                    self.emit("link://command", json!({ "type": "study", "id": id }));
+                    return Response::status(202, "listening to it");
+                }
+                Response::status(404, "not heard yet")
+            }
             "/unlink" if req.method == "POST" => {
                 self.forget(&device.id).await;
                 Response::ok()
@@ -1567,6 +1586,25 @@ impl LinkHub {
             let _ = self.remote_start(&d.id).await;
             self.emit("link://toast", json!({ "message": format!("Controlling {}", d.name) }));
         }
+    }
+
+    // what a paired device that's on heard in a song, and with patience it's given the time to listen to it first
+    pub async fn heard_there(&self, version: u32, song: &str, patient: bool) -> Option<Vec<u8>> {
+        const MOST: u64 = 8 << 20;
+        study_file(&format!("{version}/{song}"))?;
+        let near: Vec<LiveDevice> = self.live.read().await.values().filter(|l| now_ms() - l.seen_at < LIVE_FOR_MS).cloned().collect();
+        let until = std::time::Instant::now() + Duration::from_secs(if patient { 90 } else { 3 });
+        for live in near {
+            let url = format!("{}/dj/heard/{version}/{song}{}", live.base(), if patient { "?study=1" } else { "" });
+            while let Ok(answer) = self.signed(&self.client, url.clone(), (&live.id, &live.key), None).timeout(Duration::from_secs(3)).send().await {
+                match answer.status().as_u16() {
+                    200 if answer.content_length().is_some_and(|n| n <= MOST) => return Some(answer.bytes().await.ok()?.to_vec()),
+                    202 if std::time::Instant::now() < until => tokio::time::sleep(Duration::from_secs(4)).await,
+                    _ => break,
+                }
+            }
+        }
+        None
     }
 
     pub async fn live_device(&self, id: &str) -> Option<LiveDevice> {
@@ -3188,6 +3226,36 @@ mod tests {
         hub.store.write().await.devices.push(device.clone());
         hub.mark_live(&device.id, "127.0.0.1", server.port, None).await;
         (hub, device, server, state)
+    }
+
+    // two real ends, the phone's question signed and the computer's answer read from where its dj keeps it
+    #[tokio::test]
+    async fn a_phone_asks_the_computer_how_a_song_sounds() {
+        const VERSION: u32 = 4_000_000_001;
+        let hub = || { let dir = std::env::temp_dir().join(format!("mochy-link-dj-{}", uuid::Uuid::new_v4())); std::fs::create_dir_all(&dir).unwrap(); LinkHub::new(Library::open(dir.join("Library.json")), LocalMusic::new(&dir)) };
+        let (computer, phone) = (hub(), hub());
+        let home = computer.clone();
+        let server = http::Server::start(0, Arc::new(move |req| { let home = home.clone(); Box::pin(async move { home.route(req).await }) })).await.unwrap();
+        let known = |id: &str, port: u16| serde_json::from_value::<PairedDevice>(json!({"id": id, "name": id, "key": "secret", "kind": KIND, "pairedAt": 0, "lastSeenAt": 0, "port": port})).unwrap();
+        computer.store.write().await.devices.push(known(phone.id(), 0));
+        phone.store.write().await.devices.push(known(computer.id(), server.port));
+        phone.mark_live(computer.id(), "127.0.0.1", server.port, None).await;
+
+        let folder = crate::profiles::base_dir().join("dj").join(format!("heard-{VERSION}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("abcdefghi-_.json"), b"{\"bpm\":124}").unwrap();
+        assert_eq!(phone.heard_there(VERSION, "abcdefghi-_", false).await.as_deref(), Some(&b"{\"bpm\":124}"[..]));
+        assert!(phone.heard_there(VERSION, "notheardyet", false).await.is_none());
+        // the window's open there, so it listens, and the answer is waited for
+        computer.window_shown();
+        let later = folder.join("listenfirst.json");
+        tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(2)).await; std::fs::write(later, b"{}").unwrap() });
+        assert!(phone.heard_there(VERSION, "listenfirst", true).await.is_some());
+        assert!(study_file("3/../../../a").is_none() && study_file("3/..%2Fsecret1").is_none() && study_file("x/abcdefghijk").is_none());
+        // nobody else is told anything
+        computer.store.write().await.devices.clear();
+        assert!(phone.heard_there(VERSION, "abcdefghi-_", false).await.is_none());
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[tokio::test]

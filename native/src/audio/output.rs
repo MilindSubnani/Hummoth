@@ -235,8 +235,10 @@ fn open_on(device: &cpal::Device, shared: Arc<Shared>, make_ring: &mut impl FnMu
     // a device unplugged or switched off ends the stream, and the player rebuilds it on the next frame
     let lost = shared.clone();
     let errors = move |e: cpal::Error| {
-        crate::diag::log(&format!("sound output stream error: {e}"));
-        lost.lost.store(true, Ordering::Release);
+        // some keep saying it many times over until it's rebuilt
+        if !lost.lost.swap(true, Ordering::AcqRel) {
+            crate::diag::log(&format!("sound output stream error: {e}"));
+        }
     };
     let stream = device
         .build_output_stream::<f32, _, _>(supported.config(), callback, errors, None)

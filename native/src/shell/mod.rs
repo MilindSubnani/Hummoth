@@ -2117,7 +2117,7 @@ impl Shell {
         let Some(view) = (if closing { self.closing_artist.take() } else { self.artist.take() }) else { return };
         self.cover_page(scene, main, m);
         let live = self.artist_canvas_image;
-        self.artist_banner_visible = ui.scroll_offset(id("artist")) < ArtistView::hero_height(main.h);
+        self.artist_banner_visible = ui.scroll_offset(view.rows()) < ArtistView::hero_height(main.h);
         let fade_id = sub(id("artist-canvas-fade"), id(&view.id));
         let fade = ui.flag(fade_id, live.is_some(), if settings_prefs::animations_enabled(&self.settings) { 0.6 } else { 0.0 });
         let clicked_rect = ui.clicked_rect();

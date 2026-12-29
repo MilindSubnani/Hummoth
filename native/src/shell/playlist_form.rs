@@ -106,6 +106,10 @@ fn submit(shell: &mut Shell) {
     let edit = if form.editing {
         PlaylistEdit::Edit { id: form.id, name, description, cover }
     } else {
+        if !form.songs.is_empty() {
+            let act = super::toast::ToastAct::Playlist(form.id.clone(), name.clone());
+            shell.toast_with(format!("{} {name}.", crate::i18n::tr_str("Saved as")), "Open", act);
+        }
         PlaylistEdit::Create { id: form.id, name, description, cover, songs: form.songs }
     };
     shell.backend.playlist(edit);
