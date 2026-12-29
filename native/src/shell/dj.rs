@@ -52,6 +52,9 @@ pub(super) struct Offer {
     mixes: Vec<Mix>,
 }
 
+// what the slider turns on, and from where
+const BOLD: [(&str, f32); 3] = [("mashups", 0.25), ("builds", 0.25), ("surprises", 0.25)];
+
 type Choice = Vec<Offer>;
 
 #[derive(Default)]
@@ -76,6 +79,11 @@ pub(crate) struct Dj {
     pub(super) page: usize,
     // one of them was picked by hand
     pub(super) picked: Option<String>,
+    // when in the set something nobody saw coming, a mashup and a build up last were, in seconds, and the song that had its build up
+    surprised: f32,
+    mashed: f32,
+    wound: f32,
+    built: Option<String>,
     // the song the queue was last looked through for
     gathered: Option<String>,
     // the parts of songs somebody kept because they love them
@@ -98,12 +106,18 @@ pub(crate) struct Dj {
     taste: Taste,
     // the hand-over just heard and when, until it's been called fire
     pub(super) last_mix: Option<(Mix, f32)>,
+    // when friends last tapped fire, in seconds of the set
+    pub cheered: Option<f32>,
     room: Room,
     // the songs a line was borrowed from tonight
     borrowed: Vec<String>,
 }
 
 impl Dj {
+    pub fn put_away(&mut self) {
+        self.on = false;
+    }
+
     pub fn on(&self) -> bool {
         self.on
     }
@@ -227,9 +241,34 @@ impl Shell {
         pref_bool(&self.settings, &["dj", "bestParts"], true)
     }
 
-    // moves meant to be heard, off unless they're asked for
+    // how much it may let itself be heard, from nobody noticing a thing to anything goes
+    pub(super) fn dj_brave(&self) -> f32 {
+        let before = if pref_bool(&self.settings, &["dj", "tricks"], false) { 0.7 } else { 0.4 };
+        pref_f32(&self.settings, &["dj", "brave"], before).clamp(0.0, 1.0)
+    }
+
+    // sets the slider and what goes with it, each of which can then be turned on or off by itself
+    pub(super) fn dj_be_brave(&mut self, to: f32) {
+        for (name, from) in BOLD {
+            save(self, name, json!(to >= from));
+        }
+        self.dj_set("brave", json!(to));
+    }
+
+    pub(super) fn dj_may(&self, name: &str) -> bool {
+        let from = BOLD.iter().find(|b| b.0 == name).map_or(1.0, |b| b.1);
+        pref_bool(&self.settings, &["dj", name], self.dj_brave() >= from)
+    }
+
+    // moves meant to be heard
     pub(super) fn dj_tricks(&self) -> bool {
-        pref_bool(&self.settings, &["dj", "tricks"], false)
+        self.dj_brave() >= 0.6 || self.dj_surprise_due()
+    }
+
+    // now and then something nobody saw coming, and not before people have settled in
+    fn dj_surprise_due(&self) -> bool {
+        let every = if self.dj_brave() > 0.84 { 600.0 } else { 1200.0 };
+        self.dj_may("surprises") && self.dj.played - self.dj.surprised > every
     }
 
     pub(super) fn dj_wild(&self) -> f32 {
@@ -358,6 +397,29 @@ impl Shell {
         self.toast("More like that coming.".into());
     }
 
+    // opens the page for friends, or shuts it so nothing answers any more
+    pub(crate) fn dj_let_friends(&mut self, on: bool) {
+        self.crowd = None;
+        if on {
+            self.crowd = mochy_core::link::local_address().and_then(|home| super::crowd::Crowd::open(&home));
+            if self.crowd.is_none() {
+                self.toast("Connect to Wi-Fi first, so your friends can reach it.".into());
+            }
+        }
+    }
+
+    // what friends tapped counts like the button here, and between hand-overs it's the song they mean
+    fn dj_hear_friends(&mut self) {
+        if self.crowd.as_mut().is_none_or(|c| c.fresh() == 0) {
+            return;
+        }
+        self.dj.cheered = Some(self.dj.played);
+        if self.dj.last_mix.as_ref().is_some_and(|(_, at)| !self.player.mixing() && self.dj.played - at < FIRE) {
+            return self.dj_fire();
+        }
+        self.dj_feel(0.12);
+    }
+
     fn dj_feel(&mut self, how: f32) {
         if let Some(song) = &self.current {
             self.dj.taste.song(&song.id, song.artists.first().map(|a| a.name.as_str()), how);
@@ -389,7 +451,8 @@ impl Shell {
         }
         let heard = std::mem::take(&mut self.dj.heard);
         let loved = self.bits.iter().map(|b| (b.song.id.clone(), b.from * 1000.0, b.to * 1000.0)).collect();
-        self.dj = Dj { on: true, heard, loved, taste: Taste::read(), ..Dj::default() };
+        // a set needs a few minutes before anything bold
+        self.dj = Dj { on: true, heard, loved, taste: Taste::read(), mashed: -200.0, wound: -400.0, ..Dj::default() };
         // a song that was waiting to follow on the usual way is chosen again by the dj
         self.player.unqueue();
         self.play.queued_id = None;
@@ -545,6 +608,7 @@ impl Shell {
             (false, true) => self.dj.room.stop(),
             _ => {}
         }
+        self.dj_hear_friends();
         self.dj.collect();
         if self.dj.song.as_ref() != Some(&current.id) {
             // a new song is on, by the plan or by hand
@@ -700,7 +764,8 @@ impl Shell {
             Some(Urge::Drop) => (soonest + 400.0, soonest + 400.0 + beat * 16.0),
             Some(Urge::Next) => (soonest + 1000.0, soonest + 22_000.0),
             None if parts => {
-                let (short, long) = (80_000.0 - 30_000.0 * f64::from(wild), 150_000.0 - 60_000.0 * f64::from(wild));
+                // real djs stay nearly four minutes on average, and this goes for the best of a song, so it's somewhere below that
+                let (short, long) = (105_000.0 - 40_000.0 * f64::from(wild), 180_000.0 - 80_000.0 * f64::from(wild));
                 (self.dj.landed + short + self.dj.keep, self.dj.landed + long + self.dj.keep)
             }
             None => (ends - 30_000.0, ends),
@@ -742,6 +807,9 @@ impl Shell {
         }
         let (through, night) = (self.dj_through(), self.dj_night());
         let energy = plan::arc(through, wish.wild, &night);
+        let surprise = self.dj_surprise_due();
+        // the songs further back it already knows, to see where each choice would lead
+        let later: Vec<Heard> = self.queue.iter().skip(self.index + 1 + AHEAD).take(24).filter_map(|s| known::gist(&s.id)).collect();
         // the last one of the night is one that's loved
         let minutes = self.dj_minutes() as f32 * 60.0;
         let last = minutes > 0.0 && self.dj.played + 160.0 > minutes;
@@ -756,7 +824,7 @@ impl Shell {
                 None if asked.iter().any(|w| !plan::locks(&out, w) && plan::locks(h, w)) => 0.4,
                 None => 0.0,
             };
-            liked * if last { 1.2 } else { 0.4 } + want - if last { 0.0 } else { plan::saved_for_later(h.drive, through, wish.wild, &night) }
+            liked * if last { 1.2 } else if surprise { 0.9 } else { 0.4 } + want - if last { 0.0 } else { plan::saved_for_later(h.drive, through, wish.wild, &night) }
         };
         let artist = |s: &SongItem| s.artists.first().map(|a| a.name.to_lowercase());
         let ours = artist(current);
@@ -773,7 +841,7 @@ impl Shell {
         let whole: Vec<Option<Playable>> = std::iter::once(&current.id).chain(options.iter().map(|o| &o.0)).map(|id| self.dj.shelf.get(id).cloned().or_else(|| (*id == current.id).then(|| self.player.source().map(|buffer| Playable { buffer, duration: None, loudness_db: None, meta: Default::default() })).flatten())).collect();
         std::thread::spawn(move || {
             let songs: Vec<(Arc<Heard>, f32)> = options.iter().map(|(_, h, extra)| (h.clone(), *extra)).collect();
-            let mut picks = plan::rank(&out, &songs, energy, &wish);
+            let mut picks = plan::rank(&out, &songs, &later, energy, &wish);
             if let (true, Some(best)) = (spare, picks.first_mut()) {
                 let gain = |at: usize, h: &Heard| if levelled { crate::audio::evening(Some(whole[at].as_ref().and_then(|w| w.loudness_db).unwrap_or(f64::from(h.loud_db) + 13.0))) } else { 1.0 };
                 let inc = &songs[best.at].0;
@@ -832,7 +900,26 @@ impl Shell {
         let extras = self.dj_borrow(&id, &heard, &mix, position);
         self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard), extras);
         self.play.queued_id = Some(id.clone());
+        if self.dj_surprise_due() && !matches!(mix.mv, Move::Seamless | Move::Dissolve | Move::SilkBlend) {
+            self.dj.surprised = self.dj.played;
+        }
+        self.dj_wind_up(position, mix.out_start);
         self.dj.next = Some(Next { id, mix });
+    }
+
+    // winds the song up into its own biggest moment, made of nothing but the song itself
+    fn dj_wind_up(&mut self, position: f64, until: f64) {
+        let every = if self.dj_brave() < 0.6 { 600.0 } else { 300.0 };
+        let energy = plan::arc(self.dj_through(), self.dj_push(), &self.dj_night());
+        if !self.dj_may("builds") || self.dj.urge.is_some() || energy < 0.5 || self.dj.played - self.dj.wound < every || self.dj.mashed == self.dj.played || self.dj.built == self.dj.song {
+            return;
+        }
+        let Some(out) = self.dj.song.as_ref().and_then(|s| self.dj.of(s)).filter(|h| h.steady()).cloned() else { return };
+        let Some(top) = plan::peak(&out, position + 9000.0, until - 14_000.0) else { return };
+        let bar = out.meter() as f32;
+        self.dj.built = self.dj.song.clone();
+        self.dj.wound = self.dj.played;
+        self.player.build_up(top.first - f64::from(bar) * 4.0 * top.period, top.period, bar);
     }
 
     // the moments of other songs laid over this one on the way to the next, never so many that they stop being a surprise
@@ -845,9 +932,24 @@ impl Shell {
         let work = f64::from(mix.length) * mix.out_beat * 2.0 + 25_000.0;
         let soonest = position + 5000.0 + work * f64::from(crate::dj::split::pace());
         let energy = plan::arc(self.dj_through(), self.dj_push(), &self.dj_night());
-        let mut found = Vec::new();
+        let mut found: Vec<(Playable, String, Extra)> = Vec::new();
+        // another song's singer over this one's music, when two songs fit as if they'd been written together
+        let every = if self.dj_brave() > 0.84 { 200.0 } else { 420.0 };
+        if self.dj_may("mashups") && energy > 0.4 && self.dj.played - self.dj.mashed > every {
+            // both have to be taken apart for it, and this one has to have settled into its own speed
+            let soonest = (soonest + 45_000.0 * f64::from(crate::dj::split::pace())).max(self.dj.landed + 25_000.0);
+            let until = mix.out_start - 13_000.0;
+            let guests = self.dj.spare.iter().map(|(s, p)| (&s.id, p)).chain(&self.dj.shelf).filter(|(id, p)| **id != song && !p.buffer.failed());
+            let best = guests.filter_map(|(id, p)| Some((extras::mashup(&out, self.dj.of(id)?, soonest, until)?, id, p))).max_by(|a, b| self.dj.taste.of(a.1, None).total_cmp(&self.dj.taste.of(b.1, None)));
+            if let Some((extra, id, p)) = best {
+                found.push((p.clone(), id.clone(), extra));
+            }
+        }
+        if !found.is_empty() {
+            self.dj.mashed = self.dj.played;
+        }
         // every other song, a word of the next one
-        if self.dj.set.len() % 2 == 1 {
+        if found.is_empty() && self.dj.set.len() % 2 == 1 {
             if let (Some(extra), Some(whole)) = (extras::tease(&out, heard, mix, soonest), self.dj.shelf.get(next)) {
                 found.push((whole.clone(), next.to_string(), extra));
             }

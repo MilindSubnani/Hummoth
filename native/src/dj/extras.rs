@@ -11,6 +11,8 @@ pub enum Kind {
     Again,
     // a third song's drums
     Drums,
+    // another song's singer over this one's music, for eight bars, this one's own singer standing back
+    Mashup,
 }
 
 // a few beats of another song played over this one, in this one's time, all times in milliseconds of each song's own
@@ -98,6 +100,51 @@ fn over_a_gap(kind: Kind, out: &Heard, from: &Heard, soonest: f64, until: f64, s
     Some(Extra { kind, at, beat, from: grid.snap(from.beats[first]), from_beat, beats, times: 1, shift })
 }
 
+// where another song's chorus could be sung over this one's music: eight bars whose beats and notes agree all the way through
+pub fn mashup(out: &Heard, guest: &Heard, soonest: f64, until: f64) -> Option<Extra> {
+    let long = guest.meter() * 8;
+    // two people playing by hand can't be held together this long by a line drawn through their beats
+    let even = |h: &Heard, from: usize, grid: &super::hear::Grid| (0..long).all(|n| (h.beats[from + n] - grid.first - ((h.beats[from] - grid.first) / grid.period).round() * grid.period - n as f64 * grid.period).abs() < 28.0);
+    if !locks(out, guest) || out.meter() != 4 || !out.voiced || !guest.voiced {
+        return None;
+    }
+    let sung = |h: &Heard, ms: f64, period: f64| over(h, ms, long, period).map(|v| f32::from(u8::from(v > 0.45))).sum::<f32>() / long as f32;
+    let (_, from, theirs) = guest
+        .bars
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| guest.phrase(*i) >= 4 && **b + long + 1 < guest.beats.len() && guest.beats[**b] > guest.starts_ms && guest.beats[**b + long] < guest.ends_ms)
+        .filter_map(|(_, b)| {
+            let grid = guest.grid(guest.beats[*b])?;
+            let ms = guest.beats[*b];
+            let share = sung(guest, ms, grid.period);
+            (share > 0.6 && even(guest, *b, &grid)).then(|| (share * 0.6 + guest.hook_over(ms, ms + long as f64 * grid.period), *b, grid))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let line = guest.sound.get(from..from + long)?;
+    let mut best: Option<(f32, f64, f64, i8)> = None;
+    for (i, b) in out.bars.iter().enumerate().filter(|(i, b)| out.phrase(*i) >= 4 && **b + long + 1 < out.beats.len()) {
+        let at = out.beats[*b];
+        let Some(grid) = out.grid(at).filter(|g| at >= soonest && out.beats[*b + long] <= until && even(out, *b, g)) else { continue };
+        if out.stops(at, at + long as f64 * grid.period).is_some() {
+            continue;
+        }
+        // the less there is to take out the cleaner it is
+        let ours = sung(out, at, grid.period);
+        for shift in [0i8, -1, 1] {
+            let bars: Vec<f32> = line.chunks(4).zip(out.sound[*b..].chunks(4)).map(|(t, o)| t.iter().zip(o).map(|(t, o)| chord(o, t, shift)).sum::<f32>() / 4.0).collect();
+            let (mean, least) = (bars.iter().sum::<f32>() / bars.len() as f32, bars.iter().copied().fold(f32::MAX, f32::min));
+            let fits = mean - 0.06 * f32::from(shift.abs()) - ours * 0.12 + out.phrase(i) as f32 * 0.005;
+            // one bar that rubs spoils it, so it's rather not done at all
+            if mean > 0.2 && least > 0.04 && ours < 0.7 && best.is_none_or(|(f, ..)| fits > f) {
+                best = Some((fits, grid.snap(at), grid.period, shift));
+            }
+        }
+    }
+    let (_, at, beat, shift) = best?;
+    Some(Extra { kind: Kind::Mashup, at, beat, from: theirs.snap(guest.beats[from]), from_beat: nearest(theirs.period, beat), beats: long, times: 1, shift })
+}
+
 // a third song's drums from two bars before the hand-over, or from its start when there's no time for that, until its own drums have changed hands
 pub fn drums(out: &Heard, third: &Heard, mix: &Mix, soonest: f64) -> Option<Extra> {
     let meter = out.meter();
@@ -125,6 +172,24 @@ mod tests {
     use super::*;
     use crate::dj::hear::tests::heard;
     use crate::dj::plan::{plan, Wish};
+
+    #[test]
+    fn a_mashup_needs_two_songs_that_fit_all_the_way_through() {
+        let song = |sung: std::ops::Range<usize>| { let h = heard(124.0, 120.0, 55.0, 0.0); Heard { vocal: (0..h.vocal.len()).map(|s| if sung.contains(&s) { 0.9 } else { 0.0 }).collect(), voiced: true, ..h } };
+        let (a, b) = (song(200..201), song(30..80));
+        let m = mashup(&a, &b, 20_000.0, 110_000.0).unwrap();
+        assert!(m.beats == 32 && m.at >= 20_000.0 && m.at + 32.0 * m.beat <= 110_200.0 && (28_000.0..66_000.0).contains(&m.from), "{m:?}");
+        // over the bars with the same chords
+        assert!(((m.at - m.from) / (m.beat * 16.0)).fract().abs() < 0.02 || ((m.at - m.from) / (m.beat * 16.0)).fract().abs() > 0.98, "{m:?}");
+        assert!(mashup(&song(0..120), &b, 20_000.0, 110_000.0).is_none(), "this one is sung from end to end");
+        assert!(mashup(&a, &song(200..201), 20_000.0, 110_000.0).is_none(), "nobody sings in that one");
+        let mut swung = song(30..80);
+        swung.beats.iter_mut().enumerate().for_each(|(n, b)| *b += 45.0 * (n as f64 * 0.4).sin());
+        assert!(mashup(&a, &swung, 20_000.0, 110_000.0).is_none(), "played by hand");
+        let tuned = Heard { sound: b.sound.iter().map(|s| Beat { notes: std::array::from_fn(|n| s.notes[(n + 6) % 12]), ..*s }).collect(), ..b.clone() };
+        let moved = mashup(&a, &tuned, 20_000.0, 110_000.0);
+        assert!(moved.is_none(), "{moved:?}");
+    }
 
     #[test]
     fn a_line_goes_where_nobody_sings_and_comes_from_where_someone_does() {

@@ -497,6 +497,11 @@ pub fn gateway_address() -> Option<String> {
     }
 }
 
+// twelve letters and digits nobody can guess, for a link that's the only way in
+pub fn secret_word() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
 // this computer's address on the wi-fi, for a network that hides devices from each other
 pub fn local_address() -> Option<String> {
     lan_ipv4_addrs().into_iter().next().map(|ip| ip.to_string())

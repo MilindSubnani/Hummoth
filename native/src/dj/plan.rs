@@ -173,6 +173,13 @@ fn moment(h: &Heard, ms: f64) -> f32 {
     after * 1.6 + rise.clamp(-0.3, 0.7) * 1.2 + bass.clamp(-0.3, 0.5) * 0.5
 }
 
+// the biggest moment of a song between two others, for a build up to land on, when it comes after a stretch with little singing
+pub fn peak(h: &Heard, from: f64, until: f64) -> Option<Grid> {
+    let run_up = |g: &Grid| voice(h, g.first - 16.0 * g.period, g.first) < 0.45 && g.first - 16.0 * g.period > from;
+    let bars = h.bar_starts().into_iter().enumerate().filter(|(i, ms)| h.phrase(*i) >= 4 && (from..until).contains(ms));
+    bars.filter_map(|(_, ms)| { let g = h.grid(ms)?; Some((moment(h, ms), Grid { first: g.snap(ms), period: g.period })) }).filter(|(m, g)| *m > 0.3 && run_up(g)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1)
+}
+
 struct Tempo {
     factor: f64,
 }
@@ -601,6 +608,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                 if seamless {
                     // the longer it takes the less there is to notice, unless the keys rub
                     long = if keys.is_some_and(|k| k >= 3) { 0.15 } else { 0.55 } * (1.0 - (-(whole / 1000.0 - 6.0) / 9.0).exp()) as f32;
+                    // across 1,557 real sets (kim and others, 2020) hand-overs last a whole number of phrases of 32 beats far more often than anything else
+                    long += if length % 32 == 0 { 0.14 } else { 0.0 };
                 } else if keys.is_some_and(|k| k >= 3) && !mv.drops() && length > 8 {
                     long -= 0.3;
                 }
@@ -661,7 +670,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
         likely.select_nth_unstable_by(TRIED, |a, b| b.0.total_cmp(&a.0));
         likely.truncate(TRIED);
     }
-    let shifts: &[i8] = if seamless { &[0, -1, 1, -2, 2] } else { &[0] };
+    // real djs hardly ever move a song's key, and then by a semitone
+    let shifts: &[i8] = if seamless { &[0, -1, 1] } else { &[0] };
     let mut best: Vec<(f32, Mix)> = Vec::new();
     for (mut score, mut mix) in likely {
         mix.level = level(out, inc, mix.swap_at(), mix.in_cue);
@@ -684,7 +694,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
             score += follows_on(&mix, out, inc) * 1.4;
         } else {
             if let Some(met) = meet(&mix, out, inc, shifts) {
-                score += (met.notes - 0.12) * 2.4 + if mix.matched { (met.groove - 0.6) * 1.0 } else { 0.0 } - met.uneven * 0.12 - (met.step - 2.0).max(0.0) * 0.1 - 0.17 * f32::from(met.shift.abs());
+                score += (met.notes - 0.12) * 2.4 + if mix.matched { (met.groove - 0.6) * 1.0 } else { 0.0 } - met.uneven * 0.12 - (met.step - 2.0).max(0.0) * 0.1 - 0.24 * f32::from(met.shift.abs());
                 (mix.shift, mix.ride) = (met.shift, met.ride);
             }
         }
@@ -725,6 +735,23 @@ impl Pick {
     }
 }
 
+// two ways to go from one song to the other that people could prefer one of, as unlike each other as they come
+pub fn two_ways(out: &Heard, inc: &Heard, wish: &Wish) -> Option<[Mix; 2]> {
+    let mut all: Vec<(f32, Mix)> = judged(out, inc, wish);
+    all.extend(judged(out, inc, &Wish { tricks: true, ..wish.clone() }).into_iter().take(2));
+    let unlike = |a: &Mix, b: &Mix| super::known::apart(a, b);
+    let mut best: Option<(f32, usize, usize)> = None;
+    for i in 0..all.len() {
+        for j in i + 1..all.len() {
+            let u = unlike(&all[i].1, &all[j].1);
+            if u > 0.5 && best.is_none_or(|b| u > b.0) {
+                best = Some((u, i, j));
+            }
+        }
+    }
+    best.map(|(_, i, j)| [all[i].1.clone(), all[j].1.clone()])
+}
+
 // why one song follows another, the way a friend would put it
 pub fn reason(out: &Heard, inc: &Heard, mix: &Mix) -> [&'static str; 2] {
     let notes = match keys(out, inc) {
@@ -755,12 +782,13 @@ pub fn reason(out: &Heard, inc: &Heard, mix: &Mix) -> [&'static str; 2] {
 // the song to follow with and how
 #[cfg(test)]
 pub fn choose(out: &Heard, songs: &[(Arc<Heard>, f32)], energy: f32, wish: &Wish) -> Option<(usize, Mix)> {
-    rank(out, songs, energy, wish).into_iter().next().map(|p| (p.at, p.mixes[0].clone()))
+    rank(out, songs, &[], energy, wish).into_iter().next().map(|p| (p.at, p.mixes[0].clone()))
 }
 
 // the songs to follow with, best first, every likely one tried against this one, extra being what else speaks for or against each
-pub fn rank(out: &Heard, songs: &[(Arc<Heard>, f32)], energy: f32, wish: &Wish) -> Vec<Pick> {
-    let mut order: Vec<(usize, f32)> = songs.iter().enumerate().map(|(i, (h, extra))| (i, follows(out, h, energy, wish.tricks) + extra)).collect();
+// later are songs that could come after that, so it never paints itself into a corner
+pub fn rank(out: &Heard, songs: &[(Arc<Heard>, f32)], later: &[Heard], energy: f32, wish: &Wish) -> Vec<Pick> {
+    let mut order: Vec<(usize, f32)> = songs.iter().enumerate().map(|(i, (h, extra))| (i, follows(out, h, energy, wish.tricks) + extra + 0.35 * onward(i, songs, later, energy, wish.tricks))).collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
     order.truncate(SONGS_TRIED);
     let mut picks: Vec<Pick> = order
@@ -772,6 +800,15 @@ pub fn rank(out: &Heard, songs: &[(Arc<Heard>, f32)], energy: f32, wish: &Wish) 
         .collect();
     picks.sort_by(|a, b| b.score.total_cmp(&a.score));
     picks
+}
+
+// how good the two songs after this one could be, a song that leads nowhere being a poor choice however well it fits now
+fn onward(from: usize, songs: &[(Arc<Heard>, f32)], later: &[Heard], energy: f32, tricks: bool) -> f32 {
+    let all: Vec<&Heard> = songs.iter().map(|s| &*s.0).chain(later).collect();
+    let step = |from: usize, not: usize| all.iter().enumerate().filter(|(i, _)| *i != from && *i != not).map(|(i, h)| (i, follows(all[from], h, energy, tricks))).max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some((next, one)) = step(from, from) else { return 0.0 };
+    // against the best there is, so it only tells the choices apart
+    (one + 0.5 * step(next, from).map_or(0.0, |s| s.1)) / 1.5 - 2.0
 }
 
 // how well a song would follow going only by the little that's kept of every song ever heard
@@ -844,7 +881,11 @@ pub fn saved_for_later(drive: f32, progress: f32, wild: f32, night: &[f32]) -> f
 fn follows(out: &Heard, inc: &Heard, energy: f32, tricks: bool) -> f32 {
     let bend = if tricks { MOST_BEND } else { SHARED_BEND };
     let beat = match (out.bpm, inc.bpm, tempo(out, inc, bend)) {
-        (Some(a), Some(b), Some(t)) => 1.0 - (a / (b * t.factor as f32) - 1.0).abs() / bend as f32 * 0.4,
+        (Some(a), Some(b), Some(t)) => {
+            // in those sets six songs in seven are bent less than five in a hundred
+            let off = (a / (b * t.factor as f32) - 1.0).abs();
+            1.0 - off / bend as f32 * 0.4 - (off - 0.05).max(0.0) * 6.0
+        }
         _ => 0.0,
     };
     let key = match keys(out, inc) {

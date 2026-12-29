@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#140b26">
+<title>Hummoth</title>
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:34px;padding:24px;background:radial-gradient(120% 90% at 50% 20%,#3a2170,#140b26 70%);color:#f6f1ff;font:600 18px/1.4 system-ui,sans-serif;text-align:center;touch-action:manipulation;overflow:hidden}
+h1{font-size:30px;line-height:1.15;letter-spacing:-.02em;text-wrap:balance}
+button{width:min(62vw,250px);aspect-ratio:1;border:0;border-radius:50%;background:#ffb56b;color:#2a1200;font:800 34px system-ui,sans-serif;cursor:pointer;transition:transform .16s}
+button:active{transform:scale(.93)}
+button:focus-visible{outline:4px solid #fff;outline-offset:6px}
+p{min-height:1.4em;color:#c9bbe6}
+i{position:fixed;font-style:normal;font-size:38px;pointer-events:none;animation:up 1.1s ease-out forwards}
+@keyframes up{to{transform:translateY(-46vh) scale(1.5);opacity:0}}
+@media(prefers-reduced-motion:reduce){i{display:none}button{transition:none}}
+</style>
+</head>
+<body>
+<h1>Love this mix?</h1>
+<button type="button">Fire</button>
+<p role="status">Tap it and the DJ plays more like this.</p>
+<script>
+const b=document.querySelector('button'),p=document.querySelector('p');let rest=0;
+b.onclick=async e=>{
+  const now=Date.now(),r=b.getBoundingClientRect(),f=document.createElement('i');
+  f.textContent='\u{1F525}';f.style.left=r.left+r.width*(.2+.5*Math.random())+'px';f.style.top=r.top+'px';
+  document.body.append(f);setTimeout(()=>f.remove(),1100);
+  if(now<rest)return;rest=now+1600;
+  try{const a=await fetch(location.pathname+'/fire',{method:'POST'});if(!a.ok)throw 0;p.textContent='The DJ heard you.'}
+  catch{p.textContent="Can't reach the DJ. Is this phone on the same Wi-Fi?"}
+};
+</script>
+</body>
+</html>

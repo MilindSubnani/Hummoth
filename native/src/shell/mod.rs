@@ -57,7 +57,10 @@ mod ease;
 mod ear;
 mod faces;
 mod dj_page;
+pub use dj_page::open_dj_how;
 mod together;
+mod crowd;
+mod train;
 mod transition_picture;
 #[cfg(any(target_os = "linux", windows))]
 mod tray_bridge;
@@ -185,6 +188,9 @@ pub struct Shell {
     pub(crate) ledger: crate::ledger::Ledger,
     report: ease::Report,
     pub(crate) ready: ready::Ready,
+    pub(crate) train: train::Train,
+    // friends' phones, for as long as they may tap fire
+    pub(crate) crowd: Option<crowd::Crowd>,
     // when the device was last asked how it's doing
     asked_device: f32,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
@@ -411,6 +417,8 @@ impl Shell {
             ledger: crate::ledger::Ledger::load(),
             report: ease::Report::default(),
             ready: ready::Ready::default(),
+            train: train::Train::default(),
+            crowd: None,
             asked_device: f32::MIN,
             full_open: false,
             queue_open: false,

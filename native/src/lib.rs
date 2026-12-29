@@ -2068,9 +2068,16 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         _ => {}
     }
     if let Some(stage) = value("--dj") {
-        shell.open_dj_sample(stage == "on");
+        shell.open_dj_sample(!matches!(stage.as_str(), "off" | "ready"));
         if stage == "ready" {
             shell.open_ready_sample();
+        }
+        if stage == "train" {
+            shell.open_training_sample();
+        }
+        if stage == "how" || stage == "friends" {
+            shell.dj_let_friends(stage == "friends");
+            crate::shell::open_dj_how(&mut ui);
         }
     }
     if let Some(words) = value("--toast") {
@@ -2132,6 +2139,10 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         draw(&mut ui, &mut shell, time - 1.6);
     }
     ui.scroll_to(ui::id(page), number("--scroll", 0.0));
+    if let Some(y) = value("--scroll-dj").and_then(|v| v.parse::<f32>().ok()) {
+        draw(&mut ui, &mut shell, time - 1.4);
+        ui.scroll_to(ui::id("dj-how-body"), y);
+    }
     // --scroll-settings moves the settings page or list that's showing
     if let Some(y) = value("--scroll-settings").and_then(|v| v.parse::<f32>().ok()) {
         // settings has to have opened once before it knows how far it scrolls

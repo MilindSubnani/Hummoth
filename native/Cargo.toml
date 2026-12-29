@@ -44,6 +44,8 @@ cpal = "0.18"
 rtrb = "0.4"
 rubato = "5"
 realfft = "3.5"
+# the code friends scan to tap fire for the dj, no dependencies of its own
+qrcodegen = "1.8"
 # the one heavy sum in telling a song's voice, drums and bass apart, with the processor's own fast path chosen as it runs
 matrixmultiply = "0.3"
 # css style flexbox and grid layout

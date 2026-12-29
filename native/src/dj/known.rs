@@ -102,6 +102,8 @@ pub struct Taste {
     songs: HashMap<String, f32>,
     artists: HashMap<String, f32>,
     pub blends: Blends,
+    // pairs of hand-overs judged by ear
+    pub trained: u32,
 }
 
 // the kinds of hand-over, each liked from -1 to 1
@@ -113,18 +115,26 @@ pub struct Blends {
     pub voice_over: f32,
     // the next song's pitch moved to fit
     pub moved: f32,
+    // one that lets itself be heard, with an echo or a spin and a drop
+    pub bold: f32,
 }
 
 // how much a hand-over is of each kind, -1 to 1
 fn kinds(mix: &Mix) -> Blends {
     let over = mix.hands.map_or(0.0, |h| (0..mix.length as usize).filter(|b| h.gains(false, *b as f32)[VOICE] > 0.7 && h.gains(true, *b as f32)[DRUMS] > 0.7).count() as f32 / mix.length);
-    Blends { long: if mix.length > 40.0 { 1.0 } else if mix.length > 20.0 { 0.0 } else { -1.0 }, voice_over: (over * 4.0 - 1.0).clamp(-1.0, 1.0), moved: if mix.shift == 0 { -1.0 } else { 1.0 } }
+    Blends { long: if mix.length > 40.0 { 1.0 } else if mix.length > 20.0 { 0.0 } else { -1.0 }, voice_over: (over * 4.0 - 1.0).clamp(-1.0, 1.0), moved: if mix.shift == 0 { -1.0 } else { 1.0 }, bold: if mix.mv.drops() { 1.0 } else { -1.0 } }
+}
+
+// how unlike two hand-overs are, in the ways people have a taste for
+pub fn apart(a: &Mix, b: &Mix) -> f32 {
+    let (a, b) = (kinds(a), kinds(b));
+    (a.long - b.long).abs() + (a.voice_over - b.voice_over).abs() + 0.7 * (a.moved - b.moved).abs() + 0.8 * (a.bold - b.bold).abs()
 }
 
 impl Blends {
     pub fn like(&self, mix: &Mix) -> f32 {
         let k = kinds(mix);
-        0.3 * (self.long * k.long + self.voice_over * k.voice_over + self.moved * k.moved)
+        0.3 * (self.long * k.long + self.voice_over * k.voice_over + self.moved * k.moved + self.bold * k.bold)
     }
 }
 
@@ -150,8 +160,17 @@ impl Taste {
 
     pub fn blend(&mut self, mix: &Mix, how: f32) {
         let k = kinds(mix);
-        for (held, kind) in [(&mut self.blends.long, k.long), (&mut self.blends.voice_over, k.voice_over), (&mut self.blends.moved, k.moved)] {
+        for (held, kind) in [(&mut self.blends.long, k.long), (&mut self.blends.voice_over, k.voice_over), (&mut self.blends.moved, k.moved), (&mut self.blends.bold, k.bold)] {
             *held = (*held + kind * how * 0.2).clamp(-1.0, 1.0);
+        }
+    }
+
+    // one hand-over was picked over another, so what they have in common says nothing
+    pub fn rather(&mut self, picked: &Mix, other: &Mix) {
+        let (a, b) = (kinds(picked), kinds(other));
+        self.trained += 1;
+        for (held, by) in [(&mut self.blends.long, a.long - b.long), (&mut self.blends.voice_over, a.voice_over - b.voice_over), (&mut self.blends.moved, a.moved - b.moved), (&mut self.blends.bold, a.bold - b.bold)] {
+            *held = (*held + by * 0.09).clamp(-1.0, 1.0);
         }
     }
 

@@ -441,29 +441,35 @@ pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: 
 
 // plays a hand-over nobody hears, much quicker than it lasts, and says how good it sounded
 pub(crate) fn rehearse(mix: &Mix, tone: (f32, f32), trim: f32, songs: [Arc<StreamBuffer>; 2], gains: [f32; 2]) -> Option<Judged> {
+    let (stereo, from, beat) = through(mix, tone, trim, songs, gains, hear::RATE, 10.0)?;
+    let mono: Vec<f32> = stereo.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5).collect();
+    let judged = judge(&mono, from, beat, mix.length as usize);
+    // taken apart, the two are evened out by what their parts really are, which can't be heard yet
+    Some(if mix.hands.is_some() { Judged { level: 1.0, ..judged } } else { judged })
+}
+
+// a hand-over from eight beats before it to so many after it, with the sample it begins on and how many a beat is
+pub(crate) fn through(mix: &Mix, tone: (f32, f32), trim: f32, songs: [Arc<StreamBuffer>; 2], gains: [f32; 2], rate: u32, after: f64) -> Option<(Vec<f32>, f32, f32)> {
     const LEAD: f64 = 8.0;
-    const RATE: u32 = hear::RATE;
-    let mut d = Decoder { shared: Arc::default(), rate: RATE, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0, baked: [1.0; 4] };
+    let mut d = Decoder { shared: Arc::default(), rate, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0, baked: [1.0; 4] };
     let lead = LEAD.min(mix.out_start / mix.out_beat).floor();
     let [ours, theirs] = songs;
     d.obey(Command::Load { buffer: ours.clone(), gain: gains[0], duration: 0.0, position: (mix.out_start - lead * mix.out_beat) / 1000.0, generation: 1 });
     d.current.as_mut()?.speed = mix.out_speed;
     d.obey(Command::Queue { buffer: theirs.clone(), gain: gains[1], duration: 0.0, mix: Some(Mixed { mix: mix.whole(), tone, trim, parts: Default::default() }) });
-    let beat = mix.out_beat * f64::from(RATE) / 1000.0 / f64::from(mix.out_speed);
-    let wanted = ((lead + f64::from(mix.length) + 10.0) * beat) as usize;
-    let mut mono = Vec::with_capacity(wanted);
-    while mono.len() < wanted {
+    let beat = mix.out_beat * f64::from(rate) / 1000.0 / f64::from(mix.out_speed);
+    let wanted = ((lead + f64::from(mix.length) + after) * beat) as usize * 2;
+    let mut out = Vec::with_capacity(wanted);
+    while out.len() < wanted {
         if ours.dropped() || theirs.dropped() || d.current.is_none() {
             return None;
         }
         d.produce();
         d.written += (d.ready.len() / d.wide()) as u64;
-        mono.extend(d.ready.chunks(d.wide()).map(|f| (f[0] + f[1]) * 0.5));
+        out.extend(d.ready.chunks(d.wide()).flat_map(|f| [f[0], f[1]]));
         d.ready.clear();
     }
-    let judged = judge(&mono, (lead * beat) as f32, beat as f32, mix.length as usize);
-    // taken apart, the two are evened out by what their parts really are, which can't be heard yet
-    Some(if mix.hands.is_some() { Judged { level: 1.0, ..judged } } else { judged })
+    Some((out, (lead * beat) as f32, beat as f32))
 }
 
 impl Decoder {
@@ -1126,7 +1132,8 @@ pub(crate) fn piece(song: Arc<StreamBuffer>, rate: u32, n: u64, wanted: impl Fn(
 }
 
 // the few beats an extra needs, brought to the playing song's tempo and pitch, with its loudness beside that song's in db
-pub(crate) fn make_over(buffer: Arc<StreamBuffer>, extra: &Extra, rate: u32, level: f32, until: Weak<OnceLock<Parts>>) -> Option<Over> {
+// a mashup has the playing song's own singer taken out under it too, that song coming with its gain and tone
+pub(crate) fn make_over(buffer: Arc<StreamBuffer>, extra: &Extra, rate: u32, level: f32, ours: Option<(Arc<StreamBuffer>, f32, Option<(f32, f32)>)>, until: Weak<OnceLock<Parts>>) -> Option<Over> {
     let long = extra.beats as f64 * extra.from_beat;
     let parts = apart(buffer, rate, extra.from, extra.from + long + 300.0, || until.strong_count() > 0)?;
     let which = if extra.kind == Kind::Drums { split::DRUMS } else { split::VOICE };
@@ -1161,6 +1168,27 @@ pub(crate) fn make_over(buffer: Arc<StreamBuffer>, extra: &Extra, rate: u32, lev
         sound.resize(sound.len() + delay * 5, 0.0);
         for i in delay..sound.len() {
             sound[i] += sound[i - delay] * 0.32;
+        }
+    }
+    if let (Kind::Mashup, Some((ours, gain, tone))) = (extra.kind, ours) {
+        let end = extra.at + extra.beats as f64 * extra.beat;
+        let parts = apart(ours, rate, extra.at, end + 50.0, || until.strong_count() > 0)?;
+        let at = (extra.at * f64::from(rate) / 1000.0) as u64;
+        let here = parts.sound.get(at.saturating_sub(parts.from) as usize..)?;
+        // as loud as the music it's sung over is right there, since a song's quiet part would be drowned by a voice set for its loud one
+        let power = |frames: &mut dyn Iterator<Item = f32>| { let (n, sum) = frames.fold((1.0f32, 0.0f32), |(n, sum), v| (n + 1.0, sum + v * v)); (sum / n).sqrt() };
+        let music = power(&mut here.iter().take(frames).step_by(7).map(|f| (0..3).filter(|p| *p != split::VOICE).map(|p| f32::from(f[p * 2])).sum::<f32>() / 16_384.0 * gain));
+        let voice = power(&mut sound.iter().step_by(14).copied().filter(|v| v.abs() > 0.004));
+        let fit = (music / voice.max(1e-4)).clamp(0.3, 1.6);
+        sound.iter_mut().for_each(|v| *v *= fit);
+        let mut own: Vec<f32> = here.iter().take(frames).flat_map(|f| [f[split::VOICE * 2], f[split::VOICE * 2 + 1]]).map(|v| f32::from(v) / 16_384.0 * gain).collect();
+        if let Some((low, high)) = tone {
+            Tone::new(rate, low, high).run(&mut own);
+        }
+        // out over a beat at either end, so it steps back and isn't cut off
+        for (i, (f, o)) in sound.chunks_exact_mut(2).zip(own.chunks_exact(2)).enumerate() {
+            let away = (i.min(frames - 1 - i) as f64 / beat).min(1.0) as f32;
+            (0..2).for_each(|s| f[s] -= o[s] * away);
         }
     }
     Some(Over { at: extra.at * f64::from(rate) / 1000.0, sound, until })
@@ -1862,7 +1890,7 @@ mod tests {
         // drums of a song a little slower, for two bars twice
         let other = wav(&made_up(44_100, 120.0, 60.0, 55.0, 0.0), 44_100);
         let extra = Extra { kind: Kind::Drums, at: 19_200.0, beat: 480.0, from: 20_000.0, from_beat: 500.0, beats: 8, times: 2, shift: 0 };
-        let over = make_over(other, &extra, 48_000, 0.0, Arc::downgrade(&parts)).unwrap();
+        let over = make_over(other, &extra, 48_000, 0.0, None, Arc::downgrade(&parts)).unwrap();
         assert_eq!(over.sound.len() / 2, 48_000 * 480 / 1000 * 16);
         let mut d = decoder(48_000, song);
         d.obey(Command::Over(over));
@@ -1933,6 +1961,34 @@ mod tests {
             if std::env::var("VOICE").is_ok() {
                 println!("  voice {}\n  bare  {}", h.vocal.iter().map(|v| char::from(b'0' + (v * 9.0) as u8)).collect::<String>(), row(&h.bare));
             }
+        }
+    }
+
+    // one real singer over other real songs, kept to measure: the guest's path first, then the others
+    #[test]
+    #[ignore = "needs songs, their paths split by | in MOCHY_DJ_SONGS, and a folder in MOCHY_KEEP_MIX"]
+    fn a_mashup_from_real_songs() {
+        let songs: Vec<_> = std::env::var("MOCHY_DJ_SONGS").unwrap().split('|').map(|p| (p.rsplit('/').next().unwrap().to_string(), StreamBuffer::from_file(p.into()).unwrap())).collect();
+        let heard = |b: &Arc<StreamBuffer>| { let h = listen(b.clone()).unwrap(); listen_voice(b.clone(), &h).unwrap() };
+        let guest = heard(&songs[0].1);
+        println!("guest {:?} in {:?}, sung {} s", guest.bpm, guest.key, guest.vocal.iter().filter(|v| **v > 0.45).count());
+        for (name, song) in &songs[1..] {
+            let ours = heard(song);
+            let found = crate::dj::extras::mashup(&ours, &guest, 20_000.0, ours.ends_ms - 15_000.0);
+            println!("{name} {:?} {:?} locks {}: {found:?}", ours.bpm, ours.key, crate::dj::plan::locks(&ours, &guest));
+            let Some(extra) = found else { continue };
+            let until = Arc::new(OnceLock::new());
+            let level = -guest.loud_db - 13.0;
+            let over = make_over(songs[0].1.clone(), &extra, 48_000, level, Some((song.clone(), 1.0, None)), Arc::downgrade(&until)).unwrap();
+            let mut d = decoder(48_000, song.clone());
+            d.obey(Command::Load { buffer: song.clone(), gain: 1.0, duration: 0.0, position: (extra.at - 8000.0) / 1000.0, generation: 1 });
+            let plain = play(&mut d, 8.0 + extra.beats as f64 * extra.beat / 1000.0 + 4.0);
+            let mut d = decoder(48_000, song.clone());
+            d.obey(Command::Load { buffer: song.clone(), gain: 1.0, duration: 0.0, position: (extra.at - 8000.0) / 1000.0, generation: 1 });
+            d.obey(Command::Over(over));
+            let mashed = play(&mut d, 8.0 + extra.beats as f64 * extra.beat / 1000.0 + 4.0);
+            keep(&format!("{name}-plain"), &plain, 48_000);
+            keep(&format!("{name}-mashed"), &mashed, 48_000);
         }
     }
 

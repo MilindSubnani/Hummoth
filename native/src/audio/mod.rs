@@ -344,6 +344,8 @@ impl Player {
             // well before the mix, on a thread of its own, and given up on when the plan changes
             let (mix, slots, songs, rate) = (mix.clone(), parts.each_ref().map(Arc::downgrade), [ours, source.clone()], self.output.as_ref().map_or(48_000, |o| o.rate));
             let sound = self.commands.clone();
+            // the playing song as it really sounds, for a singer to be taken out of it
+            let playing = self.current.as_ref().map(|s| (s.source.clone(), s.gain, s.mix.as_ref().map(|m| m.tone)));
             // how loud each of the others is beside the playing song
             let extras: Vec<_> = extras.into_iter().map(|(song, loudness, extra)| (song, 20.0 * evening(loudness).log10(), extra)).collect();
             std::thread::spawn(move || {
@@ -352,7 +354,7 @@ impl Player {
                 crate::diag::log(&format!("the dj took two songs apart, {:.2} s for each second", crate::dj::split::pace()));
                 for (song, level, extra) in extras {
                     crate::diag::log(&format!("the dj slips in a bit of another song: {:?} at {:.0} s", extra.kind, extra.at / 1000.0));
-                    if let Some((over, sound)) = decode::make_over(song, &extra, rate, level, slots[0].clone()).zip(sound.as_ref()) {
+                    if let Some((over, sound)) = decode::make_over(song, &extra, rate, level, playing.clone(), slots[0].clone()).zip(sound.as_ref()) {
                         let _ = sound.send(Command::Over(over));
                     }
                 }
@@ -759,6 +761,31 @@ impl Player {
 }
 
 // loudness evening, louder songs come down and quiet ones up a little, within limits
+// a hand-over as a little song of its own, to be listened to, with its length in seconds
+pub(crate) fn sample(mix: &crate::dj::plan::Mix, tone: (f32, f32), songs: [Arc<StreamBuffer>; 2], gains: [f32; 2]) -> Option<(Arc<StreamBuffer>, f64)> {
+    const RATE: u32 = 44_100;
+    let trim = (mix.level + 20.0 * (gains[0] / gains[1]).log10()).clamp(-6.0, 6.0);
+    let (mut sound, ..) = decode::through(mix, tone, trim, songs, gains, RATE, 14.0)?;
+    let (all, edge) = (sound.len() / 2, RATE as usize / 2);
+    sound.chunks_exact_mut(2).enumerate().for_each(|(i, f)| { let g = (i.min(all - 1 - i) as f32 / edge as f32).min(1.0); f.iter_mut().for_each(|v| *v *= g) });
+    let data = (sound.len() * 2) as u32;
+    let mut bytes = Vec::with_capacity(44 + data as usize);
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    [1u16, 2].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    [RATE, RATE * 4].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    [4u16, 16].iter().for_each(|v| bytes.extend(v.to_le_bytes()));
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    sound.iter().for_each(|s| bytes.extend(((s.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes()));
+    let song = StreamBuffer::new();
+    song.push(&bytes);
+    song.finish(true);
+    Some((song, all as f64 / f64::from(RATE)))
+}
+
 // plays each way of doing a hand-over through without a sound, and puts the one that really sounds best first
 pub(crate) fn rehearsed(mixes: &mut Vec<crate::dj::plan::Mix>, tone: (f32, f32), songs: [Arc<StreamBuffer>; 2], gains: [f32; 2]) {
     let began = std::time::Instant::now();

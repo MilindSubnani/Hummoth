@@ -74,8 +74,9 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let live = shell.dj.on();
     // a computer has a side to put what's coming in
     let beside = side.filter(|_| live);
-    if !live && shell.ready.open {
-        let body = col().w_full().h_full().scroll_y(id("dj-ready")).no_scrollbar().pad(top - 10.0, page.side, foot, page.side).children(super::ready::page(shell, ui, scene.scale(), page.desk));
+    if !live && (shell.ready.open || shell.train.open) {
+        let (name, inside) = if shell.train.open { ("dj-train", super::train::page(shell, ui, scene.scale(), page.desk)) } else { ("dj-ready", super::ready::page(shell, ui, scene.scale(), page.desk)) };
+        let body = col().w_full().h_full().scroll_y(id(name)).no_scrollbar().pad(top - 10.0, page.side, foot, page.side).children(inside);
         return ui.render(scene, text_system, if page.desk { row().w_full().h_full().child(body.max_w(720.0)) } else { body }, main);
     }
     let mut body = col().w_full().h_full().scroll_y(id(if live { "dj-live" } else { "dj-page" })).no_scrollbar().pad(top, page.side, foot, page.side);
@@ -152,6 +153,11 @@ fn before<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
         shell.ready.open = true;
     }
     out.push(list_row(ui, ready, Some("download"), "Get ready on Wi-Fi", Some(crate::i18n::tr_str("Fetch and study a playlist before the party").into()), None).margin(14.0, 0.0, 0.0, 0.0));
+    let train = id("dj-train-open");
+    if ui.clicked(train) {
+        shell.open_training();
+    }
+    out.push(list_row(ui, train, Some("swap"), "Train the DJ", Some(crate::i18n::tr_str("Pick the better of two mixes, so it learns your taste").into()), None));
     out
 }
 
@@ -377,7 +383,10 @@ fn on_air<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
     let t = ui.flag(fire, hot, 0.3);
     let lit = hover(ui, fire);
     let press = bounce(ui, fire, 1.0, 0.95);
-    let said = if t > 0.01 {
+    let cheers = shell.crowd.as_ref().map(|c| c.taps()).filter(|_| shell.dj.cheered.is_some_and(|at| shell.dj.played - at < 8.0));
+    let said = if let Some(n) = cheers.filter(|_| t < 0.01) {
+        row().h(44.0).gap(9.0).center().child(icon("fire", 21.0, ACCENT)).child(text_raw(format!("{} {n}", crate::i18n::tr_str("Fire from your friends:")), bold(15.0, ACCENT)))
+    } else if t > 0.01 {
         row().id(fire).h(44.0).px(18.0).gap(9.0).radius(22.0).center().bg(LIFT.with_alpha(LIFT.a + 0.06 * lit)).opacity(t).scale(press * (0.94 + 0.06 * t)).child(icon("fire", 21.0, ACCENT)).child(text("That mix was fire", bold(15.0, TEXT)))
     } else {
         text(if pref_bool(&shell.settings, &["behavior", "taps"], false) { "Tap to build up, again to drop" } else { "Hold to build up, let go to drop" }, font(14.0, TEXT_SECONDARY).lines(2)).max_w(if page.desk { 300.0 } else { 150.0 })
@@ -684,6 +693,10 @@ pub(super) fn how_open(ui: &mut Ui) -> bool {
     ui.memory::<View>(id("dj-view")).how
 }
 
+pub fn open_dj_how(ui: &mut Ui) {
+    ui.memory::<View>(id("dj-view")).how = true;
+}
+
 pub(super) fn shut_how(ui: &mut Ui) {
     ui.memory::<View>(id("dj-view")).how = false;
 }
@@ -706,11 +719,25 @@ pub(super) fn how(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
     if let Some(to) = moved {
         shell.dj_set("energy", json!(to));
     }
+    let brave = shell.dj_brave();
+    let (bold_bar, braver) = slider(ui, id("dj-brave"), brave, 0.0, 1.0, 0.05);
+    if let Some(to) = braver {
+        shell.dj_be_brave(to);
+    }
+    let says = match brave {
+        b if b < 0.25 => "Nobody notices",
+        b if b < 0.6 => "A few surprises",
+        b if b < 0.85 => "Hands in the air",
+        _ => "Anything goes",
+    };
     let ends = row().w_full().justify_between().child(text("Chill", font(14.0, TEXT_SECONDARY))).child(text("Energy", bold(14.0, TEXT))).child(text("Wild", font(14.0, TEXT_SECONDARY)));
-    let mut body = col().w_full().child(bar).child(ends.margin(0.0, 0.0, 10.0, 0.0)).child(line());
+    let mut body = col().w_full().child(bar.no_shrink()).child(ends.margin(0.0, 0.0, 14.0, 0.0)).child(line())
+        .child(text("How brave tonight?", bold(16.0, TEXT)).margin(16.0, 0.0, 0.0, 0.0)).child(text(says, title(27.0, ACCENT)).margin(6.0, 0.0, 6.0, 0.0)).child(bold_bar.no_shrink().margin(0.0, 0.0, 10.0, 0.0)).child(line());
     let rows = [
         ("bestParts", "Only the best parts", "Skips long intros, talking and applause.", shell.dj_parts()),
-        ("tricks", "Bold moves", "Lets you hear the change, like a club DJ.", shell.dj_tricks()),
+        ("mashups", "Mashups", "One song's singer over another song's music", shell.dj_may("mashups")),
+        ("builds", "Build-ups and drops", "Made from the song that's playing", shell.dj_may("builds")),
+        ("surprises", "A surprise now and then", "An old favourite or a sudden change", shell.dj_may("surprises")),
         ("extras", "Slip in bits of other songs", "A line from the next song, before it arrives.", shell.dj_extras()),
         ("room", "Feel the room", "Uses the microphone for loudness only. Nothing is kept or sent.", shell.dj_feels()),
         ("keepOrder", "Keep my order", "Plays your songs in the order you made.", shell.dj_keeps_order()),
@@ -723,6 +750,39 @@ pub(super) fn how(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
         let switch = toggle_switch(ui, me, on);
         body = body.child(list_row(ui, me, None, what, Some(crate::i18n::tr_str(why).into()), Some(switch)));
     }
+    let friends = id("dj-friends");
+    if ui.clicked(friends) {
+        shell.dj_let_friends(shell.crowd.is_none());
+    }
+    let switch = toggle_switch(ui, friends, shell.crowd.is_some());
+    body = body.child(list_row(ui, friends, None, "Friends can tap Fire", Some(crate::i18n::tr_str("They scan a code, with no app to install").into()), Some(switch)));
+    if let Some(crowd) = &shell.crowd {
+        let squares = crowd.code.clone();
+        let code = paint(move |p, r| {
+            // a code needs its quiet white edge and whole pixels, or cameras give up on it
+            p.scene.fill(r, 18.0, Color::WHITE);
+            let one = ((r.w - 28.0) / squares.len() as f32).floor();
+            let edge = (r.w - one * squares.len() as f32) * 0.5;
+            for (y, line) in squares.iter().enumerate() {
+                for (x, _) in line.iter().enumerate().filter(|(_, on)| **on) {
+                    p.scene.fill(crate::gfx::Rect::new(r.x + edge + x as f32 * one, r.y + edge + y as f32 * one, one, one), 0.0, Color::hex(0x120a22));
+                }
+            }
+        });
+        body = body.child(col().w_full().align_center().gap(12.0).pad(10.0, 0.0, 16.0, 0.0).child(code.size(203.0, 203.0).no_shrink())
+            .child(text("Scan this with a phone's camera. It has to be on the same Wi-Fi.", font(14.0, TEXT_SECONDARY).line_height(1.4).align(crate::gfx::Align::Center)))
+            .child(text_raw(crowd.link.clone(), font(13.0, TEXT_SECONDARY))));
+    }
+    let train = id("dj-how-train");
+    if ui.clicked(train) {
+        if shell.dj.on() {
+            shell.toast("Stop the DJ first, then train it.".into());
+        } else {
+            shut_how(ui);
+            shell.open_training();
+        }
+    }
+    body = body.child(list_row(ui, train, None, "Train the DJ", Some(crate::i18n::tr_str("Pick the better of two mixes, so it learns your taste").into()), None));
     let done = go(ui, id("dj-how-done"), "Done", true).w_full();
     let rect = centred(shell, ui, w, h, WIDTH, 640.0);
     let inner = col().w_full().h_full().gap(12.0).child(text("How it mixes", title(20.0, TEXT))).child(body.scroll_y(id("dj-how-body")).no_scrollbar().grow(1.0).min_h(0.0)).child(done);
