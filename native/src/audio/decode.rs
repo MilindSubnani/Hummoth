@@ -6,6 +6,7 @@ use super::touch;
 use super::Shared;
 use crate::dj::deck::{limit, Side, Stretch, Tone};
 use crate::dj::hear::{self, Heard};
+use crate::dj::judge::{judge, Judged};
 use crate::dj::moves::Move;
 use crate::dj::extras::{Extra, Kind};
 use crate::dj::plan::Mix;
@@ -436,6 +437,33 @@ pub(crate) fn run(commands: Receiver<Command>, mut ring: Producer<f32>, shared: 
         }
         d.produce();
     }
+}
+
+// plays a hand-over nobody hears, much quicker than it lasts, and says how good it sounded
+pub(crate) fn rehearse(mix: &Mix, tone: (f32, f32), trim: f32, songs: [Arc<StreamBuffer>; 2], gains: [f32; 2]) -> Option<Judged> {
+    const LEAD: f64 = 8.0;
+    const RATE: u32 = hear::RATE;
+    let mut d = Decoder { shared: Arc::default(), rate: RATE, channels: 2, current: None, queued: None, fade: None, blend: None, winding: None, overs: Vec::new(), owed: 0.0, ready: Vec::new(), written: 0, quiet: 0, baked: [1.0; 4] };
+    let lead = LEAD.min(mix.out_start / mix.out_beat).floor();
+    let [ours, theirs] = songs;
+    d.obey(Command::Load { buffer: ours.clone(), gain: gains[0], duration: 0.0, position: (mix.out_start - lead * mix.out_beat) / 1000.0, generation: 1 });
+    d.current.as_mut()?.speed = mix.out_speed;
+    d.obey(Command::Queue { buffer: theirs.clone(), gain: gains[1], duration: 0.0, mix: Some(Mixed { mix: mix.whole(), tone, trim, parts: Default::default() }) });
+    let beat = mix.out_beat * f64::from(RATE) / 1000.0 / f64::from(mix.out_speed);
+    let wanted = ((lead + f64::from(mix.length) + 10.0) * beat) as usize;
+    let mut mono = Vec::with_capacity(wanted);
+    while mono.len() < wanted {
+        if ours.dropped() || theirs.dropped() || d.current.is_none() {
+            return None;
+        }
+        d.produce();
+        d.written += (d.ready.len() / d.wide()) as u64;
+        mono.extend(d.ready.chunks(d.wide()).map(|f| (f[0] + f[1]) * 0.5));
+        d.ready.clear();
+    }
+    let judged = judge(&mono, (lead * beat) as f32, beat as f32, mix.length as usize);
+    // taken apart, the two are evened out by what their parts really are, which can't be heard yet
+    Some(if mix.hands.is_some() { Judged { level: 1.0, ..judged } } else { judged })
 }
 
 impl Decoder {
@@ -1937,6 +1965,7 @@ mod tests {
             let took = t.elapsed().as_millis();
             let level = mix.level + 20.0 * (gain(a) / gain(b)).log10();
             played += mix.swap_at() - landed;
+            println!("JUDGED {:?}", rehearse(&mix, tone(b), level.clamp(-6.0, 6.0), [songs[now].clone(), songs[next].clone()], [gain(a), gain(b)]).map(|j| (j, j.whole())));
             println!("MIX {}", serde_json::json!({"out": paths[now], "inc": paths[next], "mv": format!("{:?}", mix.mv), "length": mix.length, "swap": mix.swap, "out_start": mix.out_start, "out_beat": mix.out_beat, "in_cue": mix.in_cue, "in_beat": mix.in_beat, "matched": mix.matched, "part": mix.part, "shift": mix.shift, "eased": mix.out_speed, "hold": mix.hold, "hands": format!("{:?}", mix.hands), "ride": mix.ride, "level": mix.level, "bpm": [a.bpm, b.bpm], "sure": [a.sure, b.sure], "took": took, "stay": mix.swap_at() - landed, "knobs": (0..=(mix.length as usize + 8)).map(|q| { let (x, y) = (crate::dj::plan::heard_of(&mix, false, q as f32), crate::dj::plan::heard_of(&mix, true, q as f32)); [x[1], y[1]] }).collect::<Vec<_>>()}));
             (landed, recent) = (mix.in_cue, [recent, vec![mix.mv]].concat());
             let parts: [PartsSlot; 2] = Default::default();

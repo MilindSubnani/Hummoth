@@ -43,7 +43,16 @@ pub(super) struct Next {
     pub(super) mix: Mix,
 }
 
-type Choice = Option<(String, Mix)>;
+// a song the dj could go on with, how well it would fit and why, with the ways to bring it in
+#[derive(Clone, Debug)]
+pub(super) struct Offer {
+    pub id: String,
+    pub score: u32,
+    pub why: [&'static str; 2],
+    mixes: Vec<Mix>,
+}
+
+type Choice = Vec<Offer>;
 
 #[derive(Default)]
 pub(crate) struct Dj {
@@ -62,6 +71,13 @@ pub(crate) struct Dj {
     pub(super) next: Option<Next>,
     urge: Option<Urge>,
     planning: Option<Receiver<Choice>>,
+    // the best songs to go on with from this one, best first, and which three of them are showing
+    pub(super) offers: Vec<Offer>,
+    pub(super) page: usize,
+    // one of them was picked by hand
+    pub(super) picked: Option<String>,
+    // the parts of songs somebody kept because they love them
+    loved: Vec<(String, f64, f64)>,
     // songs loaded ahead, and what was heard in each, none for one that can't be read
     pub(super) shelf: HashMap<String, Playable>,
     heard: HashMap<String, Option<Arc<Heard>>>,
@@ -151,10 +167,10 @@ impl Dj {
     }
 
     fn collect(&mut self) {
-        let (heard, mut fell) = (&mut self.heard, Vec::new());
+        let (heard, loved, mut fell) = (&mut self.heard, &self.loved, Vec::new());
         self.listening.retain(|(id, news)| loop {
             match news.try_recv() {
-                Ok(Some(found)) => drop(heard.insert(id.clone(), Some(Arc::new(found)))),
+                Ok(Some(found)) => drop(heard.insert(id.clone(), Some(Arc::new(found.loving(&loved, id))))),
                 Ok(None) => fell.push(id.clone()),
                 Err(TryRecvError::Disconnected) => break false,
                 Err(TryRecvError::Empty) => break true,
@@ -370,7 +386,8 @@ impl Shell {
             self.set_repeat(REPEAT_OFF);
         }
         let heard = std::mem::take(&mut self.dj.heard);
-        self.dj = Dj { on: true, heard, taste: Taste::read(), ..Dj::default() };
+        let loved = self.bits.iter().map(|b| (b.song.id.clone(), b.from * 1000.0, b.to * 1000.0)).collect();
+        self.dj = Dj { on: true, heard, loved, taste: Taste::read(), ..Dj::default() };
         // a song that was waiting to follow on the usual way is chosen again by the dj
         self.player.unqueue();
         self.play.queued_id = None;
@@ -540,6 +557,7 @@ impl Shell {
             self.dj.wants.iter_mut().for_each(|w| w.1 += 1);
             self.dj.song = Some(current.id.clone());
             (self.dj.keep, self.dj.hold, self.dj.urge, self.dj.planning) = (0.0, 0.0, None, None);
+            (self.dj.offers, self.dj.page, self.dj.picked) = (Vec::new(), 0, None);
             let whole = self.dj.shelf.remove(&current.id).or_else(|| self.player.source().map(|buffer| Playable { buffer, duration: None, loudness_db: None, meta: Default::default() }));
             self.dj.spare.retain(|(s, p)| s.id != current.id && !p.buffer.dropped());
             self.dj.spare.extend(whole.map(|w| (current.clone(), w)));
@@ -596,9 +614,13 @@ impl Shell {
         }
         if let Some(planning) = &self.dj.planning {
             match planning.try_recv() {
-                Ok(choice) => {
+                Ok(offers) => {
                     self.dj.planning = None;
-                    if let Some((id, mix)) = choice {
+                    let first = offers.first().map(|o| (o.id.clone(), o.mixes[0].clone()));
+                    if self.dj.urge.is_none() {
+                        (self.dj.offers, self.dj.page) = (offers, 0);
+                    }
+                    if let Some((id, mix)) = first {
                         self.dj_take_choice(id, mix, position);
                     }
                 }
@@ -711,11 +733,54 @@ impl Shell {
             .map(|(i, s, h)| (s.id.clone(), h.clone(), extra(s, &h) - 0.05 * i as f32 - if ours.is_some() && artist(s) == ours { 0.3 } else { 0.0 }))
             .collect();
         let (tell, choice) = channel();
+        // with time to spare the likeliest ways of doing it are played through where nobody hears them, and the one that sounds best is taken
+        let spare = left > 25_000.0 && wish.urge.is_none();
+        let levelled = self.settings.normalize_volume;
+        let whole: Vec<Option<Playable>> = std::iter::once(&current.id).chain(options.iter().map(|o| &o.0)).map(|id| self.dj.shelf.get(id).cloned().or_else(|| (*id == current.id).then(|| self.player.source().map(|buffer| Playable { buffer, duration: None, loudness_db: None, meta: Default::default() })).flatten())).collect();
         std::thread::spawn(move || {
             let songs: Vec<(Arc<Heard>, f32)> = options.iter().map(|(_, h, extra)| (h.clone(), *extra)).collect();
-            let _ = tell.send(plan::choose(&out, &songs, energy, &wish).map(|(at, mix)| (options[at].0.clone(), mix)));
+            let mut picks = plan::rank(&out, &songs, energy, &wish);
+            if let (true, Some(best)) = (spare, picks.first_mut()) {
+                let gain = |at: usize, h: &Heard| if levelled { crate::audio::evening(Some(whole[at].as_ref().and_then(|w| w.loudness_db).unwrap_or(f64::from(h.loud_db) + 13.0))) } else { 1.0 };
+                let inc = &songs[best.at].0;
+                if let (Some(ours), Some(theirs)) = (&whole[0], &whole[best.at + 1]) {
+                    let gains = [gain(0, &out), gain(best.at + 1, inc)];
+                    crate::audio::rehearsed(&mut best.mixes, plan::tone(inc), [ours.buffer.clone(), theirs.buffer.clone()], gains);
+                }
+            }
+            let offers = picks.into_iter().map(|p| Offer { id: options[p.at].0.clone(), score: p.match_score(), why: plan::reason(&out, &songs[p.at].0, &p.mixes[0]), mixes: p.mixes }).collect();
+            let _ = tell.send(offers);
         });
         self.dj.planning = Some(choice);
+    }
+
+    // one of the three was picked, and comes in the way it was going to
+    pub(super) fn dj_choose(&mut self, id: &str) {
+        if self.dj_locked() {
+            return self.toast("The next song is already coming in.".into());
+        }
+        let Some(offer) = self.dj.offers.iter().find(|o| o.id == id).cloned() else { return };
+        let position = self.player.position() * 1000.0;
+        self.dj.picked = Some(offer.id.clone());
+        if self.dj.next.as_ref().is_some_and(|n| n.id == offer.id) {
+            return;
+        }
+        self.dj_rethink();
+        // the ones asked for before are still wanted, only after this
+        let mix = &offer.mixes[0];
+        let in_time = mix.out_start > position + 5000.0;
+        let split = self.dj_apart_from(position).is_some_and(|from| mix.out_start >= from);
+        let mix = if split || mix.hands.is_none() { mix.clone() } else { mix.whole() };
+        if in_time {
+            self.dj_take_choice(offer.id, mix, position);
+        } else if let Some(song) = self.queue.iter().find(|s| s.id == offer.id).cloned() {
+            self.dj_next(song);
+        }
+    }
+
+    // the next three of the ones that were looked at, and round to the first again
+    pub(super) fn dj_others(&mut self) {
+        self.dj.page = if (self.dj.page + 1) * 3 < self.dj.offers.len() { self.dj.page + 1 } else { 0 };
     }
 
     fn dj_take_choice(&mut self, id: String, mix: Mix, position: f64) {
@@ -779,7 +844,7 @@ impl Shell {
     // the dj's sheet before a set or in the middle of one, for snapshots
     pub fn open_dj_sample(&mut self, on: bool) {
         self.show_dj();
-        let songs: Vec<SongItem> = self.library.snapshot().map(|s| s.recent_songs.iter().take(8).cloned().collect()).unwrap_or_default();
+        let songs: Vec<SongItem> = if self.queue.len() > 1 { self.queue.iter().take(8).cloned().collect() } else { self.library.snapshot().map(|s| s.recent_songs.iter().take(8).cloned().collect()).unwrap_or_default() };
         let [now, next, ..] = &songs[..] else { return };
         if !on {
             return;
@@ -793,6 +858,9 @@ impl Shell {
         self.dj.shelf.insert(next.id.clone(), Playable { buffer: StreamBuffer::new(), duration: None, loudness_db: None, meta: Default::default() });
         self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new() } });
         self.dj.last_mix = self.dj.next.as_ref().map(|n| (n.mix.clone(), 1290.0));
+        let mixes = vec![self.dj.next.as_ref().expect("just made").mix.clone()];
+        let why = [["In the same key.", "It lifts the night."], ["They share almost every note.", "Comes in on its best part."], ["Moved a touch in pitch to fit.", "Almost the same speed."]];
+        self.dj.offers = songs.iter().skip(1).take(6).enumerate().map(|(i, s)| Offer { id: s.id.clone(), score: 96 - 5 * i as u32, why: why[i % 3], mixes: mixes.clone() }).collect();
         self.current = Some(now.clone());
         self.queue = songs;
     }
@@ -840,7 +908,7 @@ mod tests {
         let song = |n: usize| -> SongItem { serde_json::from_value(json!({ "id": format!("{n}aaaaaaaaaa"), "title": format!("Song {n}"), "artists": [], "duration": 600, "thumbnail": "" })).unwrap() };
         // song 7 never loads, so the set has to go round it
         shell.dj_with([0, 7, 1, 2, 3, 4, 5].map(song).to_vec());
-        assert!(shell.dj.on() && run(&mut shell, 40.0, &|s| s.dj.next.is_some()), "nothing was planned: heard {:?}", shell.dj.heard.keys());
+        assert!(shell.dj.on() && run(&mut shell, 200.0, &|s| s.dj.next.is_some()), "nothing was planned: heard {:?}", shell.dj.heard.keys());
         // it's asked for three times before it's given up on
         assert!(run(&mut shell, 40.0, &|s| !s.queue.iter().any(|s| s.title == "Song 7")), "{:?}", shell.dj.trouble);
         let first = shell.current.clone().unwrap().id;

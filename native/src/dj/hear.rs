@@ -140,6 +140,18 @@ impl Heard {
         if self.beats.get(after).is_none_or(|b| (b - ms).abs() < (self.beats[before] - ms).abs()) { after } else { before }
     }
 
+    // the parts of this song somebody kept are the ones it's remembered for
+    pub fn loving(mut self, loved: &[(String, f64, f64)], id: &str) -> Self {
+        for (_, from, to) in loved.iter().filter(|l| l.0 == id) {
+            for (bar, hook) in self.bars.iter().zip(&mut self.hook) {
+                if (*from - 500.0..*to).contains(&self.beats[*bar]) {
+                    *hook = 1.0;
+                }
+            }
+        }
+        self
+    }
+
     // how memorable the bars between two moments are, the middling half with no bars to go by
     pub fn hook_over(&self, from: f64, to: f64) -> f32 {
         let at = |ms: f64| self.bars.partition_point(|b| self.beats[*b] < ms - 100.0);

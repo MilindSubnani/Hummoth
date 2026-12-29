@@ -21,7 +21,7 @@ const STEPS: [usize; 3] = [1, 4, 16];
 const REACH: [usize; 3] = [3, 4, 16];
 
 // how many outputs are worked out side by side
-pub(super) const SIDE: usize = 16;
+const SIDE: usize = 16;
 
 // what every output wants of every input, kept in strips of a few outputs so they're read straight through, then what's added to each
 // apple's own routine wants them the other way around, every output of an input together

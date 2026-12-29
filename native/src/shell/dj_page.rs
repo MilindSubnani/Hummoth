@@ -12,7 +12,7 @@ use crate::theme::{bold, cover_corner, font, title, ACCENT, ACCENT_INK, LIFT, LI
 use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, image, paint, row, text, text_raw, El, Id, Ui};
 use crate::widgets::{bounce, filter_capsule, go, go_with, heading, hover, icon_button, line, list_row, slider, text_field, toggle_switch, word_button, TextFieldOpts};
-use mochy_core::youtube::models::SongItem;
+use mochy_core::youtube::models::{SongItem, YTItem};
 use serde_json::json;
 use std::f32::consts::PI;
 
@@ -79,7 +79,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     ui.render(scene, text_system, body, main);
     if let Some(rect) = beside {
         scene.fill(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, LINE);
-        let list = col().w_full().h_full().scroll_y(id("dj-beside")).pad(58.0, 28.0, 28.0, 28.0).children(coming(shell, ui, scene.scale(), 12));
+        let list = col().w_full().h_full().scroll_y(id("dj-beside")).no_scrollbar().pad(58.0, 28.0, 28.0, 28.0).children(best_next(shell, ui, scene.scale())).children(coming(shell, ui, scene.scale(), 12));
         ui.render(scene, text_system, list, rect);
     }
     *ui.memory::<View>(id("dj-view")) = view;
@@ -371,21 +371,16 @@ fn on_air<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
     let said = if t > 0.01 {
         row().id(fire).h(44.0).px(18.0).gap(9.0).radius(22.0).center().bg(LIFT.with_alpha(LIFT.a + 0.06 * lit)).opacity(t).scale(press * (0.94 + 0.06 * t)).child(icon("fire", 21.0, ACCENT)).child(text("That mix was fire", bold(15.0, TEXT)))
     } else {
-        text("Hold to build up, let go to drop", font(14.0, TEXT_SECONDARY))
+        text(if pref_bool(&shell.settings, &["behavior", "taps"], false) { "Tap to build up, again to drop" } else { "Hold to build up, let go to drop" }, font(14.0, TEXT_SECONDARY).lines(2)).max_w(if page.desk { 300.0 } else { 150.0 })
     };
     // hands on the record, on a page of its own so they're never taken for a swipe
     let along = id("dj-along");
     let (lit, press) = (hover(ui, along), bounce(ui, along, 1.0, 0.96));
     let along = row().id(along).h(44.0).px(20.0).gap(9.0).radius(22.0).center().no_shrink().scale(press).stroke(1.0, ACCENT.with_alpha(0.55 + 0.35 * lit)).child(icon("vinyl", 20.0, ACCENT)).child(text("Play along", bold(15.0, TEXT)));
-    let line = || row().w_full().h(44.0).no_shrink().justify_center();
-    if page.desk {
-        out.push(line().gap(18.0).child(said).child(along));
-    } else {
-        out.push(line().child(said));
-        out.push(line().margin(8.0, 0.0, 0.0, 0.0).child(along));
-    }
+    out.push(row().w_full().h(44.0).no_shrink().justify_center().align_center().gap(if page.desk { 18.0 } else { 12.0 }).child(said).child(along));
     if with_list {
         out.push(div().h(24.0).no_shrink());
+        out.extend(best_next(shell, ui, scale));
         out.extend(coming(shell, ui, scale, 6));
     }
     out
@@ -405,7 +400,7 @@ fn record(shell: &mut Shell, scale: f32, url: &str, across: f32) -> Colours {
 fn stage<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mut View, songs: &Pair) -> El<'a> {
     let anim = animations_enabled(&shell.settings);
     let now = ui.time();
-    let tall = if page.desk { 290.0 } else if page.short { 176.0 } else { 250.0 };
+    let tall = if page.desk { 290.0 } else if page.short { 170.0 } else { 220.0 };
     let right = songs.right.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     // the song that was coming is the one that's on now, so the records move over
     if view.left != songs.left.id {
@@ -576,6 +571,56 @@ fn buttons<'a>(shell: &mut Shell, ui: &mut Ui, page: &Page, view: &mut View, now
             .child(big)
             .child(side(ui, next, "next", "Next", ready)),
     )
+}
+
+// the three songs that would go best after this one, how well each fits and why, the dj going on with the first unless another is tapped
+fn best_next<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> Vec<El<'a>> {
+    if shell.dj.offers.is_empty() {
+        return Vec::new();
+    }
+    let from = shell.dj.page * 3;
+    let shown: Vec<(super::dj::Offer, SongItem)> = shell.dj.offers.iter().skip(from).take(3).filter_map(|o| Some((o.clone(), shell.queue.iter().find(|s| s.id == o.id)?.clone()))).collect();
+    let next = shell.dj.next.as_ref().map(|n| n.id.clone()).or(shell.dj.picked.clone()).unwrap_or_default();
+    let note = if shell.dj.picked.is_some() { "Your pick is coming in." } else { "Tap the one you want, or leave it to the DJ." };
+    let mut out = vec![heading("Best next").no_shrink(), text(note, font(15.0, TEXT_SECONDARY)).margin(5.0, 0.0, 12.0, 0.0).no_shrink()];
+    let mut picked = None;
+    for (i, (offer, song)) in shown.into_iter().enumerate() {
+        let me = id_at("dj-best", i);
+        if ui.clicked(me) {
+            picked = Some(song.clone());
+        }
+        if ui.context_clicked(me) {
+            super::sheet::open_item(shell, YTItem::Song(song.clone()), me, ui.input.pointer);
+        }
+        let on = ui.flag(me, offer.id == next, 0.26);
+        let (lit, press) = (hover(ui, me), bounce(ui, me, 1.0, 0.97));
+        let url = shell.backend.downloads.song_cover(&song);
+        let art = match shell.covers(scale).get(&url, 60.0, 60.0) {
+            Some(picture) => image(picture).size(60.0, 60.0).radius(cover_corner(10.0)).no_shrink(),
+            None => div().size(60.0, 60.0).no_shrink().radius(cover_corner(10.0)).bg(SURFACE),
+        };
+        let why = format!("{} {}", crate::i18n::tr_str(offer.why[0]), crate::i18n::tr_str(offer.why[1]));
+        let words = col().grow(1.0).w(0.0).gap(2.0).child(text_raw(song.title.clone(), bold(16.0, TEXT).lines(1))).child(text_raw(why, font(14.0, TEXT_SECONDARY).line_height(1.3).lines(3)));
+        let score = text_raw(offer.score.to_string(), title(24.0, ACCENT)).no_shrink();
+        out.push(
+            row().id(me).w_full().no_shrink().gap(14.0).pad(11.0, 14.0, 11.0, 11.0).radius(22.0).align_center().scale(press).margin(0.0, 0.0, 8.0, 0.0)
+                .bg(LIFT.lerp(ACCENT.with_alpha(0.15), on).with_alpha(LIFT.a + (0.15 - LIFT.a) * on + 0.05 * lit))
+                .stroke(1.8, ACCENT.with_alpha(on))
+                .child(art).child(words).child(score),
+        );
+    }
+    if shell.dj.offers.len() > 3 {
+        let others = id("dj-others");
+        if ui.clicked(others) {
+            shell.dj_others();
+        }
+        out.push(row().no_shrink().margin(4.0, 0.0, 0.0, 0.0).child(go_with(ui, others, Some("swap"), "Show three others", false)));
+    }
+    out.push(div().h(26.0).no_shrink());
+    if let Some(song) = picked {
+        shell.dj_choose(&song.id);
+    }
+    out
 }
 
 // a song to ask for, and the ones on their way

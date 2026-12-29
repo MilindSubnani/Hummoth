@@ -759,6 +759,23 @@ impl Player {
 }
 
 // loudness evening, louder songs come down and quiet ones up a little, within limits
-fn evening(loudness_db: Option<f64>) -> f32 {
+// plays each way of doing a hand-over through without a sound, and puts the one that really sounds best first
+pub(crate) fn rehearsed(mixes: &mut Vec<crate::dj::plan::Mix>, tone: (f32, f32), songs: [Arc<StreamBuffer>; 2], gains: [f32; 2]) {
+    let began = std::time::Instant::now();
+    let mut heard: Vec<(f32, crate::dj::plan::Mix)> = Vec::new();
+    for (n, mix) in mixes.iter().enumerate() {
+        let trim = (mix.level + 20.0 * (gains[0] / gains[1]).log10()).clamp(-6.0, 6.0);
+        // one that couldn't be tried keeps its place behind those that could
+        let judged = decode::rehearse(mix, tone, trim, songs.clone(), gains);
+        // the planner knows about singers and what people wait for, so it takes more than a hair to overrule it
+        heard.push((judged.map_or(0.0, |j| j.whole()) - 0.03 * n as f32, mix.clone()));
+        crate::diag::log(&format!("the dj tried {:?} over {} beats at {:.0} s: {judged:.2?}", mix.mv, mix.length, mix.out_start / 1000.0));
+    }
+    heard.sort_by(|a, b| b.0.total_cmp(&a.0));
+    *mixes = heard.into_iter().map(|h| h.1).collect();
+    crate::diag::log(&format!("the dj tried {} ways in {:.1} s", mixes.len(), began.elapsed().as_secs_f32()));
+}
+
+pub(crate) fn evening(loudness_db: Option<f64>) -> f32 {
     loudness_db.map_or(1.0, |db| 10f32.powf(-db as f32 / 20.0).clamp(0.18, 1.4))
 }

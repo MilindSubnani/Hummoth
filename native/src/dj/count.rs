@@ -2,7 +2,7 @@
 // it's shown half a minute at a time, 128 bands from 30 hz to 11 khz fifty times a second, and says for each of those moments how much of a beat and of a first beat it is
 
 use super::hear::RATE;
-use super::scnet::{by_rows, Flat, SIDE};
+use super::scnet::{by_rows, Flat};
 use super::split::hands;
 use realfft::{num_complex::Complex32, RealFftPlanner, RealToComplex};
 use std::f32::consts::TAU;

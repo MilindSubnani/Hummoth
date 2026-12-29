@@ -21,7 +21,9 @@ const LONGEST_SEAMLESS: f64 = 34_000.0;
 
 // how many of the likeliest pairings are laid over each other beat by beat, and how many songs get that far
 const TRIED: usize = 320;
-const SONGS_TRIED: usize = 5;
+const SONGS_TRIED: usize = 6;
+// how many ways to do the same hand-over are kept, to be tried out before one is picked
+const VERSIONS: usize = 3;
 // how much a hand-over that sounds right counts beside the song simply being a good one to follow with
 const MEETING: f32 = 0.8;
 
@@ -542,12 +544,13 @@ fn level(out: &Heard, inc: &Heard, swap: f64, cue: f64) -> f32 {
 }
 
 // the one hand-over that suits these two best, always the same for the same two songs and wish
+#[cfg(test)]
 pub fn plan(out: &Heard, inc: &Heard, wish: &Wish) -> Mix {
-    judged(out, inc, wish).1
+    judged(out, inc, wish).remove(0).1
 }
 
-// the best hand-over and how good it is, to be held against other songs' best
-fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
+// the best hand-overs, none too much like another, and how good each is, to be held against other songs' best
+fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
     let seamless = wish.seamless();
     let tempo = tempo(out, inc, wish.bend());
     let shift = if seamless { key_shift(out, inc) } else { 0 };
@@ -659,7 +662,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
         likely.truncate(TRIED);
     }
     let shifts: &[i8] = if seamless { &[0, -1, 1, -2, 2] } else { &[0] };
-    let mut best: Option<(f32, Mix)> = None;
+    let mut best: Vec<(f32, Mix)> = Vec::new();
     for (mut score, mut mix) in likely {
         mix.level = level(out, inc, mix.swap_at(), mix.in_cue);
         let mut cut = 0.0;
@@ -686,28 +689,94 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
             }
         }
         score += wish.likes.like(&mix);
-        if best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, mix));
+        best.push((score, mix));
+    }
+    best.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut kept: Vec<(f32, Mix)> = Vec::new();
+    for (score, mix) in best {
+        let another = |k: &Mix| (k.swap_at() - mix.swap_at()).abs() > 3000.0 || (k.in_cue - mix.in_cue).abs() > 3000.0 || k.length != mix.length || k.mv != mix.mv;
+        if kept.iter().all(|(_, k)| another(k)) {
+            kept.push((score, mix));
+            if kept.len() == VERSIONS {
+                break;
+            }
         }
     }
-    let (score, mut mix) = best.unwrap_or_else(|| (-0.5, loose(out, inc, wish, lands[0].0)));
-    mix.lean = lean(&mix, out, inc);
-    (score, mix)
+    if kept.is_empty() {
+        kept.push((-0.5, loose(out, inc, wish, lands[0].0)));
+    }
+    kept.iter_mut().for_each(|(_, mix)| mix.lean = lean(mix, out, inc));
+    kept
 }
 
-// the song to follow with and how, every likely one tried against this one first, extra being what else speaks for or against each
+// one song that could follow, how well it would, and the ways to bring it in, best first
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub at: usize,
+    pub score: f32,
+    pub mixes: Vec<Mix>,
+}
+
+impl Pick {
+    // out of a hundred, for people
+    pub fn match_score(&self) -> u32 {
+        // a pair that shares nothing scores about nothing, and the best of a big library a little over five
+        (45.0 + 54.0 * (1.0 - (-(self.score + 0.6).max(0.0) / 1.9).exp())).round() as u32
+    }
+}
+
+// why one song follows another, the way a friend would put it
+pub fn reason(out: &Heard, inc: &Heard, mix: &Mix) -> [&'static str; 2] {
+    let notes = match keys(out, inc) {
+        _ if mix.shift != 0 => "Moved a touch in pitch to fit.",
+        Some(0) => "In the same key.",
+        Some(1) => "They share almost every note.",
+        Some(2) => "Their notes get along.",
+        None => "Hardly any notes to clash.",
+        _ => "The notes are kept apart.",
+    };
+    let (speed, climb) = (mix.speed() / mix.out_speed.max(0.5) / mix.out_speed.max(0.5), inc.drive - out.drive);
+    let pace = if !mix.matched {
+        "Its own beat, so it comes in on a soft fade."
+    } else if climb > 0.12 {
+        "It lifts the night."
+    } else if climb < -0.12 {
+        "A moment to breathe."
+    } else if inc.hook_over(mix.in_cue, mix.in_cue + 20_000.0) > 0.62 {
+        "Comes in on its best part."
+    } else if (speed - 1.0).abs() < 0.015 {
+        "Almost the same speed."
+    } else {
+        "The beat carries straight on."
+    };
+    [notes, pace]
+}
+
+// the song to follow with and how
+#[cfg(test)]
 pub fn choose(out: &Heard, songs: &[(Arc<Heard>, f32)], energy: f32, wish: &Wish) -> Option<(usize, Mix)> {
+    rank(out, songs, energy, wish).into_iter().next().map(|p| (p.at, p.mixes[0].clone()))
+}
+
+// the songs to follow with, best first, every likely one tried against this one, extra being what else speaks for or against each
+pub fn rank(out: &Heard, songs: &[(Arc<Heard>, f32)], energy: f32, wish: &Wish) -> Vec<Pick> {
     let mut order: Vec<(usize, f32)> = songs.iter().enumerate().map(|(i, (h, extra))| (i, follows(out, h, energy, wish.tricks) + extra)).collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
     order.truncate(SONGS_TRIED);
-    order
+    let mut picks: Vec<Pick> = order
         .into_iter()
-        .map(|(i, follow)| {
-            let (score, mix) = judged(out, &songs[i].0, wish);
-            (follow + score * MEETING, i, mix)
+        .map(|(at, follow)| {
+            let found = judged(out, &songs[at].0, wish);
+            Pick { at, score: follow + found[0].0 * MEETING, mixes: found.into_iter().map(|f| f.1).collect() }
         })
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, i, mix)| (i, mix))
+        .collect();
+    picks.sort_by(|a, b| b.score.total_cmp(&a.score));
+    picks
+}
+
+// how well a song would follow going only by the little that's kept of every song ever heard
+pub fn suits_next(out: &Heard, inc: &Heard, energy: f32, tricks: bool) -> f32 {
+    follows(out, inc, energy, tricks)
 }
 
 // no beat to count on, this song sinks under a filter while the next comes up through it, where this one is quietest

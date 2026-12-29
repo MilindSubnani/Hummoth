@@ -561,6 +561,33 @@ mod tests {
         assert_eq!(plain.pull(20_000, 1.0, 1.0, RATE, || chunks.next()), song[..40_000]);
     }
 
+    // for holding this against other ways to do it: every sound in a folder at a speed and back again
+    #[test]
+    #[ignore = "needs a folder of 48 khz stereo sounds in MOCHY_STRETCH"]
+    fn there_and_back() {
+        let folder = std::env::var("MOCHY_STRETCH").unwrap();
+        for file in std::fs::read_dir(&folder).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "in")) {
+            let song: Vec<f32> = std::fs::read(&file).unwrap().chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            for speed in [0.94f32, 0.97, 1.03, 1.06] {
+                let go = |song: &[f32], speed: f32| {
+                    let mut stretch = Stretch::<2>::default();
+                    let mut chunks = song.chunks(1777 * 2).map(<[f32]>::to_vec);
+                    let mut out = Vec::new();
+                    loop {
+                        let more = stretch.pull(512, speed, 1.0, RATE, || chunks.next());
+                        if more.is_empty() { break out }
+                        out.extend(more);
+                    }
+                };
+                let once = go(&song, speed);
+                let back = go(&once, 1.0 / speed);
+                for (name, sound) in [("once", once), ("back", back)] {
+                    std::fs::write(file.with_extension(format!("{speed}.{name}")), sound.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_held_loop_goes_round_on_the_beat_without_a_seam() {
         let beat = RATE as f32 * 0.5;
