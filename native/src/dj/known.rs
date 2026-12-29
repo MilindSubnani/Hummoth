@@ -90,7 +90,16 @@ fn read_gists() -> HashMap<String, Gist> {
 pub fn gist(id: &str) -> Option<Heard> {
     let mut gists = GISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let g = *gists.get_or_insert_with(read_gists).get(id)?;
-    Some(Heard { bpm: g.bpm, sure: g.sure, meter: g.meter, key: g.key, key_sure: g.key_sure, drive: g.drive, dance: g.dance, bass_weight: g.bass, brightness: g.bright, ..Heard::default() })
+    Some(g.whole())
+}
+
+impl Gist {
+    fn whole(&self) -> Heard {
+        let g = self;
+        // as many beats as a steady song has at least, or it would pass for one without any
+        let beats = g.bpm.map(|b| (0..16).map(|n| f64::from(n) * 60_000.0 / f64::from(b)).collect()).unwrap_or_default();
+        Heard { beats, bpm: g.bpm, sure: g.sure, meter: g.meter, key: g.key, key_sure: g.key_sure, drive: g.drive, dance: g.dance, bass_weight: g.bass, brightness: g.bright, ..Heard::default() }
+    }
 }
 
 fn write(path: &Path, bytes: &[u8]) {
@@ -213,6 +222,10 @@ mod tests {
         assert_eq!(again, heard);
         assert_ne!(file(&dir, "a"), file(&dir, "b"));
         let _ = std::fs::remove_dir_all(dir);
+
+        // what's kept of a song in short is still enough to tell which songs go together
+        let short = |bpm: f32| of(&Heard { bpm: Some(bpm), sure: 0.9, ..Heard::default() }).whole();
+        assert!(crate::dj::plan::locks(&short(124.0), &short(126.0)) && !crate::dj::plan::locks(&short(124.0), &short(150.0)));
 
         let mut taste = Taste::default();
         taste.song("a", Some("Asha"), 1.0);

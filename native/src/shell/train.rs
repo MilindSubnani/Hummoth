@@ -237,3 +237,51 @@ pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, desk: bool) -
     out.push(div().h(10.0));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // two rounds with songs from files, played through a real speaker
+    #[test]
+    #[ignore = "needs a sound output, and songs with their paths split by | in MOCHY_DJ_SONGS"]
+    fn two_mixes_are_made_heard_and_judged() {
+        let gpu = crate::gfx::Gpu::open_headless(&crate::gfx::GpuPrefs::default()).unwrap();
+        let text = crate::gfx::TextSystem::new();
+        let mut renderer = crate::gfx::Renderer::new(&gpu, &text);
+        let mut shell = Shell::new(&gpu, &mut renderer, Arc::new(|| {})).unwrap();
+        for (n, file) in std::env::var("MOCHY_DJ_SONGS").unwrap().split('|').enumerate() {
+            let id = format!("{}ttttttttt{n}", n % 10);
+            let buffer = StreamBuffer::new();
+            buffer.push(&std::fs::read(file).unwrap());
+            buffer.finish(true);
+            if !known::knows(&id) {
+                known::keep(&id, &crate::audio::listen(buffer.clone()).and_then(|h| crate::audio::listen_voice(buffer.clone(), &h)).unwrap());
+            }
+            crate::kept::keep(&crate::kept::folder(), &id, true, &buffer, &Default::default(), Some(200.0));
+            shell.queue.push(serde_json::from_value(serde_json::json!({ "id": id, "title": file, "artists": [], "duration": 200, "thumbnail": "" })).unwrap());
+        }
+        let before = Taste::read();
+        shell.open_training();
+        for round in 0..2 {
+            let since = std::time::Instant::now();
+            while shell.train.pair.is_none() && !shell.train.none && since.elapsed().as_secs() < 200 {
+                shell.tick_training();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let pair = shell.train.pair.as_ref().expect("a pair");
+            println!("round {round} after {:.1} s: {:?} {} beats against {:?} {} beats, {:.0} and {:.0} s", since.elapsed().as_secs_f32(), pair.mixes[0].mv, pair.mixes[0].length, pair.mixes[1].mv, pair.mixes[1].length, pair.sounds[0].1, pair.sounds[1].1);
+            shell.hear_one(0);
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            shell.hear_one(1);
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            assert!(shell.train.player.as_ref().unwrap().position() > 1.0 && shell.train.on == Some(1) && shell.train.heard == [true, true]);
+            shell.judge_pair(Some(1));
+        }
+        let after = Taste::read();
+        assert_eq!(after.trained, before.trained + 2);
+        assert_ne!(after.blends, before.blends);
+        shell.close_training();
+        assert!(shell.train.player.is_none());
+    }
+}
