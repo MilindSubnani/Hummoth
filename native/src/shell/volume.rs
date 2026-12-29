@@ -157,6 +157,9 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
                 shell.volume.mini_unsaved = true;
             }
         }
+    } else if ui.nudged(bar_id) != 0.0 {
+        shell.move_volume((shell.shown_volume() + 0.05 * ui.nudged(bar_id)).clamp(0.0, 1.0), now);
+        shell.volume.mini_unsaved = true;
     } else if shell.volume.mini_unsaved {
         shell.volume.mini_unsaved = false;
         shell.settle_volume(now);
@@ -177,6 +180,7 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(
             row()
                 .id(mute_id)
+                .says(if level <= 0.001 { "Unmute" } else { "Mute" })
                 .size(28.0, 28.0)
                 .radius(8.0)
                 .center()
@@ -187,6 +191,7 @@ pub(super) fn mini<'a>(shell: &mut Shell, ui: &mut Ui) -> El<'a> {
         .child(
             div()
                 .id(bar_id)
+                .says(format!("{}, {} %", crate::i18n::tr_str("Volume"), (level * 100.0).round()))
                 .w(72.0)
                 .h(20.0)
                 .no_shrink()

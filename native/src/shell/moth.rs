@@ -557,7 +557,7 @@ pub(super) fn string<'a>(shell: &Shell, ui: &Ui, progress: f32, tall: f32) -> El
     let live = if animations_enabled(&shell.settings) { m.wings.x.clamp(0.0, 1.0) } else { 0.0 };
     let wave = (2.4 + push(m, now, 0.0) * 5.0) * live;
     let (pull, knob) = (m.pull.x, m.knob.x);
-    div().id(seek).h(tall).w_full().child(
+    div().id(seek).says(shell.how_far()).h(tall).w_full().child(
         paint(move |p, r| {
             let look = colours(p.scene);
             let line = PluckedString { x0: r.x, at: r.x + r.w * progress, y: r.y + r.h * 0.5, wave, phase: (now * 9.0).rem_euclid(TAU), ripple: 0.12, pull, spread: 46.0 };

@@ -100,6 +100,7 @@ pub struct StorageStats {
     pub library_bytes: u64,
     pub local_bytes: u64,
     pub covers_bytes: u64,
+    pub kept_bytes: u64,
 }
 
 pub enum Reply {
@@ -368,6 +369,8 @@ enum Request {
     StorageStats,
     ClearCache,
     ExportUserData,
+    SaveReport(String),
+    ClearKept,
     ImportUserData,
     PickMusicFolder,
     PickLocalFiles,
@@ -1214,6 +1217,14 @@ impl Backend {
                                     export_user_data(&library, &outgoing, &wake).await;
                                     None
                                 }
+                                Request::SaveReport(words) => {
+                                    save_report(words, &outgoing, &wake).await;
+                                    None
+                                }
+                                Request::ClearKept => {
+                                    let _ = std::fs::remove_dir_all(crate::kept::folder());
+                                    None
+                                }
                                 Request::ImportUserData => {
                                     import_user_data(&library, &outgoing, &lib_outgoing, &wake).await;
                                     None
@@ -1972,6 +1983,14 @@ impl Backend {
         let _ = self.requests.send(Request::ClearCache);
     }
 
+    pub fn save_report(&self, words: String) {
+        let _ = self.requests.send(Request::SaveReport(words));
+    }
+
+    pub fn clear_kept(&self) {
+        let _ = self.requests.send(Request::ClearKept);
+    }
+
     pub fn export_user_data(&self) {
         let _ = self.requests.send(Request::ExportUserData);
     }
@@ -2455,6 +2474,7 @@ async fn compute_storage(library: &Library, local: &LocalMusic) -> StorageStats 
         library_bytes: library.store_size_bytes(),
         local_bytes,
         covers_bytes,
+        kept_bytes: dir_bytes(&crate::kept::folder()),
     }
 }
 
@@ -2586,6 +2606,19 @@ async fn export_user_data(library: &Library, out: &mpsc::Sender<Reply>, wake: &W
         Err(e) => format!("Couldn't export your data ({e})."),
     };
     if out.send(Reply::Toast(msg)).is_ok() {
+        wake();
+    }
+}
+
+// the file goes where it's asked to, or on an iphone to whoever it's shared with
+async fn save_report(words: String, out: &mpsc::Sender<Reply>, wake: &Wake) {
+    let Some(file) = crate::system::save_file("Save the report", "hummoth-report.txt", "Text", &["txt"]).await else { return };
+    let msg = match std::fs::write(&file, words) {
+        Ok(()) if !crate::system::hand_over(&file).await => return,
+        Ok(()) => "Report saved.",
+        Err(_) => "Couldn't write the report.",
+    };
+    if out.send(Reply::Toast(msg.into())).is_ok() {
         wake();
     }
 }
@@ -2948,6 +2981,7 @@ async fn take_answer(mut response: reqwest::Response, target: &mut Transfer<'_, 
         }
         match response.chunk().await {
             Ok(Some(bytes)) => {
+                mochy_core::usage::add(bytes.len());
                 let fresh = &bytes[skip.min(bytes.len())..];
                 skip -= skip.min(bytes.len());
                 if matches!(target, Transfer::File(_)) && total.is_some_and(|size| *at + fresh.len() as u64 > size) {
@@ -3051,6 +3085,7 @@ async fn download_cover(innertube: &InnerTube, url: &str, gate: &tokio::sync::Se
         let mut response = innertube.http.get(sized).timeout(IMAGE_TIMEOUT).send().await.ok()?.error_for_status().ok()?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.ok()? {
+            mochy_core::usage::add(chunk.len());
             if bytes.len() + chunk.len() > COVER_LIMIT { return None; }
             bytes.extend_from_slice(&chunk);
         }
@@ -3146,7 +3181,9 @@ fn local_image_path(url: &str) -> Option<PathBuf> {
 // a cover that never answers would sit loading forever, so past the timeout it's given up on like any failed one
 async fn fetch_bytes(innertube: &InnerTube, url: &str) -> Option<Vec<u8>> {
     let response = innertube.http.get(url).timeout(IMAGE_TIMEOUT).send().await.ok()?.error_for_status().ok()?;
-    Some(response.bytes().await.ok()?.to_vec())
+    let bytes = response.bytes().await.ok()?;
+    mochy_core::usage::add(bytes.len());
+    Some(bytes.to_vec())
 }
 
 // decoded, cropped to fill covers or aspect fitted for transparent wordmarks, analysed and premultiplied off the main thread

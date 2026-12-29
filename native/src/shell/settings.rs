@@ -27,15 +27,17 @@ const DANGER: Color = Color::hex(0xff8a80);
 type Group = (&'static str, &'static [(Category, &'static str)]);
 const GROUPS: [Group; 4] = [
     ("Listening", &[(Category::AudioLab, "Equaliser, 8D, mixer, headphones"), (Category::Playback, "Autoplay, crossfade, skipping"), (Category::Local, "Folders to watch")]),
-    ("How it looks", &[(Category::NowPlaying, "Player style, lyrics, videos"), (Category::Appearance, "Colours, motion, font, language"), (Category::Behavior, "Data, suggestions, vibration")]),
-    ("You and your devices", &[(Category::Profiles, "Who's listening, passcodes"), (Category::Devices, "Your phone and PC together"), (Category::Integrations, "Discord, Last.fm, AI control"), (Category::Modules, "Add-ons from other people"), (Category::Storage, "Space, backups, moving house")]),
-    ("The rest", &[(Category::Advanced, "Sources, updates, starting over"), (Category::Experimental, "Unfinished things")]),
+    ("How it looks", &[(Category::NowPlaying, "Player style, lyrics, videos"), (Category::Appearance, "Colours, motion, font, language"), (Category::Easier, "Text size, motion, keyboard, reading aloud"), (Category::Behavior, "Suggestions, language")]),
+    ("You and your devices", &[(Category::Profiles, "Who's listening, passcodes"), (Category::Devices, "Your phone and PC together"), (Category::Integrations, "Discord, Last.fm, AI control"), (Category::Modules, "Add-ons from other people"), (Category::Data, "Internet used, saver, kept songs"), (Category::Storage, "Space, backups, moving house")]),
+    ("The rest", &[(Category::Advanced, "Sources, updates, starting over"), (Category::Report, "Save a file that says what happened"), (Category::Experimental, "Unfinished things")]),
 ];
 
 pub(crate) struct SettingsUi {
     pub open: bool,
     pub category: Category,
     pub search: String,
+    // the text size being slid to, before it's let go
+    pub text_size: Option<f32>,
     pub audio_lab_sub: Option<&'static str>,
     pub devices: devices::DevicesUi,
     pub integrations: IntegrationsUi,
@@ -51,7 +53,7 @@ impl Default for SettingsUi {
         Self {
             open: false,
             category: Category::AudioLab,
-            search: String::new(),
+            search: String::new(), text_size: None,
             audio_lab_sub: None,
             devices: devices::DevicesUi::default(),
             integrations: IntegrationsUi::default(),
@@ -162,7 +164,7 @@ fn nav_clicks(shell: &mut Shell, ui: &mut Ui) {
             shell.settings_ui.audio_lab_sub = None;
             shell.settings_ui.devices.reset_sub();
             shell.settings_ui.integrations.reset();
-            if cat == Category::Storage {
+            if matches!(cat, Category::Storage | Category::Data) {
                 shell.backend.storage_stats();
             } else if cat == Category::Devices {
                 shell.backend.link_state();
@@ -256,6 +258,9 @@ fn group_page<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool, reset_defaul
         Category::Local => render_local(shell, ui, dirty),
         Category::Advanced => render_advanced(shell, ui, dirty, reset_defaults),
         Category::Experimental => render_experimental(shell, ui),
+        Category::Easier => super::ease::easier(shell, ui, dirty),
+        Category::Data => super::ease::data(shell, ui, dirty),
+        Category::Report => super::ease::report(shell, ui),
     };
     // while a phone is steered, these same settings win on it too, so a line up top says so
     let body = match shell.steering_remote_name().filter(|_| shell.steer.is_some()) {
@@ -370,6 +375,8 @@ pub(super) fn slider_row<'a>(
     step: f32,
 ) -> (El<'a>, Option<f32>) {
     let (sl, changed) = slider(ui, me, value, min, max, step);
+    let title = title.into_text();
+    let sl = sl.says(format!("{title}, {val_label}"));
     let head = row().w_full().justify_between().child(text(title, bold(16.0, TEXT))).child(text(val_label, font(15.0, TEXT_SECONDARY)));
     (col().w_full().no_shrink().pad(14.0, 0.0, 0.0, 0.0).child(head).child(sl).child(line()), changed)
 }
@@ -852,10 +859,8 @@ fn player_style_section<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) ->
 // app behaviour
 
 fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'a> {
-    let data_saver = pref_bool(&shell.settings, &["behavior", "dataSaver"], false);
     let bg_restrict = background_restriction_enabled(&shell.settings);
 
-    let (r_data, f_data) = toggle_row(ui, id("bh-saver"), Some("download"), "Data saver", data_saver);
     let (r_bg, f_bg) = toggle_row(ui, id("bh-bg-restrict"), Some("clock"), "Background restriction", bg_restrict);
     let (r_exp, f_exp) = toggle_row(ui, id("bh-exp"), Some("close"), "Hide explicit songs on Home", shell.settings.hide_explicit);
 
@@ -866,10 +871,6 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         *dirty = true;
     }
 
-    if f_data {
-        set_pref(&mut shell.settings, &["behavior", "dataSaver"], json!(!data_saver));
-        *dirty = true;
-    }
     if f_bg {
         set_pref(&mut shell.settings, &["behavior", "backgroundRestriction"], json!(!bg_restrict));
         *dirty = true;
@@ -879,10 +880,8 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         *dirty = true;
     }
 
-    // Data saver, Background restriction, Hide explicit, then 8px spacer, then Language
     let spacer = div().h(8.0);
     let group = card_group()
-        .child(r_data)
         .child(r_bg)
         .child(r_exp)
         .child(r_ai)
@@ -890,16 +889,6 @@ fn render_behavior<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<'
         .child(language_row(shell, ui, dirty));
     #[cfg(any(target_os = "linux", windows))]
     let group = tray_rows(shell, ui, dirty, group);
-    #[cfg(target_os = "ios")]
-    let group = {
-        let on = pref_bool(&shell.settings, &["behavior", "haptics"], true);
-        let (row, flipped) = toggle_row(ui, id("bh-haptics"), Some("phone"), "Vibrate on taps", on);
-        if flipped {
-            set_pref(&mut shell.settings, &["behavior", "haptics"], json!(!on));
-            *dirty = true;
-        }
-        group.child(row)
-    };
 
     col()
         .w_full()

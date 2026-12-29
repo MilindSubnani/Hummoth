@@ -3,6 +3,7 @@
 mod audio;
 mod backend;
 mod canvas;
+mod device;
 mod dj;
 mod downloads;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -18,12 +19,14 @@ mod images;
 mod look;
 mod importing;
 mod kept;
+mod ledger;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod instance;
 mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mpris;
 mod pages;
+mod reader;
 mod shell;
 #[cfg(target_os = "ios")]
 mod ios;
@@ -309,6 +312,7 @@ struct Running {
     lift_pointer: bool,
     // whether a phone's on screen keyboard is up for a text field, and a press of its return key that should put it away after this frame
     keyboard_up: bool,
+    reader: Option<reader::Reader>,
     blur_after_frame: bool,
     // tells macos the app is busy while music plays, so a hidden window isn't put to sleep
     #[cfg(target_os = "macos")]
@@ -381,7 +385,7 @@ impl ApplicationHandler for App {
         }
         // events still queued for a window the tray destroyed are dropped
         let Some(window) = r.window.clone().filter(|w| w.id() == id) else { return };
-        let scale = window.scale_factor();
+        let scale = window.scale_factor() * r.zoom(&window) as f64;
         match event {
             WindowEvent::CloseRequested => {
                 if !r.close_to_tray() {
@@ -545,6 +549,10 @@ impl ApplicationHandler for App {
                 }
                 // the mac's command key, ctrl everywhere else
                 let cmd = if cfg!(target_os = "macos") { r.modifiers.super_key() } else { r.modifiers.control_key() };
+                if r.keyboard_steps(&event.logical_key, event.repeat) {
+                    r.dirty = true;
+                    return;
+                }
                 if r.ui.has_focus() {
                     match &event.logical_key {
                         Key::Named(NamedKey::Backspace) => {
@@ -800,7 +808,16 @@ impl App {
 impl Running {
     fn open(event_loop: &ActiveEventLoop, wake: backend::Wake, gpu_prefs: &gfx::GpuPrefs) -> Result<Self, String> {
         let attrs = window_attributes();
+        // windows only lets a screen reader in before the window first shows
+        #[cfg(windows)]
+        let attrs = attrs.with_visible(false);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("Couldn't open the window ({e})."))?);
+        #[cfg(windows)]
+        let reader = window_hwnd(&window).map(|h| reader::Reader::new(h, wake.clone()));
+        #[cfg(target_os = "ios")]
+        let reader = window_view(&window).map(reader::Reader::new);
+        #[cfg(not(any(windows, target_os = "ios")))]
+        let reader = Some(reader::Reader::default());
         #[cfg(target_os = "macos")]
         style_macos_window(&window);
         let (gpu, surface) = gfx::Gpu::open_window(window.clone(), gpu_prefs, Arc::new(diag::log))?;
@@ -850,6 +867,8 @@ impl Running {
             shell.start_smtc(None);
             shell
         };
+        #[cfg(windows)]
+        window.set_visible(true);
         Ok(Self {
             window: Some(window),
             surface: Some(surface),
@@ -889,6 +908,7 @@ impl Running {
             fling: None,
             lift_pointer: false,
             keyboard_up: false,
+            reader,
             blur_after_frame: false,
             #[cfg(target_os = "macos")]
             awake: mac_activity::Awake::default(),
@@ -1103,6 +1123,33 @@ impl Running {
         }
     }
 
+    // walking through the screen with the keyboard, true when a key was used for that
+    fn keyboard_steps(&mut self, key: &Key, repeat: bool) -> bool {
+        let shift = self.modifiers.shift_key();
+        if self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key() {
+            return false;
+        }
+        if *key == Key::Named(NamedKey::Tab) {
+            if self.ui.has_focus() {
+                self.ui.blur();
+            }
+            self.ui.step(if shift { -1 } else { 1 });
+            return true;
+        }
+        let Some(ring) = self.ui.ring().filter(|_| !self.ui.has_focus()) else { return false };
+        match key {
+            Key::Named(NamedKey::Enter | NamedKey::Space) if !repeat => self.ui.poke(ring),
+            Key::Named(NamedKey::ContextMenu) => self.ui.poke_menu(ring),
+            Key::Named(NamedKey::F10) if shift => self.ui.poke_menu(ring),
+            Key::Named(NamedKey::ArrowDown) => self.ui.step(1),
+            Key::Named(NamedKey::ArrowUp) => self.ui.step(-1),
+            Key::Named(NamedKey::ArrowRight) if self.ui.slides(ring) => self.ui.nudge(ring, 1.0),
+            Key::Named(NamedKey::ArrowLeft) if self.ui.slides(ring) => self.ui.nudge(ring, -1.0),
+            _ => return false,
+        }
+        true
+    }
+
     // a frameless window resizes from its edges, the pointer changes over them and a press there starts the resize
     fn update_edge(&mut self, x: f32, y: f32) {
         let Some(window) = self.window.clone() else { return };
@@ -1114,7 +1161,7 @@ impl Running {
             return;
         }
         let size = window.inner_size();
-        let scale = window.scale_factor() as f32;
+        let scale = window.scale_factor() as f32 * self.zoom(&window);
         let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
         let (left, right, top, bottom) = (x < RESIZE_EDGE, x > w - RESIZE_EDGE, y < RESIZE_EDGE, y > h - RESIZE_EDGE);
         let edge = match (left, right, top, bottom) {
@@ -1184,6 +1231,11 @@ impl Running {
         }
     }
 
+    // the text size, which everything grows with, so nothing is cut off or overlaps
+    fn zoom(&self, window: &Window) -> f32 {
+        self.shell.zoom(window.inner_size().width as f32 / window.scale_factor() as f32)
+    }
+
     fn frame(&mut self) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         objc2::rc::autoreleasepool(|_| self.frame_inner());
@@ -1238,13 +1290,20 @@ impl Running {
             self.dirty = true;
         }
         self.shell.pump(&self.gpu, &mut self.renderer);
-        let scale = window.scale_factor() as f32;
+        let zoom = self.zoom(&window);
+        let scale = window.scale_factor() as f32 * zoom;
         let (lw, lh) = (size.width as f32 / scale, size.height as f32 / scale);
-        self.shell.insets = safe_insets(&window);
+        reader::answer(&mut self.ui);
+        self.ui.read_aloud(self.reader.as_ref().is_some_and(|r| r.listening()));
+        self.shell.insets = safe_insets(&window, zoom);
         self.glide(dt);
         self.scene.begin(lw, lh, scale);
         self.ui.begin(time, dt);
         self.shell.frame(&mut self.ui, &mut self.scene, &mut self.text, time);
+        self.ui.draw_ring(&mut self.scene);
+        if let Some(reader) = self.reader.as_mut().filter(|r| r.listening()) {
+            reader.tell(self.ui.spoken(), self.ui.ring(), &self.shell.said(), scale / if cfg!(target_os = "ios") { window.scale_factor() as f32 } else { 1.0 });
+        }
         let ui_moving = self.ui.end() || self.fling.is_some();
         if system::MOBILE {
             self.after_touch_frame(&window);
@@ -1306,7 +1365,11 @@ impl Running {
 
     // how often live motion may draw when it shouldn't run at the screen's full rate, none when it can
     fn frame_cap(&self) -> Option<Duration> {
-        (self.software || self.shell.is_restricted()).then_some(CAPPED_FRAME)
+        // whatever a finger or a wheel moves always follows it at the screen's own speed
+        let touched = self.finger.is_some() || self.fling.is_some() || self.ui.scrolling();
+        #[cfg(target_os = "ios")]
+        ios::screen_rate(if touched { 120 } else { self.shell.pace() });
+        (self.software || self.shell.is_restricted() || (!touched && self.shell.pace() == 30)).then_some(CAPPED_FRAME)
     }
 
     // carries out what the shell asked of the window, from a button, a shortcut, the tray or mpris
@@ -1504,6 +1567,16 @@ fn window_hwnd(window: &Window) -> Option<*mut std::ffi::c_void> {
     }
 }
 
+// winit's own view, which says what's on the screen to voiceover
+#[cfg(target_os = "ios")]
+fn window_view(window: &Window) -> Option<*mut std::ffi::c_void> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::UiKit(handle) => Some(handle.ui_view.as_ptr()),
+        _ => None,
+    }
+}
+
 // asks windows to trim unused working set pages while minimised or unfocused
 #[cfg(target_os = "windows")]
 fn os_trim_memory() {
@@ -1604,9 +1677,9 @@ fn surface_size(window: &Window) -> winit::dpi::PhysicalSize<u32> {
 
 // how much of each edge the notch, status bar and home bar keep, in points, which winit gives as the safe area inside the screen
 #[cfg(target_os = "ios")]
-fn safe_insets(window: &Window) -> shell::Insets {
+fn safe_insets(window: &Window, zoom: f32) -> shell::Insets {
     let (Ok(safe), Ok(screen)) = (window.inner_position(), window.outer_position()) else { return shell::Insets::default() };
-    let (inner, outer, scale) = (window.inner_size(), window.outer_size(), window.scale_factor() as f32);
+    let (inner, outer, scale) = (window.inner_size(), window.outer_size(), window.scale_factor() as f32 * zoom);
     let left = (safe.x - screen.x) as f32 / scale;
     let top = (safe.y - screen.y) as f32 / scale;
     shell::Insets {
@@ -1618,7 +1691,7 @@ fn safe_insets(window: &Window) -> shell::Insets {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn safe_insets(_window: &Window) -> shell::Insets {
+fn safe_insets(_window: &Window, _zoom: f32) -> shell::Insets {
     shell::Insets::default()
 }
 
@@ -1751,8 +1824,18 @@ mod diag {
 
     pub fn log(line: &str) {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path()) {
-            let _ = writeln!(f, "{line}");
+            let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
         }
+    }
+
+    // what's been written in the last so many seconds, for a report, with where people keep their files taken out
+    pub fn since(secs: i64) -> String {
+        let from = (chrono::Local::now() - chrono::Duration::seconds(secs)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let read = |name: PathBuf| fs::read_to_string(name).unwrap_or_default();
+        let all = read(path().with_file_name("hummoth.prev.log")) + &read(path().clone());
+        let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+        let recent: String = all.lines().filter(|l| *l >= from.as_str() && l.starts_with("20")).map(|l| format!("{l}\n")).collect();
+        if home.len() > 3 { recent.replace(&home, "~") } else { recent }
     }
 
     pub fn fatal(msg: &str) {
@@ -1839,6 +1922,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         println!("ui/icons startup: {:.1}ms", t_ui0.elapsed().as_secs_f64() * 1000.0);
     }
     ui.input.pointer = pair("--pointer");
+    // --tabs presses the tab key so many times once everything is drawn, and --spoken writes out what a screen reader would say
+    ui.read_aloud(args.iter().any(|a| a == "--spoken"));
+    device::ask();
     let mut scene = gfx::Scene::new();
     // a stand-in for the window's surface, so headless runs go through the same last copy a real window does
     let surface_format = wgpu::TextureFormat::Bgra8Unorm;
@@ -1858,9 +1944,11 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     let pick_download = pick && shell.tab == shell::Tab::Downloads;
     let mut draw = |ui: &mut ui::Ui, shell: &mut shell::Shell, t: f32| {
         shell.pump_all(&gpu, &mut renderer);
-        scene.begin(w, h, scale);
+        let zoom = shell.zoom(w);
+        scene.begin(w / zoom, h / zoom, scale * zoom);
         ui.begin(t, 1.0 / 60.0);
         shell.frame(ui, &mut scene, &mut text, t);
+        ui.draw_ring(&mut scene);
         ui.end();
         renderer.render(&gpu, &mut scene, &mut text, pw, ph, Some((&stand_in, surface_format, wgpu::SurfaceColorSpace::Srgb)));
         shell.end_frame(&mut renderer);
@@ -2049,7 +2137,17 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     // --scroll-collection moves the song list of an album or playlist page opened with --open-playlist
     ui.scroll_to(ui::id("collection-rows"), number("--scroll-collection", 0.0));
+    if let Some(n) = value("--tabs").and_then(|v| v.parse().ok()) {
+        ui.step(n);
+        draw(&mut ui, &mut shell, time - 1.2);
+        draw(&mut ui, &mut shell, time - 1.1);
+    }
     draw(&mut ui, &mut shell, time - 1.0);
+    if args.iter().any(|a| a == "--spoken") {
+        for n in ui.spoken() {
+            println!("{:?}: {}", n.does, n.words);
+        }
+    }
     draw(&mut ui, &mut shell, time);
 
     if let Some(n) = value("--bench").and_then(|v| v.parse::<u32>().ok()) {

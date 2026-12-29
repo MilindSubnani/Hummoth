@@ -678,6 +678,7 @@ async fn fetch_bytes(http: &reqwest::Client, url: &str, range: Option<(u64, u64)
         return None;
     }
     let bytes = resp.bytes().await.ok()?;
+    mochy_core::usage::add(bytes.len());
     if bytes.len() > MAX_CLIP_BYTES {
         return None;
     }
@@ -1473,7 +1474,9 @@ async fn fetch_yt_range(http: &reqwest::Client, stream: &VideoStreamInfo, start:
     if !resp.status().is_success() {
         return None;
     }
-    resp.bytes().await.ok().map(|b| b.to_vec())
+    let bytes = resp.bytes().await.ok()?;
+    mochy_core::usage::add(bytes.len());
+    Some(bytes.to_vec())
 }
 
 #[cfg(test)]

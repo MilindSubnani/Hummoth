@@ -89,6 +89,7 @@ impl LyricsHTTP {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        crate::usage::add(bytes.len());
         Json::from_slice(&bytes)
     }
 
@@ -113,6 +114,7 @@ impl LyricsHTTP {
             return Err(format!("HTTP {}", resp.status().as_u16()));
         }
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        crate::usage::add(bytes.len());
         Json::from_slice(&bytes)
     }
 

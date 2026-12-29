@@ -93,6 +93,11 @@ cc = "1"
 winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# what the screen says, for narrator and the other screen readers
+accesskit = "0.25"
+accesskit_windows = "0.35"
+# whether the internet costs money, already in the tree for sound and drawing
+windows = { version = "0.62", features = ["Networking_Connectivity"] }
 tray-icon = "0.28.0"
 # the system media controls, so the taskbar, the media keys and other media apps see what's playing
 souvlaki = { version = "0.9.3", default-features = false }

@@ -308,6 +308,7 @@ impl InnerTube {
         }
 
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+        crate::usage::add(bytes.len());
         Json::from_slice(&bytes)
     }
 

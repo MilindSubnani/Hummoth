@@ -22,6 +22,7 @@ const SHOWN_FOR: f32 = 6.0;
 impl Shell {
     // toasts are the app's own words, so their formatted lines read in the app's language too
     pub(crate) fn toast(&mut self, message: String) {
+        crate::diag::log(&format!("said: {message}"));
         self.toast = Some((crate::i18n::tr(message.into()).into_owned(), None));
         self.toast_act = None;
     }
@@ -51,6 +52,11 @@ impl Shell {
             }
             ToastAct::UseDownloads => self.play_from_here(),
         }
+    }
+
+    // the word that's showing, for a screen reader
+    pub fn said(&self) -> String {
+        self.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default()
     }
 
     // one for a snapshot

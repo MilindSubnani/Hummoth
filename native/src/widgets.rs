@@ -120,6 +120,7 @@ pub fn toggle_switch<'a>(ui: &mut Ui, me: Id, on: bool) -> El<'a> {
     div()
         .size(52.0, 30.0)
         .radius(15.0)
+        .says(if on { "On" } else { "Off" })
         .no_shrink()
         .bg(Color::WHITE.with_alpha(0.22 * (1.0 - t)))
         .child(div().absolute(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(15.0).bg(ACCENT.with_alpha(t)))
@@ -144,11 +145,16 @@ pub fn slider<'a>(ui: &mut Ui, me: Id, value: f32, min: f32, max: f32, step: f32
             }
         }
     }
+    let by = ui.nudged(me);
+    if by != 0.0 {
+        let v = (value + by * step.max(span / 20.0)).clamp(min, max);
+        updated = ((v - value).abs() > 1e-4).then_some(v);
+    }
     let shown = updated.unwrap_or(value);
     let frac = ((shown - min) / span).clamp(0.0, 1.0);
     let held = ui.dragging(me);
     let grown = ui.flag(sub(me, 12), held, 0.18).max(0.4 * hover(ui, me));
-    let el = div().id(me).w_full().h(36.0).child(
+    let el = div().id(me).says(format!("{} %", (frac * 100.0).round())).w_full().h(36.0).child(
         paint(move |p, r| {
             let (from, to, y) = (r.x + 10.0, r.right() - 10.0, r.y + r.h * 0.5);
             let at = from + (to - from) * frac;

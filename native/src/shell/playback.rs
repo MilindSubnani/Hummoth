@@ -750,6 +750,12 @@ impl Shell {
         let guess = if self.playing() { self.clock + (now - self.clock_at).clamp(0.0, 0.1) as f64 } else { heard };
         self.clock = if (guess - heard).abs() > 0.15 { heard } else { guess + (heard - guess) * 0.08 };
         self.clock_at = now;
+        // nothing here changes from one second to the next, and asking costs a little
+        if now - self.asked_device > 4.0 {
+            self.asked_device = now;
+            crate::device::ask();
+            self.ledger.tick(crate::device::said().costly);
+        }
     }
 
     // per-song lyrics timing offset in milliseconds, saved beside the song in the library

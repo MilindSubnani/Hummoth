@@ -1,6 +1,7 @@
 // the element tree a frame is described in, laid out with taffy (real css flexbox) and painted into the scene
 
 use super::icons::Icons;
+use super::spoken::{Does, Named};
 use super::{scrollbar_id, Axis, Hit, Id, Scroll};
 use crate::gfx::{Backdrop, Color, Fill, ImageId, Layer, Rect, Scene, TextStyle, TextSystem};
 use std::borrow::Cow;
@@ -58,6 +59,8 @@ pub struct El<'a> {
     id: Option<Id>,
     passive: bool,
     scroll: Option<(Id, Axis)>,
+    says: Option<Cow<'a, str>>,
+    types: bool,
     // a vertical scroll view shows a scrollbar unless it scrolls itself or has no room for one
     scrollbar: bool,
     // room kept clear above and below the scrollbar, for a page whose top band is covered by a fade or a header
@@ -68,7 +71,7 @@ pub struct El<'a> {
 // every box is relatively positioned, so an absolute child sits against its own parent
 pub fn div<'a>() -> El<'a> {
     let style = Style { position: Position::Relative, ..Style::default() };
-    El { style, look: Look::default(), content: Content::None, children: Vec::new(), id: None, passive: false, scroll: None, scrollbar: true, bar_clear: (0.0, 0.0), layer: None }
+    El { style, look: Look::default(), content: Content::None, children: Vec::new(), id: None, passive: false, scroll: None, says: None, types: false, scrollbar: true, bar_clear: (0.0, 0.0), layer: None }
 }
 
 // a row with its children centred across it, the way nearly every row is set up
@@ -359,6 +362,18 @@ impl<'a> El<'a> {
         self
     }
 
+    // what a screen reader says for this box, for ones that show a picture or a number that means little alone
+    pub fn says(mut self, words: impl IntoText<'a>) -> Self {
+        self.says = Some(words.into_text());
+        self
+    }
+
+    // a box that's typed into
+    pub fn types(mut self) -> Self {
+        self.types = true;
+        self
+    }
+
     pub fn id(mut self, id: Id) -> Self {
         self.id = Some(id);
         self.passive = false;
@@ -432,6 +447,10 @@ pub(crate) struct Engine {
     tree: TaffyTree<usize>,
     // where the phone's floating mini player and tabs begin, so a scroll view running under them can scroll its end clear
     pub foot: Option<f32>,
+    // the words of whatever can be pressed, kept while somebody has them read out or steps through them with a keyboard
+    pub reading: bool,
+    pub names: std::cell::RefCell<Vec<Named>>,
+    within: std::cell::RefCell<Vec<(Id, Axis, Rect)>>,
 }
 
 impl Default for Engine {
@@ -439,7 +458,7 @@ impl Default for Engine {
     fn default() -> Self {
         let mut tree = TaffyTree::new();
         tree.disable_rounding();
-        Self { tree, foot: None }
+        Self { tree, foot: None, reading: false, names: Default::default(), within: Default::default() }
     }
 }
 
@@ -517,6 +536,7 @@ impl Engine {
         }
 
         let draw_self = on_screen && look.opacity > 0.001;
+        let spoken = el.id.filter(|_| self.reading && !el.passive).map(|id| (id, words_of(&el), el.types)).filter(|(_, words, _)| !words.is_empty());
         let moved = draw_self && (look.scale != 1.0 || look.offset != (0.0, 0.0));
         if moved {
             p.scene.push_transform(look.scale, (rect.x + rect.w * look.pivot.0, rect.y + rect.h * look.pivot.1), look.offset);
@@ -549,6 +569,9 @@ impl Engine {
             }
         }
 
+        if let Some((id, words, types)) = spoken {
+            self.names.borrow_mut().push(Named { id, rect: placed, words, does: if types { Does::Type } else { Does::Say }, within: self.within.borrow().last().copied() });
+        }
         if let Some(id) = el.id {
             hits.push(Hit { id, rect: visible, full: placed, scroll: None, passive: el.passive });
         }
@@ -569,10 +592,16 @@ impl Engine {
             if draw_self && look.clip {
                 p.scene.push_clip(rect, look.radius);
             }
+            if let Some((id, axis)) = el.scroll {
+                self.within.borrow_mut().push((id, axis, visible));
+            }
             for (i, child) in el.children.into_iter().enumerate() {
                 if let Ok(child_node) = self.tree.child_at_index(node, i) {
                     self.paint(child, child_node, child_origin, inner_clip, p, hits, scrolls);
                 }
+            }
+            if el.scroll.is_some() {
+                self.within.borrow_mut().pop();
             }
             if draw_self && look.clip {
                 p.scene.pop_clip();
@@ -635,6 +664,27 @@ fn paint_scrollbar(p: &mut Painter<'_>, hits: &mut Vec<Hit>, id: Id, state: &mut
     if !strip.is_empty() {
         hits.push(Hit { id: scrollbar_id(id), rect: strip, full: strip, scroll: None, passive: false });
     }
+}
+
+// everything a box says, its own words first and then what's in it, and what its picture means when there are none
+fn words_of(el: &El<'_>) -> String {
+    fn gather(el: &El<'_>, words: &mut Vec<String>, pictures: &mut Vec<&'static str>) {
+        if let Some(says) = &el.says {
+            words.push(says.to_string());
+        }
+        match &el.content {
+            Content::Text(s, _) | Content::TextPaint(s, _, _) if !s.trim().is_empty() => words.push(s.trim().to_string()),
+            Content::Icon(name, _) => pictures.push(super::spoken::glyph(name)),
+            _ => {}
+        }
+        el.children.iter().for_each(|c| gather(c, words, pictures));
+    }
+    let (mut words, mut pictures) = (Vec::new(), Vec::new());
+    gather(el, &mut words, &mut pictures);
+    if words.is_empty() {
+        return pictures.into_iter().find(|p| !p.is_empty()).map(|p| crate::i18n::tr_str(p).to_string()).unwrap_or_default();
+    }
+    words.join(", ")
 }
 
 fn build<'e>(tree: &mut TaffyTree<usize>, el: &'e El<'_>, texts: &mut Vec<(&'e str, &'e TextStyle)>) -> taffy::TaffyResult<NodeId> {

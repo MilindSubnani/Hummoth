@@ -19,4 +19,5 @@ pub mod song_about;
 mod storage;
 pub mod together;
 pub mod updater;
+pub mod usage;
 pub mod youtube;

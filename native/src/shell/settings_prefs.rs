@@ -20,10 +20,13 @@ pub(crate) enum Category {
     Local,
     Advanced,
     Experimental,
+    Easier,
+    Data,
+    Report,
 }
 
 impl Category {
-    pub(crate) const ALL: [Category; 13] = [
+    pub(crate) const ALL: [Category; 16] = [
         Category::AudioLab,
         Category::Playback,
         Category::NowPlaying,
@@ -37,6 +40,9 @@ impl Category {
         Category::Local,
         Category::Advanced,
         Category::Experimental,
+        Category::Easier,
+        Category::Data,
+        Category::Report,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -54,6 +60,9 @@ impl Category {
             Self::Local => "Music folders",
             Self::Advanced => "Advanced",
             Self::Experimental => "Experimental",
+            Self::Easier => "Easier to use",
+            Self::Data => "Data and battery",
+            Self::Report => "Report a problem",
         }
     }
 
@@ -72,6 +81,9 @@ impl Category {
             Self::Local => "folder",
             Self::Advanced => "settings",
             Self::Experimental => "flask",
+            Self::Easier => "pointer",
+            Self::Data => "chart",
+            Self::Report => "info",
         }
     }
 
@@ -90,6 +102,9 @@ impl Category {
             "local" => Some(Self::Local),
             "advanced" => Some(Self::Advanced),
             "experimental" | "exp" | "labs" => Some(Self::Experimental),
+            "easier" => Some(Self::Easier),
+            "data" => Some(Self::Data),
+            "report" => Some(Self::Report),
             _ => None,
         }
     }
@@ -133,7 +148,12 @@ pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { title: "YouTube video background", keywords: "youtube video music video cover mv", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "Distance blur", keywords: "lyrics blur", cat: Category::NowPlaying, sub: None },
     SearchEntry { title: "High quality bloom", keywords: "glow bloom lyrics", cat: Category::NowPlaying, sub: None },
-    SearchEntry { title: "Data saver", keywords: "bandwidth low", cat: Category::Behavior, sub: None },
+    SearchEntry { title: "Data saver", keywords: "bandwidth low internet mobile battery best balanced low power mb", cat: Category::Data, sub: None },
+    SearchEntry { title: "Text size", keywords: "bigger large font zoom accessibility", cat: Category::Easier, sub: None },
+    SearchEntry { title: "Less movement", keywords: "reduce motion animations accessibility", cat: Category::Easier, sub: None },
+    SearchEntry { title: "Taps instead of holding", keywords: "hold press accessibility drop scratch", cat: Category::Easier, sub: None },
+    SearchEntry { title: "Read aloud", keywords: "voiceover narrator screen reader keyboard blind accessibility", cat: Category::Easier, sub: None },
+    SearchEntry { title: "Report a problem", keywords: "bug crash log help wrong", cat: Category::Report, sub: None },
     SearchEntry { title: "Language", keywords: "language idioma langue sistema korean english spanish french portuguese 한국어 언어 español français português", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Background restriction", keywords: "background ram memory battery sleep light low power", cat: Category::Behavior, sub: None },
     SearchEntry { title: "Hide explicit songs", keywords: "explicit filter home", cat: Category::Behavior, sub: None },
@@ -313,7 +333,45 @@ pub(crate) fn blur_quality(s: &AppSettings) -> BlurQuality {
 }
 
 pub(crate) fn animations_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["appearance", "animations"], true)
+    pref_bool(s, &["appearance", "animations"], true) && !(follows(s, "followCalm") && crate::device::said().calm)
+}
+
+// whether the app goes along with what the phone or computer asks for
+pub(crate) fn follows(s: &AppSettings, what: &str) -> bool {
+    pref_bool(s, &["appearance", what], true)
+}
+
+pub(crate) fn text_size(s: &AppSettings) -> f32 {
+    if follows(s, "followTextSize") { crate::device::said().text } else { pref_f32(s, &["appearance", "textSize"], 1.0).clamp(0.9, 1.45) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DataMode {
+    Best,
+    Balanced,
+    Saver,
+}
+
+pub(crate) fn data_mode(s: &AppSettings) -> DataMode {
+    if pref_bool(s, &["behavior", "dataSaver"], false) {
+        return DataMode::Saver;
+    }
+    if pref_str(s, &["behavior", "dataMode"], "") == "best" { DataMode::Best } else { DataMode::Balanced }
+}
+
+// the battery is being saved and the app goes along with it
+pub(crate) fn saving_power(s: &AppSettings) -> bool {
+    crate::device::said().saving && pref_bool(s, &["behavior", "followLowPower"], true)
+}
+
+// still covers and calmer drawing
+pub(crate) fn drawing_less(s: &AppSettings) -> bool {
+    data_mode(s) == DataMode::Saver || saving_power(s)
+}
+
+// mobile data is only spent freely when that's what was picked
+fn sparing(s: &AppSettings) -> bool {
+    data_mode(s) != DataMode::Best && crate::device::said().costly
 }
 
 pub(crate) fn high_bloom_enabled(s: &AppSettings) -> bool {
@@ -341,17 +399,17 @@ pub(crate) fn square_player(s: &AppSettings) -> bool {
 
 // covers move unless they're switched off or data saver is on, the way the phone keeps them still to save data
 pub(crate) fn animated_covers_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "animatedCovers"], true) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "animatedCovers"], true) && !drawing_less(s) && !sparing(s)
 }
 
 // sharpest animated cover quality is on by default unless turned off or data saver is active
 pub(crate) fn canvas_high_quality(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "canvasBestQuality"], true) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "canvasBestQuality"], true) && data_mode(s) == DataMode::Best
 }
 
 // youtube music video playback in the player cover, toggled from the player sheet or settings
 pub(crate) fn yt_video_enabled(s: &AppSettings) -> bool {
-    pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !pref_bool(s, &["behavior", "dataSaver"], false)
+    pref_bool(s, &["nowPlaying", "ytVideoBackground"], false) && !drawing_less(s) && !sparing(s)
 }
 
 pub(crate) fn onboarding_completed(s: &AppSettings) -> bool {
@@ -434,7 +492,7 @@ pub(crate) fn ensure_profile_card_meta(s: &mut AppSettings) -> bool {
 }
 
 pub(crate) fn high_quality_stream(s: &AppSettings) -> bool {
-    if pref_bool(s, &["behavior", "dataSaver"], false) {
+    if data_mode(s) == DataMode::Saver || sparing(s) {
         return false;
     }
     s.audio_quality != "low" && s.high_quality_audio

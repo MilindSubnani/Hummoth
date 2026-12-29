@@ -275,6 +275,11 @@ pub(super) fn build<'a>(shell: &mut Shell, ui: &mut Ui, show_back: bool) -> (Vec
         let turn = (x - r.x - r.w * 0.5).atan2(r.y + r.h * 0.5 - y).rem_euclid(TAU) / TAU;
         shell.sleep_timer.set_minutes(((turn * 24.0).round() as u32 * 5).clamp(5, ROUND));
     }
+    let by = ui.nudged(me);
+    if by != 0.0 {
+        let minutes = shell.sleep_timer.shown_secs() as f32 / 60.0 + 5.0 * by;
+        shell.sleep_timer.set_minutes((minutes.max(5.0) as u32).min(ROUND));
+    }
     let secs = shell.sleep_timer.shown_secs();
     let to_end = shell.sleep_timer.is_end_of_song();
     let running = shell.sleep_timer.is_running();

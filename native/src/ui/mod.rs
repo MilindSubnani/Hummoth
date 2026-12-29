@@ -8,6 +8,7 @@ mod drag;
 mod icons;
 mod input;
 mod layout;
+pub mod spoken;
 
 #[allow(unused_imports)]
 pub use anim::{damped_step, Curve, Spring};
@@ -151,6 +152,19 @@ pub struct Ui {
     dt: f32,
     moving: bool,
     swaying: bool,
+    // the phone's or the computer's screen reader is listening
+    reader: bool,
+    // what the keyboard is on, how far tab has asked to move, and what was pressed or nudged without a pointer
+    ring: Option<Id>,
+    steps: i32,
+    poked: Option<Id>,
+    poked_menu: Option<Id>,
+    // nothing on its own moves, everything is where it's going at once
+    pub calm: bool,
+    nudged: Option<(Id, f32)>,
+    nudging: Option<(Id, f32)>,
+    // everything that ever asked whether it was clicked
+    presses: std::cell::RefCell<std::collections::HashSet<Id>>,
 }
 
 impl Default for Ui {
@@ -195,6 +209,15 @@ impl Ui {
             dt: 1.0 / 60.0,
             moving: false,
             swaying: false,
+            reader: false,
+            ring: None,
+            steps: 0,
+            poked: None,
+            poked_menu: None,
+            calm: false,
+            nudged: None,
+            nudging: None,
+            presses: Default::default(),
         }
     }
 
@@ -241,6 +264,18 @@ impl Ui {
             }
             self.active = None;
         }
+
+        if self.input.pressed && self.ring.is_some() {
+            self.drop_ring();
+        }
+        if let Some(id) = self.poked.take() {
+            self.clicked = Some(id);
+        }
+        if let Some(id) = self.poked_menu.take() {
+            self.context = Some(id);
+        }
+        self.nudging = self.nudged.take();
+        self.engine.names.borrow_mut().clear();
 
         // trackpad swipes apply directly so scrolling tracks the fingers one to one with no rubber band lag
         for (target, delta) in [(rows, self.input.scroll_x_direct), (pages, self.input.scroll_direct)] {
@@ -380,6 +415,9 @@ impl Ui {
     }
 
     pub fn clicked(&self, id: Id) -> bool {
+        if self.engine.reading {
+            self.presses.borrow_mut().insert(id);
+        }
         self.clicked == Some(id)
     }
 
@@ -450,6 +488,9 @@ impl Ui {
     // focus, selection edits and enter for a one line text field, giving back whether it changed and whether it was submitted
     pub fn edit_text(&mut self, id: Id, value: &mut String, max_len: usize, digits_only: bool) -> (bool, bool) {
         // a finger's tap is already over by now, so it counts by its click
+        if self.clicked == Some(id) && self.engine.reading && !self.input.pressed {
+            self.focus(id);
+        }
         if (self.active == Some(id) || self.clicked == Some(id)) && self.input.pressed {
             self.focused = Some(id);
             self.selected_text = None;
@@ -607,6 +648,10 @@ impl Ui {
     }
 
     // where a box with this id was drawn last frame, whole and unclipped
+    pub fn scrolling(&self) -> bool {
+        self.scrolls.values().any(|s| (s.offset - s.target).abs() > 0.5)
+    }
+
     pub fn rect(&self, id: Id) -> Option<Rect> {
         self.hits.iter().rev().find(|h| h.id == id).map(|h| h.full)
     }
@@ -642,6 +687,7 @@ impl Ui {
     }
 
     pub fn anim(&mut self, id: Id, target: f32, duration: f32, curve: Curve) -> f32 {
+        let duration = if self.calm { 0.0 } else { duration };
         let (value, moving) = self.anims.get(id, target, duration, curve, self.time);
         self.moving |= moving;
         value

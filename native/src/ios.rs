@@ -15,7 +15,7 @@ use souvlaki::MediaControlEvent;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -182,6 +182,20 @@ pub fn start_screen_clock(wake: Wake) {
         let _: () = msg_send![&*link, addToRunLoop: &*main, forMode: NSRunLoopCommonModes];
         SCREEN.with(|kept| *kept.borrow_mut() = Some(link));
     }
+}
+
+// how often the screen is asked for at most, since a phone that draws half as often lasts longer
+pub fn screen_rate(most: u32) {
+    static NOW: AtomicU32 = AtomicU32::new(120);
+    if NOW.swap(most, Ordering::Relaxed) == most {
+        return;
+    }
+    let most = most.max(60) as f32;
+    SCREEN.with(|link| {
+        if let Some(link) = &*link.borrow() {
+            let _: () = unsafe { msg_send![&**link, setPreferredFrameRateRange: FrameRates { least: 60.0, most, wanted: most }] };
+        }
+    });
 }
 
 // lets the clock rest while nothing on screen moves

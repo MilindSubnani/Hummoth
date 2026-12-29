@@ -1,6 +1,6 @@
 // the dj's own page: how the night should feel before a set, and in the middle of one the two songs as records with four strands changing hands between them
 
-use super::settings_prefs::animations_enabled;
+use super::settings_prefs::{animations_enabled, pref_bool};
 use super::sheet::{centred, dj_with, panel, scrim};
 use super::{moth, Metrics, Shell};
 use crate::backend::{CollectionId, LOCAL_LIKED_ID};
@@ -513,7 +513,20 @@ fn buttons<'a>(shell: &mut Shell, ui: &mut Ui, page: &Page, view: &mut View, now
     if ui.clicked(keep) {
         shell.dj_keep();
     }
-    if ui.holding(drop) {
+    if pref_bool(&shell.settings, &["behavior", "taps"], false) {
+        // two taps instead of holding, one to build it up and one to let it drop
+        if ui.clicked(drop) && !view.building && ready {
+            view.building = true;
+            shell.dj_build_up();
+        } else if ui.clicked(drop) {
+            view.building = false;
+            if shell.dj_urge(Urge::Drop) {
+                view.dropped = Some(now);
+            } else {
+                shell.toast("Still getting the next song ready.".into());
+            }
+        }
+    } else if ui.holding(drop) {
         let since = *view.pressed.get_or_insert(now);
         if !view.building && now - since > HELD {
             view.building = true;

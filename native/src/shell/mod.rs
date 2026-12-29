@@ -52,6 +52,7 @@ mod steer;
 mod rail;
 mod toast;
 mod dj;
+mod ease;
 mod ear;
 mod faces;
 mod dj_page;
@@ -180,6 +181,10 @@ pub struct Shell {
     toast: Option<(String, Option<f32>)>,
     toast_shown: String,
     toast_act: Option<(&'static str, toast::ToastAct)>,
+    pub(crate) ledger: crate::ledger::Ledger,
+    report: ease::Report,
+    // when the device was last asked how it's doing
+    asked_device: f32,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
     pub full_open: bool,
     pub queue_open: bool,
@@ -401,6 +406,9 @@ impl Shell {
             toast: None,
             toast_shown: String::new(),
             toast_act: None,
+            ledger: crate::ledger::Ledger::load(),
+            report: ease::Report::default(),
+            asked_device: f32::MIN,
             full_open: false,
             queue_open: false,
             lyrics_open: false,
@@ -1588,7 +1596,7 @@ impl Shell {
         if let Some(action) = alert::clicked(self, ui) {
             self.alert_action(action);
         }
-        let _anim = settings_prefs::animations_enabled(&self.settings);
+        ui.calm = !settings_prefs::animations_enabled(&self.settings);
         // the pages' names, the page, and the player beside it, with only thin lines between them
         let side = m.beside.then(|| Rect::new(m.width - now::SIDE_W, 0.0, now::SIDE_W, m.height));
         let foot = if m.phone || m.beside || self.current.is_none() { 0.0 } else { phone::MINI_H + 12.0 };
@@ -1904,6 +1912,10 @@ impl Shell {
         }
         if ui.clicked(id("theme-fp-like")) {
             self.toggle_like();
+        }
+        let by = ui.nudged(id("fp-seek"));
+        if by != 0.0 {
+            self.seek((self.position() + 5.0 * by as f64).max(0.0));
         }
         if ui.released_from(id("fp-seek")) {
             if let Some(at) = ui.scrub_fraction(id("fp-seek")) {

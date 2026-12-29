@@ -636,7 +636,7 @@ fn timeline(shell: &mut Shell, c: &mut Canvas<'_, '_>, lyrics: bool) {
         let w = c.text.measure(&played, &style).0;
         c.say(&played, x - w - 14.0, y, &style);
         c.say(&total, x + 14.0, y, &TextStyle { color: INK.with_alpha(0.55), ..style.clone() });
-        c.put(div().id(id("fp-seek")).w_full().h_full(), Rect::new(track.x, a.bottom() - a.h * 0.34, track.w, a.h * 0.34));
+        c.put(div().id(id("fp-seek")).says(shell.how_far()).w_full().h_full(), Rect::new(track.x, a.bottom() - a.h * 0.34, track.w, a.h * 0.34));
     }
 
     let left = a.x + if upright { 24.0 } else { 40.0 };

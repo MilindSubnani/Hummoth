@@ -247,7 +247,7 @@ pub(super) fn seek_line<'a>(shell: &Shell, ui: &mut Ui, progress: f32, tall: f32
     let url = shell.current.as_ref().map(|song| shell.backend.downloads.song_cover(song)).unwrap_or_default();
     let anim = animations_enabled(&shell.settings);
     match shell.theme.seek(anim && shell.playing(), if anim { ui.time() } else { 0.0 }, at, ui.dragging(seek), module_theme::accent(shell, &url)) {
-        Some(effect) => row().h(tall).w_full().child(div().id(seek).h(16.0).grow(1.0).child(effect)),
+        Some(effect) => row().h(tall).w_full().child(div().id(seek).says(shell.how_far()).h(16.0).grow(1.0).child(effect)),
         None => moth::string(shell, ui, progress, tall),
     }
 }
