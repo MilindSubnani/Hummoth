@@ -117,6 +117,7 @@ enum Then {
     AddToQueue,
     Radio,
     Dj,
+    Ready,
     AddTo(String, String),
     NewPlaylist,
 }
@@ -747,6 +748,12 @@ pub(super) fn dj_with(shell: &mut Shell, list: CollectionId) {
     shell.sheet.pending = Some((Waiting::Collection(list), Then::Dj));
 }
 
+// the same songs fetched and studied for another day
+pub(super) fn ready_with(shell: &mut Shell, list: CollectionId) {
+    shell.backend.collection(list.clone());
+    shell.sheet.pending = Some((Waiting::Collection(list), Then::Ready));
+}
+
 // does then with the target's songs, straight away for a song or a collection that's already open, otherwise once they've loaded
 fn with_songs(shell: &mut Shell, target: &Target, then: Then) {
     let waiting = match target {
@@ -797,6 +804,7 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
     match then {
         Then::Play => shell.play_list(songs, 0),
         Then::Dj => shell.dj_with(songs),
+        Then::Ready => shell.get_ready(songs),
         Then::Shuffle => {
             shell.play_list(songs, 0);
             shell.set_shuffle(true);

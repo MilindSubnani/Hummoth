@@ -755,6 +755,7 @@ impl Shell {
             self.asked_device = now;
             crate::device::ask();
             self.ledger.tick(crate::device::said().costly);
+            self.tick_ready();
         }
     }
 

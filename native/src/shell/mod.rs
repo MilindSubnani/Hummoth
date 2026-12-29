@@ -26,6 +26,7 @@ mod player;
 pub(crate) mod moth;
 mod player_styles;
 mod queue;
+mod ready;
 mod remote;
 pub(crate) mod hangul;
 pub(crate) mod romanize;
@@ -183,6 +184,7 @@ pub struct Shell {
     toast_act: Option<(&'static str, toast::ToastAct)>,
     pub(crate) ledger: crate::ledger::Ledger,
     report: ease::Report,
+    pub(crate) ready: ready::Ready,
     // when the device was last asked how it's doing
     asked_device: f32,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
@@ -408,6 +410,7 @@ impl Shell {
             toast_act: None,
             ledger: crate::ledger::Ledger::load(),
             report: ease::Report::default(),
+            ready: ready::Ready::default(),
             asked_device: f32::MIN,
             full_open: false,
             queue_open: false,
@@ -1254,7 +1257,7 @@ impl Shell {
 
     // whether hidden window ticks are needed at all, only while there's a song or timer to look after
     pub fn needs_background(&self) -> bool {
-        self.current.is_some() || self.play.want_now.is_some() || self.sleep_timer.is_running()
+        self.current.is_some() || self.play.want_now.is_some() || self.sleep_timer.is_running() || self.ready.at_work()
     }
 
     // how long the event loop can sleep before the next frame, zero for live animations, a timer for slow ticks, none when idle
@@ -1323,7 +1326,11 @@ impl Shell {
             push(Duration::from_millis(60));
         }
         if self.dj.on() {
-            push(Duration::from_millis(100));
+            // its page moves, and anywhere else it only has to think now and then
+            push(Duration::from_millis(if self.tab == Tab::Dj && !self.full_open { 100 } else { 300 }));
+        }
+        if self.ready.at_work() {
+            push(Duration::from_secs(2));
         }
         if self.together.in_room() {
             // a room starts songs at a set moment, so this looks often enough to be on time

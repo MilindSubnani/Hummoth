@@ -2069,6 +2069,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
     }
     if let Some(stage) = value("--dj") {
         shell.open_dj_sample(stage == "on");
+        if stage == "ready" {
+            shell.open_ready_sample();
+        }
     }
     if let Some(words) = value("--toast") {
         shell.say(words);

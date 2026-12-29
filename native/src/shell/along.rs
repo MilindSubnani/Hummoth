@@ -110,7 +110,8 @@ pub(super) fn tick(shell: &mut Shell) {
     if shell.along.mode.is_some() && (!shell.full_open || shell.steer.is_some() || shell.current.is_none()) {
         close(shell);
     }
-    let lit = shell.along.mode.is_some() && shell.playing();
+    // nor while a playlist is got ready with the charger in, since an iphone stops an app that's behind a dark screen
+    let lit = shell.along.mode.is_some() && shell.playing() || shell.ready.at_work() && crate::device::said().charging;
     if lit != shell.along.lit {
         shell.along.lit = lit;
         crate::system::keep_lit(lit);

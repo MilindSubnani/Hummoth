@@ -32,7 +32,7 @@ const VERY_LAST_CALL: f64 = 35_000.0;
 // songs already played that are kept whole, so the music goes on when the internet doesn't
 const CRATE: usize = 5;
 // longer than this it's a whole set by another dj, in seconds
-const LONGEST_SONG: i64 = 15 * 60;
+pub(super) const LONGEST_SONG: i64 = 15 * 60;
 // tries before a song that won't load is given up on, as long as others do
 const TRIES: u32 = 3;
 // how long after a hand-over it can still be called fire, in seconds of set
@@ -76,6 +76,8 @@ pub(crate) struct Dj {
     pub(super) page: usize,
     // one of them was picked by hand
     pub(super) picked: Option<String>,
+    // the song the queue was last looked through for
+    gathered: Option<String>,
     // the parts of songs somebody kept because they love them
     loved: Vec<(String, f64, f64)>,
     // songs loaded ahead, and what was heard in each, none for one that can't be read
@@ -585,6 +587,7 @@ impl Shell {
                 at += 1;
             }
         }
+        self.dj_gather(&current);
         let ahead: Vec<SongItem> = self.queue.iter().skip(self.index + 1).take(AHEAD).cloned().collect();
         let ids: Vec<String> = ahead.iter().chain([&current]).map(|s| s.id.clone()).collect();
         self.dj.let_go(&ids);
@@ -654,6 +657,37 @@ impl Shell {
         }
         self.dj.shelf.insert(song.id.clone(), whole);
         self.queue.insert(self.index + 1, song);
+    }
+
+    // brings the songs that would go best with this one forward from anywhere in the queue, going by the ones it has ever listened to
+    fn dj_gather(&mut self, current: &SongItem) {
+        // the rest of the eight stay as they were lined up, so songs it doesn't know yet get their turn too
+        const BROUGHT: usize = 5;
+        if self.dj.gathered.as_ref() == Some(&current.id) || self.dj_keeps_order() || self.queue.len() < self.index + 2 + AHEAD {
+            return;
+        }
+        let Some(out) = self.dj.of(&current.id).cloned() else { return };
+        self.dj.gathered = Some(current.id.clone());
+        let (through, night) = (self.dj_through(), self.dj_night());
+        let (wild, tricks) = (self.dj_push(), self.dj_tricks());
+        let energy = plan::arc(through, wild, &night);
+        let ours = current.artists.first().map(|a| a.name.to_lowercase());
+        let from = self.index + 1;
+        let mut found: Vec<(f32, String)> = self.queue[from..].iter().filter(|s| s.duration.is_none_or(|d| d <= LONGEST_SONG)).filter_map(|s| {
+            let gist = known::gist(&s.id)?;
+            let artist = s.artists.first().map(|a| a.name.to_lowercase());
+            let same = if ours.is_some() && artist == ours { 0.3 } else { 0.0 };
+            Some((plan::suits_next(&out, &gist, energy, tricks) + 0.4 * self.dj.taste.of(&s.id, artist.as_deref()) - plan::saved_for_later(gist.drive, through, wild, &night) - same, s.id.clone()))
+        }).collect();
+        found.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // one that's asked for, or on its way in, keeps its place at the front
+        let fixed = self.queue[from..].iter().take_while(|s| self.dj.wants.iter().any(|(w, _)| *w == s.id) || self.dj.next.as_ref().is_some_and(|n| n.id == s.id)).count();
+        for (n, (_, id)) in found.into_iter().take(BROUGHT).enumerate() {
+            let to = from + fixed + n;
+            if let Some(at) = self.queue.iter().skip(to).position(|s| s.id == id).map(|p| p + to).filter(|at| *at != to) {
+                self.move_in_queue(at, to);
+            }
+        }
     }
 
     // where this song may hand over, given how long it has been on and what was asked for

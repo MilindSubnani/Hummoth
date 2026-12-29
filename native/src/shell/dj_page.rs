@@ -74,6 +74,10 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let live = shell.dj.on();
     // a computer has a side to put what's coming in
     let beside = side.filter(|_| live);
+    if !live && shell.ready.open {
+        let body = col().w_full().h_full().scroll_y(id("dj-ready")).no_scrollbar().pad(top - 10.0, page.side, foot, page.side).children(super::ready::page(shell, ui, scene.scale(), page.desk));
+        return ui.render(scene, text_system, if page.desk { row().w_full().h_full().child(body.max_w(720.0)) } else { body }, main);
+    }
     let mut body = col().w_full().h_full().scroll_y(id(if live { "dj-live" } else { "dj-page" })).no_scrollbar().pad(top, page.side, foot, page.side);
     body = if live { body.children(on_air(shell, ui, scene.scale(), &page, &mut view, beside.is_none())) } else { body.children(before(shell, ui, scene.scale(), &page, &mut view)) };
     ui.render(scene, text_system, body, main);
@@ -143,6 +147,11 @@ fn before<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
     }
     let main = go(ui, start, if shell.dj.finding { "Finding songs…" } else { "Start the night" }, true).grow(1.0);
     out.push(row().w_full().gap(10.0).margin(18.0, 0.0, 0.0, 0.0).no_shrink().child(main).child(round(ui, how, "settings")));
+    let ready = id("dj-ready-open");
+    if ui.clicked(ready) {
+        shell.ready.open = true;
+    }
+    out.push(list_row(ui, ready, Some("download"), "Get ready on Wi-Fi", Some(crate::i18n::tr_str("Fetch and study a playlist before the party").into()), None).margin(14.0, 0.0, 0.0, 0.0));
     out
 }
 

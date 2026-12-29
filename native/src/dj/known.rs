@@ -28,6 +28,51 @@ pub fn heard(id: &str) -> Option<Heard> {
 
 pub fn keep(id: &str, heard: &Heard) {
     keep_in(&folder(), id, heard);
+    let mut gists = GISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let all = gists.get_or_insert_with(read_gists);
+    all.insert(id.into(), of(heard));
+    if let Ok(bytes) = serde_json::to_vec(all) {
+        write(&gists_file(), &bytes);
+    }
+}
+
+pub fn knows(id: &str) -> bool {
+    file(&folder(), id).exists()
+}
+
+// the little that's kept of every song ever heard, enough to tell what would go with what without reading each of them whole
+static GISTS: std::sync::Mutex<Option<HashMap<String, Gist>>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Gist {
+    bpm: Option<f32>,
+    sure: f32,
+    meter: usize,
+    key: Option<(u8, bool)>,
+    key_sure: f32,
+    drive: f32,
+    dance: f32,
+    bass: f32,
+    bright: f32,
+}
+
+fn of(h: &Heard) -> Gist {
+    Gist { bpm: h.bpm, sure: h.sure, meter: h.meter, key: h.key, key_sure: h.key_sure, drive: h.drive, dance: h.dance, bass: h.bass_weight, bright: h.brightness }
+}
+
+fn gists_file() -> PathBuf {
+    folder().join(format!("gists-{VERSION}.json"))
+}
+
+fn read_gists() -> HashMap<String, Gist> {
+    std::fs::read(gists_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+// a song it has listened to before, with nothing in it but how it is as a whole
+pub fn gist(id: &str) -> Option<Heard> {
+    let mut gists = GISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let g = *gists.get_or_insert_with(read_gists).get(id)?;
+    Some(Heard { bpm: g.bpm, sure: g.sure, meter: g.meter, key: g.key, key_sure: g.key_sure, drive: g.drive, dance: g.dance, bass_weight: g.bass, brightness: g.bright, ..Heard::default() })
 }
 
 fn write(path: &Path, bytes: &[u8]) {
