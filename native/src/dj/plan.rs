@@ -55,6 +55,8 @@ pub struct Mix {
     pub hands: Option<Hands>,
     // beats in a bar of this song
     pub bar: f64,
+    // how far off its even beat the next song has to be at each of this one's beats to fall on the drums, in milliseconds of its own, empty when both keep perfect time
+    pub lean: Vec<f32>,
 }
 
 impl Mix {
@@ -105,6 +107,12 @@ impl Mix {
             Some((from, beats)) if beat >= from => from + (beat - from).rem_euclid(beats),
             _ => beat,
         }
+    }
+
+    pub fn leaning(&self, beat: f64) -> f64 {
+        let at = |i: usize| f64::from(self.lean.get(i).or(self.lean.last()).copied().unwrap_or(0.0));
+        let beat = beat.max(0.0);
+        at(beat as usize) + (at(beat as usize + 1) - at(beat as usize)) * beat.fract()
     }
 
     // how much both are turned up together at a beat
@@ -433,6 +441,29 @@ fn take_hands(mix: &mut Mix, out: &Heard, inc: &Heard) -> f32 {
     lost / beats as f32 * 1.2
 }
 
+// people drift around the beat when they play, so the next song is led by each beat as it really comes and not by an even count
+fn lean(mix: &Mix, out: &Heard, inc: &Heard) -> Vec<f32> {
+    // under this nobody can tell, and following would only add the wobble of the listening itself
+    const HEARD: f32 = 12.0;
+    if !mix.matched || mix.hold.is_some() || mix.mv.drops() {
+        return Vec::new();
+    }
+    let off = |h: &Heard, ms: f64| h.beat_near(ms).map(|b| b - ms);
+    let found: Option<Vec<f64>> = (0..=mix.length as usize + 1)
+        .map(|q| {
+            let q = q as f64;
+            let ours = off(out, mix.out_start + q * mix.out_beat)? * mix.in_beat / mix.out_beat;
+            Some(off(inc, mix.in_cue + (q - f64::from(mix.swap)) * mix.in_beat)? - ours)
+        })
+        .collect();
+    let Some(found) = found else { return Vec::new() };
+    let smooth: Vec<f32> = (0..found.len()).map(|i| { let near = &found[i.saturating_sub(1)..(i + 2).min(found.len())]; (near.iter().sum::<f64>() / near.len() as f64) as f32 }).collect();
+    let most = smooth.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    let quickest = smooth.windows(2).fold(0.0f32, |a, w| a.max((w[1] - w[0]).abs()));
+    // a jump means the count was lost, and an even count is better than a wrong one
+    if most < HEARD || most > mix.in_beat as f32 * 0.35 || quickest > mix.in_beat as f32 * 0.045 { Vec::new() } else { smooth }
+}
+
 // how two moments sound together
 struct Meeting {
     notes: f32,
@@ -603,7 +634,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
                         if cue - run_up < 0.0 {
                             continue;
                         }
-                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64 };
+                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64, lean: Vec::new() };
                         if seamless && mix.matched {
                             // both meet halfway, each of them half as far from its own tempo
                             mix.out_speed = (grid.period / in_beat).sqrt() as f32;
@@ -659,7 +690,9 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> (f32, Mix) {
             best = Some((score, mix));
         }
     }
-    best.unwrap_or_else(|| (-0.5, loose(out, inc, wish, lands[0].0)))
+    let (score, mut mix) = best.unwrap_or_else(|| (-0.5, loose(out, inc, wish, lands[0].0)));
+    mix.lean = lean(&mix, out, inc);
+    (score, mix)
 }
 
 // the song to follow with and how, every likely one tried against this one first, extra being what else speaks for or against each
@@ -708,7 +741,7 @@ fn loose(out: &Heard, inc: &Heard, wish: &Wish, land: f64) -> Mix {
     };
     let in_cue = land.max(inc.starts_ms + swap * beat);
     let level = level(out, inc, start + swap * beat, in_cue);
-    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64 };
+    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64, lean: Vec::new() };
     if splits(mv, start, wish) {
         take_hands(&mut mix, out, inc);
     }

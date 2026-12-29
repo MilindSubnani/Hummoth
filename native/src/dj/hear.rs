@@ -182,12 +182,23 @@ impl Heard {
 
     // a line through the beats near a moment, far steadier than any one of them, so two songs lock together
     pub fn grid(&self, ms: f64) -> Option<Grid> {
-        const SPAN: usize = 12;
+        self.line(ms, 12).map(|l| l.0)
+    }
+
+    // where the beat nearest a moment really falls, from the few either side of it, which goes along with a drummer who breathes
+    pub fn beat_near(&self, ms: f64) -> Option<f64> {
+        self.line(ms, 4).map(|(grid, nth)| grid.first + nth * grid.period)
+    }
+
+    // a line through so many beats either side, and which of them is the nearest
+    fn line(&self, ms: f64, span: usize) -> Option<(Grid, f64)> {
         if self.beats.len() < 4 {
             return None;
         }
-        let near = (0..self.beats.len()).min_by(|a, b| (self.beats[*a] - ms).abs().total_cmp(&(self.beats[*b] - ms).abs()))?;
-        let near = &self.beats[near.saturating_sub(SPAN)..(near + SPAN + 1).min(self.beats.len())];
+        let at = self.beats.partition_point(|b| *b < ms);
+        let at = (at.saturating_sub(1)..=at.min(self.beats.len() - 1)).min_by(|a, b| (self.beats[*a] - ms).abs().total_cmp(&(self.beats[*b] - ms).abs()))?;
+        let from = at.saturating_sub(span);
+        let near = &self.beats[from..(at + span + 1).min(self.beats.len())];
         let n = near.len() as f64;
         let (mut sx, mut sy, mut sxx, mut sxy) = (0.0, 0.0, 0.0, 0.0);
         for (i, y) in near.iter().enumerate() {
@@ -199,7 +210,7 @@ impl Heard {
             return None;
         }
         let period = (n * sxy - sx * sy) / under;
-        (period > 200.0 && period < 1500.0).then(|| Grid { first: (sy - period * sx) / n, period })
+        (period > 200.0 && period < 1500.0).then(|| (Grid { first: (sy - period * sx) / n, period }, (at - from) as f64))
     }
 
     pub fn key_name(&self) -> Option<String> {
