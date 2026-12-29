@@ -38,6 +38,9 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     if let Some(i) = (shell.index + 1..shell.queue.len()).find(|i| ui.clicked(id_at("fpq-remove", *i))) {
         shell.remove_from_queue(i);
     }
+    if ui.clicked(id("fpq-dj")) {
+        shell.dj_this_queue();
+    }
     let list_id = id("fpq-list");
     let after = shell.index + 1;
     let ahead = shell.queue.len().saturating_sub(after).min(SHOWN);
@@ -67,6 +70,9 @@ pub(super) fn view<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, top: f32, bot
     }
     let toggles = row().gap(8.0).child(toggle(ui, id("fpq-shuffle"), "shuffle", shell.shuffle)).child(toggle(ui, id("fpq-repeat"), if shell.repeat == super::playback::REPEAT_ONE { "repeatOne" } else { "repeat" }, shell.repeat != super::playback::REPEAT_OFF));
     list = list.child(heading("Up next", Some(toggles)));
+    if !shell.dj.on() && shell.steer.is_none() && !upcoming.is_empty() {
+        list = list.child(row().child(crate::widgets::go_with(ui, id("fpq-dj"), Some("dj"), "Let the DJ mix this queue", false).h(46.0)).margin(0.0, 0.0, 10.0, 6.0));
+    }
     if upcoming.is_empty() {
         list = list.child(text("Nothing's queued after this song yet.", font(16.0, TEXT_SECONDARY)).margin(4.0, 0.0, 0.0, 6.0));
     }

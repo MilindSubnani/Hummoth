@@ -3,8 +3,18 @@
 use super::Shell;
 use crate::gfx::{Color, Rect, Scene, TextSystem};
 use crate::theme::{bold, TEXT};
-use crate::ui::{id, row, text_raw, Ui};
+use crate::ui::{id, row, text, text_raw, Ui};
+use mochy_core::youtube::models::SongItem;
 use crate::widgets::bounce;
+
+// what the word at the end of one does
+#[derive(Clone, Debug)]
+pub(crate) enum ToastAct {
+    TakeOut(Vec<String>),
+    PutBack(Box<SongItem>, usize),
+    Playlists,
+    UseDownloads,
+}
 
 // long enough to read a sentence twice
 const SHOWN_FOR: f32 = 6.0;
@@ -13,6 +23,34 @@ impl Shell {
     // toasts are the app's own words, so their formatted lines read in the app's language too
     pub(crate) fn toast(&mut self, message: String) {
         self.toast = Some((crate::i18n::tr(message.into()).into_owned(), None));
+        self.toast_act = None;
+    }
+
+    // one with a word at its end to press
+    pub(crate) fn toast_with(&mut self, message: String, word: &'static str, act: ToastAct) {
+        self.toast(message);
+        self.toast_act = Some((word, act));
+    }
+
+    fn toast_does(&mut self, act: ToastAct) {
+        match act {
+            ToastAct::TakeOut(ids) => {
+                for id in ids {
+                    self.dj_unwant(&id);
+                    if let Some(at) = self.queue.iter().skip(self.index + 1).rposition(|s| s.id == id).map(|p| p + self.index + 1) {
+                        self.remove_from_queue(at);
+                    }
+                }
+            }
+            ToastAct::PutBack(song, at) => self.queue.insert(at.clamp((self.index + 1).min(self.queue.len()), self.queue.len()), *song),
+            ToastAct::Playlists => {
+                self.full_open = false;
+                self.close_route();
+                self.close_artist();
+                self.tab = super::Tab::Library;
+            }
+            ToastAct::UseDownloads => self.play_from_here(),
+        }
     }
 
     // one for a snapshot
@@ -22,6 +60,12 @@ impl Shell {
 }
 
 pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, whole: Rect, top: f32, now: f32) {
+    if ui.clicked(id("toast-act")) {
+        shell.toast = None;
+        if let Some((_, act)) = shell.toast_act.take() {
+            shell.toast_does(act);
+        }
+    }
     if ui.clicked(id("toast-close")) {
         shell.toast = None;
     }
@@ -50,7 +94,15 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         .opacity(on)
         .scale(press)
         .offset(0.0, -24.0 * (1.0 - on))
+        .gap(14.0)
+        .align_center()
         .child(text_raw(shell.toast_shown.clone(), bold(15.0, look.deep).lines(3)).min_w(0.0));
+    let word = shell.toast_act.as_ref().map(|(word, _)| *word);
+    let pill = pill.child_opt(word.map(|word| {
+        let me = id("toast-act");
+        let press = bounce(ui, me, 1.0, 0.94);
+        row().id(me).h(34.0).px(15.0).radius(17.0).center().no_shrink().margin(-7.0, -13.0, -7.0, 0.0).scale(press).bg(look.deep).child(text(word, bold(14.5, TEXT).lines(1)))
+    }));
     let bar = row().w_full().justify_center().align_start().px(24.0).child(pill);
     // the pill's words are dark, and the song's colours would lighten them again
     ui.render(scene, text_system, bar, Rect::new(whole.x, whole.y + top, whole.w, 90.0));

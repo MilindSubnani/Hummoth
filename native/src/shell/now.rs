@@ -423,7 +423,7 @@ pub(super) fn controls(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_s
     ui.render(scene, text_system, time_row(position, duration).opacity(shown), s.line(s.time, TIME_H));
     let buttons = transport_row(shell, ui, s.play).h_full().opacity(shown);
     ui.render(scene, text_system, buttons, s.line(s.buttons, s.play));
-    let ways = along::ways_in(ui).opacity(shown);
+    let ways = along::ways_in(shell, ui).opacity(shown);
     ui.render(scene, text_system, ways, s.line(s.with, WITH_H));
 }
 

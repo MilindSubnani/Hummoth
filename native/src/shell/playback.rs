@@ -127,6 +127,9 @@ impl Shell {
             self.toast(format!("Playing on {name}."));
             return;
         }
+        if self.dj.on() {
+            return super::sheet::ask_mix_in(self, vec![song], 0);
+        }
         self.backend.next(&song.id);
         self.play.radio = Some(Radio { seed: song.id.clone(), continuation: None });
         self.play.more_pending = true;
@@ -162,6 +165,10 @@ impl Shell {
             self.backend.link_remote_play(songs, idx, 0.0, "replace", None);
             self.toast(format!("Playing on {name}."));
             return;
+        }
+        if self.dj.on() {
+            let at = index.min(songs.len() - 1);
+            return super::sheet::ask_mix_in(self, songs, at);
         }
         self.play_list_local(songs, index);
     }
@@ -614,7 +621,12 @@ impl Shell {
                 }
             }
             None => {
-                if !self.host_decides() {
+                if self.dj.on() && row > self.index {
+                    if let Some(song) = self.queue.get(row).cloned() {
+                        self.toast(format!("{} is mixed in next.", song.title));
+                        self.dj_next(song);
+                    }
+                } else if !self.host_decides() {
                     self.play_index(row);
                 }
             }

@@ -243,6 +243,8 @@ pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, pad: (f32, f3
     let albums = ranked(ui, "stats-album", &s.top_albums, false);
     if let Some(i) = started {
         shell.play_list(songs, i);
+    } else if ui.clicked(id("stats-dj")) {
+        shell.dj_with(songs);
     }
 
     let favourite = s.top_songs.first().and_then(|(song, ..)| Covers::new(&mut shell.images, &shell.backend, scale).get(&song.thumbnail, 130.0, 130.0));
@@ -251,7 +253,7 @@ pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, pad: (f32, f3
     let part = |name: &'static str| heading(name).margin(34.0, 0.0, 6.0, 0.0);
     let weekdays = DAYS.iter().zip(s.weekdays).map(|(d, m)| (tr_str(d).chars().take(3).collect(), m)).collect();
     page = page
-        .child(part("Most loved")).child(columns(song_list, across))
+        .child(part("Most loved")).child_if(!song_list.is_empty(), || row().margin(6.0, 0.0, 8.0, 0.0).child(go_with(ui, id("stats-dj"), Some("dj"), "DJ my top songs", false).h(46.0))).child(columns(song_list, across))
         .child(part("Top artists")).child(columns(artists, across))
         .child(part("Time of day")).child(day_ring(s.hours))
         .child(part("Days of the week")).child(bars(weekdays, 150.0, 280.0).margin(12.0, 0.0, 0.0, 0.0));

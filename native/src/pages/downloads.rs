@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 pub(crate) enum Action {
     Play(Vec<SongItem>, usize),
+    Dj(Vec<SongItem>),
     Remove { id: String, cancel: bool },
     Retry(SongItem),
     RetryPlaylist(DownloadPlaylist),
@@ -48,6 +49,13 @@ pub(crate) fn view<'a>(ui: &mut Ui, covers: &mut super::Covers<'_>, downloads: &
         }
         if missing_covers && ui.clicked(save_covers) {
             action = Some(Action::SaveCovers);
+        }
+    }
+    if ready_count > 1 {
+        let dj = id("downloads-dj");
+        page = page.child(row().no_shrink().margin(4.0, 0.0, 14.0, 0.0).child(crate::widgets::go_with(ui, dj, Some("dj"), "DJ these songs", false).h(46.0)));
+        if ui.clicked(dj) {
+            action = Some(Action::Dj(downloads.iter().filter_map(offline_song).collect()));
         }
     }
     if !playlists.is_empty() {

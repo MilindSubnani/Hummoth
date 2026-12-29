@@ -65,7 +65,11 @@ pub(super) fn clicks(shell: &mut Shell, ui: &mut Ui) {
         }
     }
     if ui.clicked(id("mini-body")) && shell.current.is_some() {
-        shell.full_open = true;
+        if shell.dj.on() {
+            shell.show_dj();
+        } else {
+            shell.full_open = true;
+        }
     }
     if ui.clicked(id("mini-play")) {
         shell.toggle_play();
@@ -115,7 +119,10 @@ pub(super) fn strip(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syst
 // the song playing with its round cover, play and skip, over a thin line for how far in it is
 fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let song = shell.current.clone();
-    let (name, artist) = song.as_ref().map(|s| (s.title.clone(), s.artist_names())).unwrap_or_default();
+    let (name, mut artist) = song.as_ref().map(|s| (s.title.clone(), s.artist_names())).unwrap_or_default();
+    if shell.dj.on() {
+        artist = shell.dj_says();
+    }
     let url = song.as_ref().map(|s| shell.backend.downloads.song_cover(s)).unwrap_or_default();
     let cover = shell.covers(scale).get(&url, MINI_DISC, MINI_DISC);
     // the moth's player takes this very cover up with it as it opens
@@ -144,7 +151,7 @@ fn mini<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> El<'a> {
     let went_on = ui.clicked(next);
     let play_el = row().id(play).size(46.0, 46.0).center().no_shrink().scale(play_press).child(play_glyph(ui, play, shell.playing(), 23.0, TEXT));
     let next_el = row().id(next).size(46.0, 46.0).center().no_shrink().scale(next_press).margin(0.0, -8.0, 0.0, 0.0).child(skip_glyph(ui, next, false, went_on, 23.0, TEXT));
-    let words = col().grow(1.0).min_w(0.0).child(text(name, bold(15.5, TEXT).lines(1))).child(text(artist, font(14.0, TEXT_SECONDARY).lines(1)));
+    let words = col().grow(1.0).min_w(0.0).child(text(name, bold(15.5, TEXT).lines(1))).child(crate::ui::text_raw(artist, font(14.0, TEXT_SECONDARY).lines(1)));
     let body = row().id(me).w_full().h(MINI_H).gap(13.0).scale(press).child(art).child(words).child(play_el).child(next_el);
     let line = div().w_full().h(1.5).no_shrink().bg(LINE).child(div().absolute(Some(0.0), None, Some(0.0), Some(0.0)).w_pct(progress.clamp(0.0, 1.0)).bg(ACCENT));
     col().w_full().child(body).child(line)

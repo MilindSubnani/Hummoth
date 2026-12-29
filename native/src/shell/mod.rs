@@ -179,6 +179,7 @@ pub struct Shell {
     // a message for the toast, and when it first showed
     toast: Option<(String, Option<f32>)>,
     toast_shown: String,
+    toast_act: Option<(&'static str, toast::ToastAct)>,
     // the full player and the queue over it, and on a phone the lyrics that take the cover's place
     pub full_open: bool,
     pub queue_open: bool,
@@ -399,6 +400,7 @@ impl Shell {
             deferred: Vec::new(),
             toast: None,
             toast_shown: String::new(),
+            toast_act: None,
             full_open: false,
             queue_open: false,
             lyrics_open: false,
@@ -953,7 +955,7 @@ impl Shell {
             Reply::Script(name, source) => self.new_script = Some((name, source)),
             Reply::Import(news) => {
                 if let Some(note) = self.import_sheet.accept(news) {
-                    self.toast(note);
+                    self.toast_with(note, "Open", toast::ToastAct::Playlists);
                 }
             }
             Reply::Toast(msg) => {
@@ -1932,7 +1934,7 @@ impl Shell {
         if ui.clicked(id("library-together")) {
             self.show_together();
         }
-        if ui.clicked(id("home-dj")) {
+        if ui.clicked(id("home-dj")) || ui.clicked(id("now-dj")) {
             self.show_dj();
         }
         if ui.clicked(id("home-profile")) {
@@ -2219,6 +2221,7 @@ impl Shell {
                         self.play_list(songs, 0);
                         self.set_shuffle(true);
                     }
+                    LocalAction::Dj(songs) => self.dj_with(songs),
                     LocalAction::Menu(item) => sheet::open_item(self, item, id("pointer-menu"), ui.input.pointer),
                     LocalAction::AddFolder => self.backend.pick_music_folder(),
                     LocalAction::ImportFiles => self.backend.pick_local_files(),
@@ -2243,6 +2246,7 @@ impl Shell {
                 let (view, action) = downloads::view(ui, &mut covers, &entries, &playlists, &frame, (m.width, m.height));
                 ui.render(scene, text, view, main);
                 match action {
+                    Some(Action::Dj(songs)) => self.dj_with(songs),
                     Some(Action::Play(songs, index)) => {
                         if self.steer.is_some() {
                             self.backend.link_remote_stop();

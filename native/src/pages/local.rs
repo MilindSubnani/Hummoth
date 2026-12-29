@@ -22,6 +22,7 @@ pub enum LocalAction {
     None,
     Play(Vec<SongItem>, usize),
     Shuffle(Vec<SongItem>),
+    Dj(Vec<SongItem>),
     Menu(YTItem),
     AddFolder,
     ImportFiles,
@@ -175,6 +176,9 @@ impl LocalPage {
             let songs: Vec<SongItem> = available_songs(&self.tracks, &filtered_indices);
             action = LocalAction::Shuffle(songs);
         }
+        if ui.clicked(id("local-dj-all")) {
+            action = LocalAction::Dj(self.tracks.iter().map(|t| t.song()).collect());
+        }
 
         // detect album/artist drilldown clicks
         let mut open_album: Option<String> = None;
@@ -234,7 +238,7 @@ impl LocalPage {
             .child(filter_capsule(ui, "local-chip", if crate::system::MOBILE { &FILTERS[..3] } else { &FILTERS }, filter));
 
         if !tracks.is_empty() && filter != 3 && selected_album.is_none() && selected_artist.is_none() {
-            let buttons = row().gap(4.0).child(go_with(ui, id("local-play-all"), Some("play"), "Play all", true)).child(icon_button(ui, id("local-shuffle-all"), "shuffle", (23.0, 23.0), 48.0, 1.0));
+            let buttons = row().gap(4.0).child(go_with(ui, id("local-play-all"), Some("play"), "Play all", true)).child(icon_button(ui, id("local-shuffle-all"), "shuffle", (23.0, 23.0), 48.0, 1.0)).child(icon_button(ui, id("local-dj-all"), "dj", (23.0, 23.0), 48.0, 1.0));
             page = page.child(filter_box.margin(14.0, 0.0, 16.0, 0.0)).child(buttons);
         }
 

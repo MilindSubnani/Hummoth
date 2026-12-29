@@ -581,6 +581,9 @@ fn coming<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, most: usize) -> Vec<El
         if ui.clicked(me) {
             asked = Some(song.clone());
         }
+        if ui.context_clicked(me) {
+            super::sheet::open_queued(shell, song.clone(), shell.index + 1 + i, me, ui.input.pointer);
+        }
         let url = shell.backend.downloads.song_cover(song);
         let art = match shell.covers(scale).get(&url, 48.0, 48.0) {
             Some(picture) => image(picture).size(48.0, 48.0).radius(cover_corner(8.0)),

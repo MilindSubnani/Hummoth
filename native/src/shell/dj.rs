@@ -295,6 +295,43 @@ impl Shell {
         }
     }
 
+    // that it's on, and what comes next once that's known
+    pub(super) fn dj_says(&self) -> String {
+        let next = self.dj.next.as_ref().and_then(|n| self.queue.iter().find(|s| s.id == n.id));
+        match next {
+            Some(song) => format!("{} {}", crate::i18n::tr_str("DJ on. Next:"), song.title),
+            None => crate::i18n::tr_str("DJ on. Choosing the next song").to_string(),
+        }
+    }
+
+    pub(super) fn dj_unwant(&mut self, id: &str) {
+        self.dj.wants.retain(|(w, _)| w != id);
+        if self.dj.next.as_ref().is_some_and(|n| n.id == id) && !self.dj_locked() {
+            self.dj_rethink();
+        }
+    }
+
+    // the dj takes over the songs that are already lined up
+    pub(super) fn dj_this_queue(&mut self) {
+        self.show_dj();
+        if !self.dj.on {
+            self.start_dj();
+        }
+    }
+
+    // songs that are on this device already, right after this one, for when the internet can't keep up
+    pub(super) fn play_from_here(&mut self) {
+        let there: Vec<SongItem> = self.backend.downloads.rows().iter().filter_map(crate::downloads::offline_song).filter(|s| self.current.as_ref().is_none_or(|c| c.id != s.id)).collect();
+        if there.is_empty() {
+            return self.toast("There are no downloads yet. Get a playlist ready while you're on Wi-Fi.".into());
+        }
+        let at = (self.index + 1).min(self.queue.len());
+        self.queue.splice(at..at, there);
+        if self.dj.on && !self.dj_locked() {
+            self.dj_rethink();
+        }
+    }
+
     // the last hand-over was loved, and so are more like it
     pub(super) fn dj_fire(&mut self) {
         let Some((mix, _)) = self.dj.last_mix.take() else { return };
@@ -588,7 +625,11 @@ impl Shell {
             found.first().map(|f| f.1)
         };
         let Some((song, whole)) = options(true).or_else(|| options(false)).map(|i| self.dj.spare[i].clone()) else { return };
-        self.toast("Slow internet, so here's one from earlier.".into());
+        if self.backend.downloads.rows().iter().any(|d| matches!(d.status, crate::downloads::Status::Ready { .. })) {
+            self.toast_with("Slow internet, so here's one from earlier.".into(), "Use downloads", super::toast::ToastAct::UseDownloads);
+        } else {
+            self.toast("Slow internet, so here's one from earlier.".into());
+        }
         self.dj.shelf.insert(song.id.clone(), whole);
         self.queue.insert(self.index + 1, song);
     }

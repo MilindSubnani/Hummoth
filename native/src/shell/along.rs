@@ -9,11 +9,13 @@ use crate::look::Look;
 use crate::theme::{bold, font, title, ACCENT, LINE, TEXT, TEXT_SECONDARY};
 use crate::transport::play_glyph;
 use crate::ui::{col, div, icon, id, id_at, paint, row, text, El, Ui};
-use crate::widgets::{bounce, hover, icon_button, slider};
+use crate::widgets::{bounce, hover, icon_button, slider, word_button};
 
 const TOP_H: f32 = 44.0;
 const SIDE: f32 = 26.0;
-const PLAY_H: f32 = 190.0;
+const PLAY_H: f32 = 256.0;
+// how long a tap on scratch keeps the record in hand, in seconds
+const TAP_SPIN: f32 = 1.6;
 const SLIDER_H: f32 = 74.0;
 // seconds of the song that go by for one radian of the record
 const A_TURN: f32 = 0.3;
@@ -41,6 +43,8 @@ pub(crate) struct Along {
     hand: Option<Hand>,
     key_echo: bool,
     key_spin: f32,
+    // until when a tap spins it
+    tapped: Option<f32>,
     speed: f32,
     echo: f32,
     // what the wings show of a hand, a moment behind it
@@ -55,13 +59,13 @@ pub(crate) struct Along {
 
 impl Default for Along {
     fn default() -> Self {
-        Self { mode: None, last: Mode::Play, parts: [true; 4], singer: 1.0, hand: None, key_echo: false, key_spin: 0.0, speed: 0.0, echo: 0.0, lag: 0.0, glow: 0.0, ready: false, told: false, lit: false }
+        Self { mode: None, last: Mode::Play, parts: [true; 4], singer: 1.0, hand: None, key_echo: false, key_spin: 0.0, tapped: None, speed: 0.0, echo: 0.0, lag: 0.0, glow: 0.0, ready: false, told: false, lit: false }
     }
 }
 
 impl Along {
     fn let_go(&mut self) {
-        (self.hand, self.key_echo, self.key_spin, self.echo) = (None, false, 0.0, 0.0);
+        (self.hand, self.key_echo, self.key_spin, self.tapped, self.echo) = (None, false, 0.0, None, 0.0);
     }
 
     // a hand has the record, so it doesn't turn by itself
@@ -143,6 +147,14 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     if shell.along.mode == Some(Mode::Play) {
         if let Some(part) = (0..4).find(|p| ui.clicked(id_at("along-part", *p))) {
             flip(shell, part);
+        }
+        // a tap does what a hand on the moth does, for whoever can't hold or spin
+        if ui.clicked(id("along-scratch")) {
+            shell.along.key_spin = 1.0;
+            shell.along.tapped = Some(ui.time() + TAP_SPIN);
+        }
+        if ui.clicked(id("along-echo")) {
+            shell.along.key_echo = !shell.along.key_echo;
         }
     }
 }
@@ -245,6 +257,9 @@ fn hands(shell: &mut Shell, ui: &mut Ui, held: bool, perch: &Perch) {
         (None, _) => a.hand = None,
     }
     let beat = shell.player.touch().beat();
+    if a.tapped.is_some_and(|until| now > until) {
+        (a.tapped, a.key_spin) = (None, 0.0);
+    }
     if a.key_spin != 0.0 {
         // to and fro once a beat, as a hand would
         spun = a.key_spin * (beat.unwrap_or(now * 2.0) * std::f32::consts::TAU).sin() * dt * 9.0;
@@ -291,13 +306,13 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
     let play = id("fp-play");
     let glyph = play_glyph(ui, play, shell.playing(), 22.0, TEXT);
     let pause = row().id(play).size(TOP_H, TOP_H).center().no_shrink().child(glyph);
-    let name = text(if sing { "Sing" } else { "Play along" }, bold(16.0, TEXT).lines(1));
+    let name = row().gap(22.0).child(word_button(ui, id("along-sing"), "Sing", sing)).child(word_button(ui, id("along-play"), "Play along", !sing));
     if shell.phone {
         let bar = row().w_full().h_full().child(close).child(row().grow(1.0).justify_center().child(name)).child(pause);
         ui.render(scene, text_system, bar, Rect::new(16.0, s.top, w - 32.0, TOP_H));
     } else {
         let x = if shell.mac { 84.0 } else { 16.0 };
-        ui.render(scene, text_system, row().h_full().gap(6.0).child(close).child(name).child(pause), Rect::new(x, s.top, 300.0, TOP_H));
+        ui.render(scene, text_system, row().h_full().gap(10.0).child(close).child(name).child(pause), Rect::new(x, s.top, 340.0, TOP_H));
         let volume = row().w_full().h_full().justify_end().child(super::volume::mini(shell, ui));
         ui.render(scene, text_system, volume, Rect::new(w - 330.0, s.top, 180.0, TOP_H));
     }
@@ -364,7 +379,11 @@ fn playing(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
         let words = row().gap(5.0).child(text(name, bold(15.0, if on { TEXT } else { TEXT_SECONDARY }).lines(1))).child_if(desk, || crate::ui::text_raw((i + 1).to_string(), font(15.0, TEXT_SECONDARY)));
         parts = parts.child(row().grow(1.0).w(0.0).justify_center().child(col().id(me).align_center().gap(9.0).child(disc).child(words)));
     }
-    ui.render(scene, text_system, col().w_full().h_full().child(tip).child(beats).child(parts), pane);
+    let echo = shell.along.key_echo;
+    let taps = row().w_full().gap(10.0).no_shrink().margin(18.0, 0.0, 0.0, 0.0)
+        .child(crate::widgets::go(ui, id("along-scratch"), "Scratch", false).h(46.0).grow(1.0).w(0.0))
+        .child(crate::widgets::go(ui, id("along-echo"), if echo { "Stop the echo" } else { "Echo" }, echo).h(46.0).grow(1.0).w(0.0));
+    ui.render(scene, text_system, col().w_full().h_full().child(tip).child(beats).child(parts).child(taps), pane);
 }
 
 fn singing(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut TextSystem, pane: Rect, k: f32) {
@@ -391,7 +410,15 @@ fn singing(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system: &mut 
 }
 
 // the two ways in, under the player's buttons
-pub(super) fn ways_in<'a>(ui: &mut Ui) -> El<'a> {
+pub(super) fn ways_in<'a>(shell: &Shell, ui: &mut Ui) -> El<'a> {
+    if shell.dj.on() {
+        // the way back to the dj while it plays, saying what's next
+        let me = id("now-dj");
+        let lit = hover(ui, me);
+        let press = bounce(ui, me, 1.0, 0.97);
+        return row().w_full().h_full().child(row().id(me).grow(1.0).w(0.0).h(44.0).px(18.0).radius(22.0).gap(11.0).align_center().scale(press).stroke(1.0, ACCENT.with_alpha(0.55 + 0.35 * lit))
+            .child(icon("dj", 21.0, ACCENT)).child(crate::ui::text_raw(shell.dj_says(), bold(15.0, TEXT).lines(1)).grow(1.0).min_w(0.0)).child(icon("chevron", 17.0, TEXT_SECONDARY)));
+    }
     let pill = |ui: &mut Ui, me: &'static str, glyph: &'static str, name: &'static str| {
         let me = id(me);
         let lit = hover(ui, me);

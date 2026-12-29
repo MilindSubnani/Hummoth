@@ -1,11 +1,12 @@
 // the sheet every menu shares, the phone's song menu look (YouTubeSongMenu.kt), big cards up top and groups of rows under, rising from the button or pointer that opened it
 
 use super::settings_prefs::{animated_covers_enabled, canvas_high_quality, high_quality_stream, pref_bool, set_pref, yt_video_enabled};
+use super::toast::ToastAct;
 use super::Shell;
 use crate::backend::{CollectionId, PlaylistEdit, LOCAL_LIKED_ID};
-use crate::gfx::{Color, Rect, Scene, TextSystem};
+use crate::gfx::{Align, Color, Rect, Scene, TextSystem};
 use crate::pages::Opened;
-use crate::theme::{bold, font, title, ACCENT, LINE, PANEL as THEME_PANEL, SURFACE, TEXT, TEXT_SECONDARY};
+use crate::theme::{bold, font, title, ACCENT, ACCENT_INK, LIFT, LINE, PANEL as THEME_PANEL, SURFACE, TEXT, TEXT_SECONDARY};
 use crate::ui::{col, div, icon, id, id_at, row, text, El, Id, Ui};
 use crate::widgets::{bounce, hover, icon_button, slider, word_button};
 use mochy_core::youtube::models::{AlbumItem, PlaylistItem, SongItem, YTItem};
@@ -22,6 +23,7 @@ const GAP: f32 = 8.0;
 pub(super) const ROW_H: f32 = 54.0;
 const HEAD_H: f32 = 44.0;
 const NOTE_H: f32 = 48.0;
+const TILE_H: f32 = 88.0;
 // a menu opened by a right click sits at the pointer, and is a little smaller there
 const MENU_W: f32 = 330.0;
 
@@ -43,6 +45,7 @@ enum Act {
     BlockArtist,
     Together,
     Dj,
+    StartDj,
     SharePicture,
     ImportLyrics,
     Download,
@@ -101,6 +104,8 @@ pub(super) enum Page {
     Translation,
     // a picture of the song or one of its lines, looked at before it's saved
     Picture,
+    // a song picked in the middle of a set, mixed in or played right away
+    MixIn,
 }
 
 // what to do with a list of songs once they're here
@@ -135,6 +140,10 @@ pub(crate) struct SheetState {
     at: Option<(f32, f32)>,
     // a play, shuffle or add that's waiting for an album's, playlist's or artist's songs to arrive
     pending: Option<(Waiting, Then)>,
+    // a song's rarer actions are showing too
+    more: bool,
+    // what was picked in the middle of a set, and the spot in it
+    picked: Option<(Vec<SongItem>, usize)>,
 }
 
 impl SheetState {
@@ -172,8 +181,17 @@ pub(super) fn open(shell: &mut Shell, target: Target, anchor: Id, at: Option<(f3
     s.target = Some(target);
     s.page = Page::Actions;
     s.return_to_actions = true;
+    s.more = false;
     s.anchor = anchor;
     s.at = at;
+}
+
+// what to do with a song picked while the dj plays
+pub(super) fn ask_mix_in(shell: &mut Shell, songs: Vec<SongItem>, index: usize) {
+    let Some(song) = songs.get(index).cloned() else { return };
+    open(shell, Target::Song { song, playlist: None, queued: None }, id("mix-in"), None);
+    shell.sheet.page = Page::MixIn;
+    shell.sheet.picked = Some((songs, index));
 }
 
 // one of the menu's own pages, for a snapshot
@@ -191,6 +209,18 @@ pub(super) fn show_page(shell: &mut Shell, page: Option<&str>) {
         Some("playlists") => Page::Playlists,
         Some("line") => Page::Picture,
         Some("picture") => Page::Picture,
+        Some("more") => {
+            shell.sheet.more = true;
+            return;
+        }
+        Some("list") => {
+            shell.sheet.anchor = id("pointer-menu");
+            return;
+        }
+        Some("mix") => {
+            let songs = shell.queue.clone();
+            return ask_mix_in(shell, songs, 0);
+        }
         Some("edit") => {
             shell.sheet.close();
             return super::marks::open_edit(shell, &song);
@@ -291,10 +321,21 @@ fn own_playlist(shell: &Shell, playlist_id: &str) -> Option<bool> {
     Some(found.device_id.is_none())
 }
 
+// what most people open a song's menu for, as big buttons over its rows
+fn tiles(shell: &Shell, song: &SongItem) -> [Item; 4] {
+    let mix = if shell.dj.on() && shell.current.as_ref().is_none_or(|c| c.id != song.id) { "Mix it in" } else { "Start DJ" };
+    [Item(Act::StartDj, "dj", mix), Item(Act::PlayNext, "playlistPlay", "Play next"), Item(Act::Sing, "mic", "Sing"), Item(Act::PlayAlong, "vinyl", "Play along")]
+}
+
+// the rows a song's menu always shows, the rest waiting under more
+fn first_rows(shell: &Shell) -> &'static [Act] {
+    if shell.sheet.anchor == id("fp-more") { &[Act::AddToPlaylist, Act::KeepBit, Act::SleepTimer, Act::Output] } else { &[Act::AddToPlaylist, Act::AddToQueue, Act::Download, Act::RemoveFromPlaylist, Act::RemoveFromQueue] }
+}
+
 // the cards and groups of rows each kind of sheet shows, in the phone's order
-fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
-    let play = [Item(Act::Play, "play", "Play"), Item(Act::Shuffle, "shuffle", "Shuffle")];
-    let lists = [Item(Act::PlayNext, "playlistPlay", "Play next"), Item(Act::AddToQueue, "queueMusic", "Add to queue"), Item(Act::AddToPlaylist, "playlistAdd", "Add to a playlist"), Item(Act::Dj, "graphicEq", "Mix with the DJ")];
+fn layout(shell: &Shell, target: &Target) -> (Vec<Item>, Vec<Vec<Item>>) {
+    let play = vec![Item(Act::Play, "play", "Play"), Item(Act::Shuffle, "shuffle", "Shuffle")];
+    let lists = [Item(Act::PlayNext, "playlistPlay", "Play next"), Item(Act::AddToQueue, "queueMusic", "Add to queue"), Item(Act::AddToPlaylist, "playlistAdd", "Add to a playlist"), Item(Act::Dj, "dj", "Mix with the DJ")];
     match target {
         Target::Song { song, playlist, queued } => {
             let from_player = shell.sheet.anchor == id("fp-more");
@@ -332,8 +373,6 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 }
                 groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture")]);
                 let mut defaults = vec![
-                    Item(Act::PlayAlong, "vinyl", "Play along"),
-                    Item(Act::Sing, "mic", "Sing"),
                     Item(Act::KeepBit, "gem", "Keep the best bit"),
                     Item(Act::Repeat, "repeat", "Repeat"),
                     Item(Act::Translation, "lyrics", "Translate lyrics"),
@@ -343,10 +382,10 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                     Item(Act::SleepTimer, "clock", "Sleep timer"),
                     Item(Act::Output, "volume", "Device output"),
                     Item(Act::Together, "artist", "Listen together"),
-                    Item(Act::Dj, "graphicEq", "Hummoth DJ"),
+                    Item(Act::Dj, "dj", "Hummoth DJ"),
                 ];
                 if shell.steer.is_none() {
-                    defaults.insert(4, Item(Act::Speed, "speed", "Playback speed"));
+                    defaults.insert(2, Item(Act::Speed, "speed", "Playback speed"));
                 }
                 let extra = defaults.into_iter().filter(|item| !themed.iter().any(|theme| theme.0 == item.0)).collect();
                 if !themed.is_empty() {
@@ -374,7 +413,8 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
                 Some(s) if s.starts_with("link:") => "Copy to this device",
                 _ => "Download",
             };
-            ([Item(Act::Download, "download", download), Item(Act::PlayNext, "playlistPlay", "Play next")], groups)
+            groups.insert(0, vec![Item(Act::Download, "download", download)]);
+            (Vec::new(), groups)
         }
         Target::Album(album) => {
             let mut more = vec![Item(Act::Share, "share", "Share")];
@@ -399,7 +439,7 @@ fn layout(shell: &Shell, target: &Target) -> ([Item; 2], Vec<Vec<Item>>) {
             }
             (play, groups)
         }
-        Target::Artist { .. } => ([Item(Act::Shuffle, "shuffle", "Shuffle"), Item(Act::StartRadio, "radio", "Start radio")], vec![vec![Item(Act::Share, "share", "Share")]]),
+        Target::Artist { .. } => (vec![Item(Act::Shuffle, "shuffle", "Shuffle"), Item(Act::StartRadio, "radio", "Start radio"), Item(Act::Dj, "dj", "Mix with the DJ")], vec![vec![Item(Act::Share, "share", "Share")]]),
     }
 }
 
@@ -452,12 +492,18 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
         Page::Output => super::play_on::clicks(shell, ui),
         Page::Repeat | Page::Speed | Page::Translation => playback_option_clicks(shell, ui),
         Page::Picture => super::share::clicks(shell, ui),
+        Page::MixIn => mix_in_clicks(shell, ui),
     }
 }
 
 fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
+    if ui.clicked(id("sheet-more")) {
+        shell.sheet.more = true;
+        return;
+    }
     let (cards, groups) = layout(shell, &target);
-    let Some(act) = cards.iter().chain(groups.iter().flatten()).map(|i| i.0).find(|a| ui.clicked(act_id(*a))) else { return };
+    let big = if let Target::Song { song, .. } = &target { tiles(shell, song).to_vec() } else { Vec::new() };
+    let Some(act) = big.iter().chain(&cards).chain(groups.iter().flatten()).map(|i| i.0).find(|a| ui.clicked(act_id(*a))) else { return };
     // these open a sub view in the same anchored panel instead of creating a new sheet
     let next_page = match act {
         Act::AddToPlaylist => Some(Page::Playlists),
@@ -556,11 +602,11 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
         (Act::PlayNext, Target::Song { song, .. }) => {
             let again = shell.current.as_ref().is_some_and(|c| c.id == song.id);
             shell.play_next(song.clone());
-            shell.toast(if again { "It'll play again right after this." } else { "It'll play next." }.into());
+            shell.toast_with(if again { "It'll play again right after this." } else { "It'll play next." }.into(), "Undo", ToastAct::TakeOut(vec![song.id.clone()]));
         }
         (Act::AddToQueue, Target::Song { song, .. }) => {
             shell.add_to_queue(song.clone());
-            shell.toast("Added to the end of the queue.".into());
+            shell.toast_with("Added to the end of the queue.".into(), "Undo", ToastAct::TakeOut(vec![song.id.clone()]));
         }
         (Act::StartRadio, Target::Song { song, .. }) => {
             // the playing song keeps going with its radio behind it, and any other song starts its own
@@ -572,8 +618,23 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             shell.toast("Starting a radio from this song.".into());
         }
         (Act::KeepBit, _) => shell.open_bit(),
-        (Act::PlayAlong, _) => super::along::open(shell, super::along::Mode::Play),
-        (Act::Sing, _) => super::along::open(shell, super::along::Mode::Sing),
+        (Act::PlayAlong | Act::Sing, Target::Song { song, .. }) => {
+            if shell.current.as_ref().is_none_or(|c| c.id != song.id) {
+                shell.stop_dj();
+                shell.pick(song.clone());
+            }
+            super::along::open(shell, if act == Act::Sing { super::along::Mode::Sing } else { super::along::Mode::Play });
+        }
+        (Act::StartDj, Target::Song { song, .. }) => {
+            if shell.current.as_ref().is_some_and(|c| c.id == song.id) {
+                shell.dj_this_queue();
+            } else if shell.dj.on() {
+                shell.play_next(song.clone());
+                shell.toast_with(format!("{} is mixed in next.", song.title), "Undo", ToastAct::TakeOut(vec![song.id.clone()]));
+            } else {
+                shell.dj_with(vec![song.clone()]);
+            }
+        }
         (Act::Together, _) => shell.show_together(),
         (Act::Dj, Target::Song { .. }) => shell.show_dj(),
         (Act::Dj, _) => with_songs(shell, &target, Then::Dj),
@@ -608,7 +669,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
             let spot = if still_there { Some(*at) } else { shell.queue.iter().enumerate().skip(shell.index + 1).find(|(_, s)| s.id == song.id).map(|(i, _)| i) };
             if let Some(spot) = spot {
                 shell.remove_from_queue(spot);
-                shell.toast("Taken out of the queue.".into());
+                shell.toast_with("Taken out of the queue.".into(), "Undo", ToastAct::PutBack(Box::new(song.clone()), spot));
             }
         }
         (Act::Pin, Target::Own { id, .. }) => shell.backend.playlist(PlaylistEdit::TogglePin(id.clone())),
@@ -742,16 +803,18 @@ fn finish(shell: &mut Shell, songs: Vec<SongItem>, then: Then) {
         }
         Then::PlayNext => {
             // each one goes straight after the playing song, so going backwards keeps them in order
+            let ids = songs.iter().map(|s| s.id.clone()).collect();
             for song in songs.into_iter().rev() {
                 shell.play_next(song);
             }
-            shell.toast(if count == 1 { "It'll play next.".into() } else { format!("{count} songs will play next.") });
+            shell.toast_with(if count == 1 { "It'll play next.".into() } else { format!("{count} songs will play next.") }, "Undo", ToastAct::TakeOut(ids));
         }
         Then::AddToQueue => {
+            let ids = songs.iter().map(|s| s.id.clone()).collect();
             for song in songs {
                 shell.add_to_queue(song);
             }
-            shell.toast(if count == 1 { "Added to the end of the queue.".into() } else { format!("Added {count} songs to the queue.") });
+            shell.toast_with(if count == 1 { "Added to the end of the queue.".into() } else { format!("Added {count} songs to the queue.") }, "Undo", ToastAct::TakeOut(ids));
         }
         Then::Radio => {
             shell.pick(first);
@@ -896,6 +959,7 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         Page::Output => super::play_on::build(shell, ui, show_back),
         Page::Repeat | Page::Speed | Page::Translation => playback_options(shell, ui, page),
         Page::Picture => super::share::build(shell, ui),
+        Page::MixIn => mix_in(shell, ui, scale),
     };
     let draggable = shell.theme.active() && anchor == id("fp-more");
     let handle = id("theme-sheet-handle");
@@ -924,26 +988,91 @@ fn actions<'a>(shell: &mut Shell, ui: &mut Ui, target: &Target, scale: f32) -> (
     let (first, groups) = layout(shell, target);
     let mut body = Vec::new();
     let mut ph = PAD * 2.0;
+    let mut rows: Vec<Item> = first.into_iter().chain(groups.into_iter().flatten()).collect();
+    let mut hidden = false;
     if let Target::Song { song, .. } = target {
-        let url = shell.backend.downloads.song_cover(song);
-        let art = match shell.covers(scale).get(&url, 52.0, 52.0) {
-            Some(picture) => crate::ui::image(picture).size(52.0, 52.0).radius(crate::theme::cover_corner(8.0)),
-            None => div().size(52.0, 52.0).no_shrink().radius(crate::theme::cover_corner(8.0)).bg(TILE),
-        };
-        let words = col().grow(1.0).min_w(0.0).child(crate::ui::text_raw(song.title.clone(), bold(16.0, TEXT).lines(1))).child(crate::ui::text_raw(song.artist_names(), font(14.5, TEXT_SECONDARY).lines(1)));
-        let love = id("sheet-love");
-        if ui.clicked(love) {
-            shell.love(song.clone());
+        body.push(about_song(shell, ui, song, scale));
+        let mut big = row().w_full().gap(8.0).no_shrink().margin(0.0, 0.0, 8.0, 0.0);
+        for (i, Item(act, glyph, name)) in tiles(shell, song).into_iter().enumerate() {
+            big = big.child(tile(ui, act_id(act), glyph, name, i == 0));
         }
-        let heart = icon_button(ui, love, if shell.liked_ids.contains(&song.id) { "heartFilled" } else { "heart" }, (23.0, 23.0), 44.0, 1.0);
-        body.push(row().h(64.0).gap(15.0).no_shrink().margin(-4.0, 0.0, 6.0, 0.0).child(art).child(words).child(heart));
-        ph += 66.0;
+        body.push(big);
+        ph += 66.0 + TILE_H + 8.0;
+        let always = first_rows(shell);
+        rows.sort_by_key(|item| always.iter().position(|a| *a == item.0).unwrap_or(always.len()));
+        if !shell.sheet.more {
+            let all = rows.len();
+            rows.retain(|item| always.contains(&item.0));
+            hidden = rows.len() < all;
+        }
     }
-    let rows: Vec<Item> = first.into_iter().chain(groups.into_iter().flatten()).collect();
-    ph += ROW_H * rows.len() as f32;
+    ph += ROW_H * (rows.len() + usize::from(hidden)) as f32;
     let last = rows.len().saturating_sub(1);
-    body.extend(rows.into_iter().enumerate().map(|(i, item)| menu_row(shell, ui, item, i < last)));
+    body.extend(rows.into_iter().enumerate().map(|(i, item)| menu_row(shell, ui, item, i < last || hidden)));
+    if hidden {
+        body.push(plain_row(ui, id("sheet-more"), "more", crate::i18n::tr_str("More").into(), Some(icon("chevron", 18.0, TEXT_SECONDARY)), false));
+    }
     (body, ph)
+}
+
+// the song a menu is about, with its heart
+fn about_song<'a>(shell: &mut Shell, ui: &mut Ui, song: &SongItem, scale: f32) -> El<'a> {
+    let url = shell.backend.downloads.song_cover(song);
+    let art = match shell.covers(scale).get(&url, 52.0, 52.0) {
+        Some(picture) => crate::ui::image(picture).size(52.0, 52.0).radius(crate::theme::cover_corner(8.0)),
+        None => div().size(52.0, 52.0).no_shrink().radius(crate::theme::cover_corner(8.0)).bg(TILE),
+    };
+    let words = col().grow(1.0).min_w(0.0).child(crate::ui::text_raw(song.title.clone(), bold(16.0, TEXT).lines(1))).child(crate::ui::text_raw(song.artist_names(), font(14.5, TEXT_SECONDARY).lines(1)));
+    let love = id("sheet-love");
+    if ui.clicked(love) {
+        shell.love(song.clone());
+    }
+    let heart = icon_button(ui, love, if shell.liked_ids.contains(&song.id) { "heartFilled" } else { "heart" }, (23.0, 23.0), 44.0, 1.0);
+    row().h(64.0).gap(15.0).no_shrink().margin(-4.0, 0.0, 6.0, 0.0).child(art).child(words).child(heart)
+}
+
+fn tile<'a>(ui: &mut Ui, me: Id, glyph: &'static str, name: &'static str, main: bool) -> El<'a> {
+    let lit = hover(ui, me);
+    let press = bounce(ui, me, 1.0, 0.94);
+    let (fill, ink) = if main { (ACCENT, ACCENT_INK) } else { (LIFT.with_alpha(LIFT.a + 0.06 * lit), TEXT) };
+    col().id(me).grow(1.0).w(0.0).h(TILE_H).radius(20.0).gap(8.0).px(4.0).align_center().justify_center().bg(fill).scale(press).child(icon(glyph, 23.0, ink)).child(text(name, bold(13.5, ink).lines(2).align(Align::Center)))
+}
+
+// a song picked in the middle of a set: on the beat, the whole list with it, or right now
+fn mix_in<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32) -> (Vec<El<'a>>, f32) {
+    let Some((songs, at)) = shell.sheet.picked.clone() else { return (Vec::new(), 200.0) };
+    let mut body = vec![
+        about_song(shell, ui, &songs[at], scale),
+        text("The DJ is playing", title(22.0, TEXT)),
+        text("It can bring this song in on the beat.", font(16.0, TEXT_SECONDARY)).margin(0.0, 0.0, 12.0, 0.0),
+        crate::widgets::go(ui, id("mix-in-next"), "Mix it in next", true).w_full(),
+    ];
+    if songs.len() > 1 {
+        body.push(crate::widgets::go(ui, id("mix-in-list"), "Mix the whole list", false).w_full());
+    }
+    body.push(crate::widgets::go(ui, id("mix-in-now"), "Play it now and stop the DJ", false).w_full());
+    (body, PAD * 2.0 + 280.0)
+}
+
+fn mix_in_clicks(shell: &mut Shell, ui: &Ui) {
+    let (next, list, now) = (ui.clicked(id("mix-in-next")), ui.clicked(id("mix-in-list")), ui.clicked(id("mix-in-now")));
+    if !(next || list || now) {
+        return;
+    }
+    shell.sheet.open = false;
+    let Some((songs, at)) = shell.sheet.picked.take() else { return };
+    if next {
+        let song = songs[at].clone();
+        let said = format!("{} is mixed in next.", song.title);
+        let undo = ToastAct::TakeOut(vec![song.id.clone()]);
+        shell.play_next(song);
+        shell.toast_with(said, "Undo", undo);
+    } else if list {
+        shell.dj_with(songs[at..].iter().chain(&songs[..at]).cloned().collect());
+    } else {
+        shell.stop_dj();
+        shell.play_list(songs, at);
+    }
 }
 
 const RATES: [(f32, &str); 7] = [
