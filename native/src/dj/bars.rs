@@ -40,7 +40,8 @@ fn decibels(power: &[f32]) -> Vec<f32> {
 }
 
 // how many beats are in a bar, the beats that start one, and the bars that start a section
-pub fn find(beats: &[usize], f: &Frames) -> (usize, Vec<usize>, Vec<usize>) {
+// going by how much of a first beat each one is when something better has said so
+pub fn find(beats: &[usize], f: &Frames, firsts: Option<&[f32]>) -> (usize, Vec<usize>, Vec<usize>) {
     if beats.len() < 8 || f.rms.is_empty() {
         return (4, Vec::new(), Vec::new());
     }
@@ -48,8 +49,18 @@ pub fn find(beats: &[usize], f: &Frames) -> (usize, Vec<usize>, Vec<usize>) {
     gaps.sort_unstable();
     let period = gaps[gaps.len() / 2].max(1) as f32;
     let sound = gather(beats, period, f);
-    let meter = if in_threes(&sound) { 3 } else { 4 };
-    let bars: Vec<usize> = positions(beats, period, &sound, meter).iter().enumerate().filter(|(_, p)| **p == 0).map(|(i, _)| i).collect();
+    let (meter, places) = match firsts {
+        Some(firsts) => {
+            let [four, three] = [4, 3].map(|m| counted(beats, period, firsts, m));
+            // a song in three has to be clearly better counted so
+            if three.0 > four.0 * 1.15 + 4.0 { (3, three.1) } else { (4, four.1) }
+        }
+        None => {
+            let meter = if in_threes(&sound) { 3 } else { 4 };
+            (meter, positions(beats, period, &sound, meter))
+        }
+    };
+    let bars: Vec<usize> = places.iter().enumerate().filter(|(_, p)| **p == 0).map(|(i, _)| i).collect();
     let sections = sections(&bars, &sound);
     (meter, bars, sections)
 }
@@ -113,13 +124,26 @@ fn positions(beats: &[usize], period: f32, sound: &Beats, meter: usize) -> Vec<u
             if meter == 3 { [one, -backbeat, -backbeat, 0.0] } else { [one, -backbeat, 0.35 * harmony[i] + backbeat, -backbeat] }
         })
         .collect();
+    run(beats, period, &fit, meter, JUMP_COST).1
+}
+
+// each beat's place in its bar from how much of a first beat each one is, and how well that fits
+fn counted(beats: &[usize], period: f32, firsts: &[f32], meter: usize) -> (f32, Vec<usize>) {
+    let rest = -1.0 / (meter - 1) as f32;
+    let fit: Vec<[f32; 4]> = firsts.iter().map(|f| { let f = f.clamp(-4.0, 4.0); [f, f * rest, f * rest, f * rest] }).collect();
+    run(beats, period, &fit, meter, 14.0)
+}
+
+// the best run through the bar, one place on at every beat unless there's good reason to jump
+fn run(beats: &[usize], period: f32, fit: &[[f32; 4]], meter: usize, cost: f32) -> (f32, Vec<usize>) {
+    let n = fit.len();
     let mut score = fit[0];
     let mut back = vec![[0usize; 4]; n];
     for i in 1..n {
         // a beat that was skipped still moves the count on
         let step = (((beats[i] - beats[i - 1]) as f32 / period).round() as usize).max(1);
         let leader = (0..meter).fold(0, |a, k| if score[k] > score[a] { k } else { a });
-        let jump = score[leader] - JUMP_COST;
+        let jump = score[leader] - cost;
         let mut next = [0.0; 4];
         for k in 0..meter {
             let from = (k + meter - step % meter) % meter;
@@ -130,12 +154,13 @@ fn positions(beats: &[usize], period: f32, sound: &Beats, meter: usize) -> Vec<u
         score = next;
     }
     let mut state = (0..meter).fold(0, |a, k| if score[k] > score[a] { k } else { a });
+    let best = score[state];
     let mut out = vec![0; n];
     for i in (0..n).rev() {
         out[i] = state;
         state = back[i][state];
     }
-    out
+    (best, out)
 }
 
 // how far the chords move at each beat, a song's usual move being 1

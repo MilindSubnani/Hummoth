@@ -1,6 +1,6 @@
 // listens to a whole song the way a dj would before playing it, its beat, bars, sections, key, voice and energy (the phone's CrossmixAnalysis.kt)
 
-use super::bars;
+use super::{bars, count};
 use realfft::{num_complex::Complex32, RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -258,6 +258,8 @@ pub struct Listener {
     share: Vec<f32>,
     tonal: Vec<f32>,
     frames: bars::Frames,
+    // the picture for the one that counts beats
+    count: count::Look,
 }
 
 impl Default for Listener {
@@ -289,6 +291,7 @@ impl Default for Listener {
             tonal: Vec::new(),
             frames: bars::Frames::default(),
             fft,
+            count: count::Look::default(),
         }
     }
 }
@@ -297,6 +300,7 @@ impl Listener {
     // mono at RATE
     pub fn feed(&mut self, samples: &[f32]) {
         self.total += samples.len() as u64;
+        self.count.feed(samples);
         self.held.extend_from_slice(samples);
         let mut at = 0;
         while self.held.len() - at >= FRAME {
@@ -425,12 +429,22 @@ impl Listener {
             return None;
         }
         let onset = onsets(&self.flux);
-        let tempo = tempo(&onset);
-        let beats = tempo.map_or(Vec::new(), |(bpm, _)| track_beats(&onset, bpm));
+        // the listener that has learnt from thousands of songs counts first, and the plain one only where that hears no beat
+        let look = std::mem::take(&mut self.count);
+        let said = if counting() { look.count() } else { Vec::new() };
+        let (tempo, beats, firsts) = match counted(&said, &onset) {
+            Some((bpm, sure, beats, firsts)) => (Some((bpm, sure)), beats, Some(firsts)),
+            None => {
+                let tempo = tempo(&onset);
+                // nothing that was only guessed at is worth laying another song on
+                let tempo = tempo.map(|(bpm, sure)| (bpm, if said.is_empty() { sure } else { sure * 0.5 }));
+                (tempo, tempo.map_or(Vec::new(), |(bpm, _)| track_beats(&evened(&onset), bpm)), None)
+            }
+        };
         self.frames.onset = onset;
         let f = &self.frames;
         let beat_frames: Vec<usize> = beats.iter().map(|b| ms_to_frame(*b, f.rms.len())).collect();
-        let (meter, bars, sections) = bars::find(&beat_frames, f);
+        let (meter, bars, sections) = bars::find(&beat_frames, f, firsts.as_deref());
         let sound = self.sounds(&beats, &beat_frames);
         // from the long looks, since in the short ones a bin is wider than a note and every song came out in f or c
         let mut notes = [0.0; 12];
@@ -649,11 +663,93 @@ fn tempo(onset: &[f32]) -> Option<(f32, f32)> {
     Some((bpm, if mean > 0.0 { ((strongest / mean - 1.2) / 2.5).clamp(0.0, 1.0) } else { 0.0 }))
 }
 
+// made-up songs in tests are counted the plain way, which takes no time, unless the test is about counting
+#[cfg(test)]
+thread_local!(pub static COUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+fn counting() -> bool {
+    #[cfg(test)]
+    return COUNTS.get() || std::env::var("MOCHY_COUNT_ALL").is_ok();
+    #[cfg(not(test))]
+    true
+}
+
+// a steady count from how much of a beat each moment is said to be: the tempo, how sure it is, the beats, and how much of a first beat each of them is
+fn counted(said: &[[f32; 2]], onset: &[f32]) -> Option<(f32, f32, Vec<f64>, Vec<f32>)> {
+    const REACH: usize = 3;
+    if said.is_empty() {
+        return None;
+    }
+    let likely = |v: f32| 1.0 / (1.0 + (-v).exp());
+    let peak = |t: usize| said[t][0] > 0.0 && (t.saturating_sub(REACH)..=(t + REACH).min(said.len() - 1)).all(|n| said[n][0] < said[t][0] || n >= t && said[n][0] == said[t][0]);
+    let heard: Vec<f32> = (0..said.len()).filter(|t| peak(*t)).map(|t| t as f32 / count::PACE as f32).collect();
+    let mut gaps: Vec<f32> = heard.windows(2).map(|w| w[1] - w[0]).collect();
+    if gaps.len() < 16 {
+        return None;
+    }
+    gaps.sort_unstable_by(f32::total_cmp);
+    let usual = gaps[gaps.len() / 2];
+    // over a few beats at a time, since one is only known to the nearest fiftieth of a second
+    let mut runs: Vec<f32> = heard.windows(9).map(|w| (w[8] - w[0]) / 8.0).filter(|p| (p / usual - 1.0).abs() < 0.12).collect();
+    if runs.len() < 8 {
+        return None;
+    }
+    runs.sort_unstable_by(f32::total_cmp);
+    let mut bpm = 60.0 / runs[runs.len() / 2];
+    while bpm < 66.0 {
+        bpm *= 2.0;
+    }
+    while bpm > 200.0 {
+        bpm /= 2.0;
+    }
+    let at = |frame: usize| (frame_to_ms(frame as f32) * count::PACE as f64 / 1000.0) as f32;
+    let moment = |t: f32, which: usize| {
+        let (i, f) = (t.max(0.0) as usize, t.max(0.0).fract());
+        let v = |i: usize| said.get(i).map_or(0.0, |s| likely(s[which]));
+        v(i) + (v(i + 1) - v(i)) * f
+    };
+    // a first beat counts for more, so half as many beats still land on it
+    let strength: Vec<f32> = (0..onset.len()).map(|i| moment(at(i), 0) * (1.0 + 0.5 * moment(at(i), 1))).collect();
+    let mut beats = track_beats(&strength, bpm);
+    let near = |beat: f64, which: usize| { let t = (beat * count::PACE as f64 / 1000.0).round() as usize; (t.saturating_sub(2)..=t + 2).filter_map(|t| said.get(t)).map(|s| s[which]).fold(-20.0, f32::max) };
+    let found = beats.iter().filter(|b| near(**b, 0) > -0.8).count() as f32 / beats.len().max(1) as f32;
+    let firsts = beats.iter().map(|b| near(*b, 1)).collect();
+    // it says when to within a fiftieth of a second, and the hit itself says exactly
+    for beat in &mut beats {
+        let frame = ms_to_frame(*beat, onset.len());
+        let (from, to) = (frame.saturating_sub(3), (frame + 3).min(onset.len() - 1));
+        let best = (from..=to).max_by(|a, b| onset[*a].total_cmp(&onset[*b])).unwrap_or(frame);
+        let around = &onset[frame.saturating_sub(20)..(frame + 20).min(onset.len())];
+        if onset[best] > 2.0 * around.iter().sum::<f32>() / around.len() as f32 {
+            let v = |i: usize| onset.get(i).copied().unwrap_or(0.0);
+            *beat = frame_to_ms(best as f32 + between(if best > 0 { v(best - 1) } else { 0.0 }, v(best), v(best + 1)));
+        }
+    }
+    Some((bpm, ((found - 0.35) / 0.45).clamp(0.0, 1.0), beats, firsts))
+}
+
+// each hit against the ones around it, so one crash doesn't make the rest of the song look silent and a quiet verse still counts
+fn evened(onset: &[f32]) -> Vec<f32> {
+    let half = (FPS * 3.0) as usize;
+    let mut sums = vec![0.0f64; onset.len() + 1];
+    onset.iter().enumerate().for_each(|(i, v)| sums[i + 1] = sums[i] + f64::from(*v));
+    let usual = sums[onset.len()] / onset.len().max(1) as f64;
+    (0..onset.len())
+        .map(|i| {
+            let (from, to) = (i.saturating_sub(half), (i + half).min(onset.len()));
+            let near = ((sums[to] - sums[from]) / (to - from) as f64).max(usual * 0.25).max(1e-9);
+            (f64::from(onset[i]) / near / 8.0).min(1.5) as f32
+        })
+        .collect()
+}
+
 // the best chain of evenly spaced beats that lands on the hits, each then nudged onto its peak
 fn track_beats(onset: &[f32], bpm: f32) -> Vec<f64> {
     let period = 60.0 * FPS / bpm;
     let (longest, shortest) = ((2.0 * period).round() as usize, ((period / 2.0).round() as usize).max(1));
-    let penalty: Vec<f32> = (0..=longest).map(|d| if d == 0 { 0.0 } else { -400.0 * (d as f32 / period).ln().powi(2) }).collect();
+    // a beat rarely lasts a whole number of frames, and rounding it isn't the song's fault, so the nearest length costs nothing
+    let nearest = (period.round() / period).ln().powi(2);
+    let penalty: Vec<f32> = (0..=longest).map(|d| if d == 0 { 0.0 } else { -400.0 * ((d as f32 / period).ln().powi(2) - nearest).max(0.0) }).collect();
     let mut score = vec![0.0f32; onset.len()];
     let mut back = vec![usize::MAX; onset.len()];
     for t in 0..onset.len() {
@@ -783,6 +879,28 @@ pub(crate) mod tests {
             assert!(h.energy_around(drop + 4000.0, 3000.0) > h.energy_around(drop - 4000.0, 3000.0) + 0.15);
             assert!(h.sections.iter().any(|s| (h.bar_starts()[*s] - drop).abs() < beat * 4.5), "{bpm}: {:?}", h.sections);
         }
+    }
+
+    // a crash far louder than the rest used to leave a song with a single beat
+    #[test]
+    fn one_crash_doesnt_hide_the_beat() {
+        let mut song: Vec<f32> = made_up(RATE, 128.0, 60.0, 55.0, 0.0).iter().map(|v| v * 0.02).collect();
+        let at = RATE as usize * 55;
+        (0..6000).for_each(|i| song[at + i] += (i as f32 * 12.9898).sin() * 43_758.547 % 1.0 * (-(i as f32) / 1500.0).exp());
+        let mut listener = Listener::default();
+        listener.feed(&song);
+        let h = listener.finish().unwrap();
+        assert!((h.bpm.unwrap() - 128.0).abs() < 0.6 && h.beats.len() > 110, "{:?} with {} beats", h.bpm, h.beats.len());
+    }
+
+    #[test]
+    fn the_one_that_has_learnt_counts_the_bars() {
+        COUNTS.set(true);
+        let h = heard(126.0, 34.0, 55.0, 0.1);
+        assert!((h.bpm.unwrap() - 126.0).abs() < 0.7 && h.steady() && h.meter() == 4, "{:?} {}", h.bpm, h.sure);
+        let bar = 240.0 / 126.0;
+        let ones = h.bar_starts().iter().filter(|b| { let x = (*b / 1000.0 - 0.1) / bar; (x - x.round()).abs() * bar < 0.05 }).count();
+        assert!(h.bars.len() >= 16 && ones + 1 >= h.bars.len(), "{ones} of {}", h.bars.len());
     }
 
     // four parts of eight bars, each with its own chords: a verse, a chorus that comes back softly, and one loud part heard only once

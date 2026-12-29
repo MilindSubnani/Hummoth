@@ -21,11 +21,11 @@ const STEPS: [usize; 3] = [1, 4, 16];
 const REACH: [usize; 3] = [3, 4, 16];
 
 // how many outputs are worked out side by side
-const SIDE: usize = 16;
+pub(super) const SIDE: usize = 16;
 
 // what every output wants of every input, kept in strips of a few outputs so they're read straight through, then what's added to each
 // apple's own routine wants them the other way around, every output of an input together
-struct Flat {
+pub(super) struct Flat {
     into: usize,
     strips: Vec<[f32; SIDE]>,
     add: Vec<f32>,
@@ -278,9 +278,47 @@ unsafe extern "C" {
     fn cblas_sgemm(order: i32, turn_a: i32, turn_b: i32, m: i32, n: i32, k: i32, alpha: f32, a: *const f32, lda: i32, b: *const f32, ldb: i32, beta: f32, c: *mut f32, ldc: i32);
 }
 
+// two tables of numbers by each other, `sizes` being the rows of the first, what they share and the columns of the result, the second lying on its side or not
+pub(super) fn by_rows(sizes: [usize; 3], a: &[f32], b: &[f32], turned: bool, c: &mut [f32]) {
+    let [rows, shared, wide] = sizes;
+    assert!(a.len() >= rows * shared && b.len() >= shared * wide && c.len() >= rows * wide);
+    #[cfg(target_vendor = "apple")]
+    // safety: the lengths were just checked
+    unsafe {
+        let n = |n: usize| n as i32;
+        cblas_sgemm(101, 111, if turned { 112 } else { 111 }, n(rows), n(wide), n(shared), 1.0, a.as_ptr(), n(shared), b.as_ptr(), n(if turned { shared } else { wide }), 0.0, c.as_mut_ptr(), n(wide));
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    // safety: the lengths were just checked
+    unsafe {
+        let (across, down) = if turned { (1, shared as isize) } else { (wide as isize, 1) };
+        matrixmultiply::sgemm(rows, shared, wide, 1.0, a.as_ptr(), shared as isize, 1, b.as_ptr(), across, down, 0.0, c.as_mut_ptr(), wide as isize, 1);
+    }
+}
+
 impl Flat {
+    // from a table of every input's outputs, with room made up to a whole strip
+    pub(super) fn of(weights: &[f32], into: usize, out: usize, add: &[f32]) -> Self {
+        let wide = out.next_multiple_of(SIDE);
+        let mut strips = vec![[0.0; SIDE]; into * wide / SIDE];
+        for (i, row) in weights.chunks_exact(out).enumerate() {
+            for (s, part) in row.chunks(SIDE).enumerate() {
+                let at = if cfg!(target_vendor = "apple") { i * wide / SIDE + s } else { s * into + i };
+                strips[at][..part.len()].copy_from_slice(part);
+            }
+        }
+        let mut all = add.to_vec();
+        all.resize(wide, 0.0);
+        Self { into, strips, add: all }
+    }
+
+    // so many rows with nothing in them yet but what's always added
+    pub(super) fn begun(&self, rows: usize) -> Vec<f32> {
+        self.add.repeat(rows)
+    }
+
     // adds to every row of c what these inputs of it, from the rows of a, make of it, the rows lying this far apart
-    fn add(&self, places: std::ops::Range<usize>, rows: usize, a: &[f32], apart: usize, c: &mut [f32], c_apart: usize) {
+    pub(super) fn add(&self, places: std::ops::Range<usize>, rows: usize, a: &[f32], apart: usize, c: &mut [f32], c_apart: usize) {
         let out = self.strips.len() / self.into * SIDE;
         assert!(rows > 0 && places.end <= self.into && a.len() >= (rows - 1) * apart + places.len() && c.len() >= (rows - 1) * c_apart + out && c_apart >= out);
         let (a, c) = (a.as_ptr(), c.as_mut_ptr());
@@ -306,12 +344,12 @@ impl Flat {
         }
     }
 
-    fn start(&self, c: &mut [f32]) {
+    pub(super) fn start(&self, c: &mut [f32]) {
         c.chunks_exact_mut(self.add.len()).for_each(|c| c.copy_from_slice(&self.add));
     }
 
     // each moment with the one before and after it, for the third of the inputs that's this far in
-    fn threes(&self, skip: usize, a: &[f32], deep: usize, c: &mut [f32]) {
+    pub(super) fn threes(&self, skip: usize, a: &[f32], deep: usize, c: &mut [f32]) {
         let (n, out) = (a.len() / deep, self.add.len());
         self.add(skip + deep..skip + 3 * deep, 1, a, deep, c, out);
         self.add(skip..skip + 3 * deep, n - 2, a, deep, &mut c[out..], out);

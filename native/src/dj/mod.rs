@@ -1,6 +1,7 @@
 // hummoth dj: hears songs, plans how one runs into the next and mixes them on the beat
 
 mod bars;
+mod count;
 pub mod deck;
 pub mod extras;
 pub mod hands;
