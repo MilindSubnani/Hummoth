@@ -1143,6 +1143,36 @@ mod tests {
     use super::*;
     use crate::backend::StreamMeta;
 
+    // the written words of a song are held against what was heard in it, and kept with it for another night
+    #[test]
+    #[ignore = "needs a graphics card, and its own MOCHY_DATA_DIR"]
+    fn the_words_of_a_song_sharpen_its_lines() {
+        let gpu = crate::gfx::Gpu::open_headless(&crate::gfx::GpuPrefs::default()).unwrap();
+        let text = crate::gfx::TextSystem::new();
+        let mut renderer = crate::gfx::Renderer::new(&gpu, &text);
+        let mut shell = Shell::new(&gpu, &mut renderer, Arc::new(|| {})).unwrap();
+        let line = |from: f64, to: f64| crate::dj::lines::Line { from, to, lead: 1.0, ..Default::default() };
+        let mut lines: Vec<_> = (0..10).map(|n| line(f64::from(n) * 5000.0, f64::from(n) * 5000.0 + 3500.0)).collect();
+        lines.push(line(60_000.0, 68_000.0));
+        let heard = Heard { voiced: true, length_ms: 90_000.0, lines, ..Heard::default() };
+        let song: SongItem = serde_json::from_value(json!({ "id": "wordy", "title": "Wordy", "artists": [], "duration": 90, "thumbnail": "" })).unwrap();
+        known::keep("wordy", &heard);
+        shell.dj.heard.insert("wordy".into(), Some(Arc::new(heard)));
+        shell.queue = vec![song];
+        shell.dj_ask_words();
+        assert_eq!(shell.dj.words, ["wordy"]);
+        // no internet, so it may be asked for another night
+        shell.dj_read("wordy", &[]);
+        assert!(!shell.dj.of("wordy").unwrap().worded);
+        let words: Vec<f64> = (0..10).map(|n| f64::from(n) * 5000.0).chain([60_000.0, 64_000.0]).collect();
+        shell.dj_read("wordy", &words);
+        let better = shell.dj.of("wordy").unwrap();
+        assert!(better.worded && better.lines.len() == 12 && better.lines[11].runs_on);
+        std::thread::sleep(Duration::from_millis(400));
+        let kept = known::heard("wordy").unwrap();
+        assert!(kept.worded && kept.lines.len() == 12);
+    }
+
     // the slider only ever stands where it was put, however late the saves come back
     #[test]
     #[ignore = "needs a graphics card, and its own MOCHY_DATA_DIR"]

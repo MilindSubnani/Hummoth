@@ -121,7 +121,7 @@ fn before<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
     out.push(filter_capsule(ui, "dj-shape", &SHAPES, picked.unwrap_or(usize::MAX)));
 
     let minutes = shell.dj_minutes();
-    let mut lengths = row().w_full().h(54.0).justify_between();
+    let mut lengths = row().w_full().h(54.0).no_shrink().justify_between();
     for (i, (length, name)) in LENGTHS.into_iter().enumerate() {
         let me = id_at("dj-length", i);
         if ui.clicked(me) {
