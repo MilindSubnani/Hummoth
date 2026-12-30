@@ -2068,12 +2068,18 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         _ => {}
     }
     if let Some(stage) = value("--dj") {
-        shell.open_dj_sample(!matches!(stage.as_str(), "off" | "ready"));
+        shell.open_dj_sample(!matches!(stage.as_str(), "off" | "ready") && !stage.starts_with("ask-"));
         if stage == "ready" {
             shell.open_ready_sample();
         }
         if stage == "train" {
             shell.open_training_sample();
+        }
+        if let Some(ask) = stage.strip_prefix("ask-") {
+            shell.open_asks_sample(ask);
+        }
+        if let Some(turn) = stage.strip_prefix("small-") {
+            shell.open_small_sample(turn == "energy");
         }
         if stage == "how" || stage == "friends" {
             shell.dj_let_friends(stage == "friends");

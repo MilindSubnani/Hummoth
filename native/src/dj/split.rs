@@ -1,6 +1,7 @@
 // tells a song's voice, drums and bass apart with scnet, and where in it someone sings with the voice half of deezer's spleeter model (both mit, see assets/models)
 // what's left over is the rest of the band, so all four together are always exactly the song
 
+use super::lines::Moment;
 use super::scnet;
 use realfft::num_complex::Complex32;
 use realfft::RealFftPlanner;
@@ -358,11 +359,15 @@ fn take_apart(looks: &Looks, frames: usize, pictures: &[(isize, std::ops::Range<
 
 // how loud the voice is, and everything, at every moment of a song as it's read, with only the quarter of the model that hears voices
 // a moment is about a fortieth of a second, and none comes back when nobody wants it any more
-pub fn voices(rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>, wanted: impl Fn() -> bool) -> Option<Vec<[f32; 2]>> {
+pub fn voices(rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>, wanted: impl Fn() -> bool) -> Option<(Vec<[f32; 2]>, Vec<Moment>)> {
     let net = voice_net();
     let hop = hop(rate);
     let step = MOMENTS - EDGE * 2;
     let mut held = vec![0.0f32; EDGE * hop * 2];
+    // a kick that leaks into the voice is all under this band, and notes can be told apart between these
+    const CLEAR: usize = 14;
+    let note: Vec<Option<usize>> = (0..BANDS).map(|b| b as f32 / LOOK_SECS as f32).map(|hz| (300.0..2500.0).contains(&hz).then(|| ((69.0 + 12.0 * (hz / 440.0).log2()).round() as i32).rem_euclid(12) as usize)).collect();
+    let mut close: Vec<Moment> = Vec::new();
     let (mut out, mut read, mut over) = (Vec::new(), 0usize, false);
     loop {
         while held.len() < MOMENTS * hop * 2 && !over {
@@ -375,7 +380,7 @@ pub fn voices(rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>, wanted: imp
             }
         }
         if out.len() * hop >= read {
-            return Some(out);
+            return Some((out, close));
         }
         if !wanted() {
             return None;
@@ -389,10 +394,24 @@ pub fn voices(rate: u32, mut more: impl FnMut() -> Option<Vec<f32>>, wanted: imp
         let row = BANDS * 2;
         let power = |v: &[f32], t: usize| v[t * row..(t + 1) * row].iter().map(|v| v * v).sum::<f32>();
         out.extend((EDGE..EDGE + step).map(|t| [power(&voice, t), power(&picture.data, t)]));
+        close.extend((EDGE..EDGE + step).map(|t| {
+            let over = |v: &[f32]| v[t * row + CLEAR * 2..(t + 1) * row].iter().map(|v| v * v).sum::<f32>();
+            let mut notes = [0.0f32; 12];
+            for (b, n) in note.iter().enumerate().filter_map(|(b, n)| Some((b, (*n)?))) {
+                notes[n] += voice[t * row + b * 2].powi(2) + voice[t * row + b * 2 + 1].powi(2);
+            }
+            Moment { voice: over(&voice), whole: over(&picture.data), notes }
+        }));
         held.drain(..(step * hop * 2).min(held.len()));
         // nobody is waiting for this one, so it never keeps a phone's processor busy
         std::thread::sleep(began.elapsed() / 2);
     }
+}
+
+// when the first of those moments is heard and how far apart they are, in milliseconds
+pub fn moment_ms(rate: u32) -> (f64, f64) {
+    let step = hop(rate) as f64 * 1000.0 / f64::from(rate);
+    (-step, step)
 }
 
 // where someone sings, 0 to 1 for every second, and which seconds have nothing to dance to: silence, or someone talking on their own

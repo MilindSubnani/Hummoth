@@ -60,6 +60,7 @@ impl Shell {
 
     pub(super) fn close_training(&mut self) {
         self.train = Train::default();
+        self.asks.forget_read();
     }
 
     // two songs that are here whole and known already, and two ways from one to the other

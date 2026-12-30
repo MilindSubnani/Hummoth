@@ -1,5 +1,6 @@
 // the app's frame, the corner nav, sidebar rail, the page, the floating pill and the right pane, or on an iphone the page under a mini player and tabs
 
+mod asks;
 mod alert;
 pub(crate) mod along;
 mod backups;
@@ -188,6 +189,7 @@ pub struct Shell {
     pub(crate) ledger: crate::ledger::Ledger,
     report: ease::Report,
     pub(crate) ready: ready::Ready,
+    pub(crate) asks: asks::Asks,
     pub(crate) train: train::Train,
     // friends' phones, for as long as they may tap fire
     pub(crate) crowd: Option<crowd::Crowd>,
@@ -417,6 +419,7 @@ impl Shell {
             ledger: crate::ledger::Ledger::load(),
             report: ease::Report::default(),
             ready: ready::Ready::default(),
+            asks: asks::Asks::default(),
             train: train::Train::default(),
             crowd: None,
             asked_device: f32::MIN,
@@ -954,6 +957,9 @@ impl Shell {
             Reply::Cast(result) => self.accept_cast(result),
             Reply::Room(way) => self.accept_room(way),
             Reply::DjSongs(result) => self.dj_found(result),
+            Reply::DjGathered(known, new) => self.asks_found(known, new),
+            Reply::DjAlike(id, songs) => self.asks_alike(&id, songs),
+            Reply::DjWords(id, starts) => self.dj_read(&id, &starts),
             Reply::Backup { plan, files } => self.backups.accept(plan, files),
             Reply::Font(name, path) => {
                 settings_prefs::set_pref(&mut self.settings, &["appearance", "font"], serde_json::json!({ "name": name, "path": path }));

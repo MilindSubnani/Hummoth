@@ -1,8 +1,9 @@
 // what a dj decides, which song comes next, the part of it worth playing and the one hand-over that suits the two best (from the phone's CrossmixPlanner.kt, which only ever mixes ends into beginnings)
 
-use super::hands::Hands;
+use super::hands::{Hands, Sung, Turn};
 use super::hear::{key_steps, Beat, Grid, Heard};
 use super::known::Blends;
+use super::lines::{in_tune, manner, Line, Manner};
 use super::moves::{ramp, smooth, Deck, Knobs, Move, Use, PICKED};
 use super::split::VOICE;
 use std::sync::Arc;
@@ -59,6 +60,14 @@ pub struct Mix {
     pub bar: f64,
     // how far off its even beat the next song has to be at each of this one's beats to fall on the drums, in milliseconds of its own, empty when both keep perfect time
     pub lean: Vec<f32>,
+    // how many beats this song's singer goes on for past the end, over nothing but the next song
+    pub carry: f32,
+    // the beats of a drop this song's singer is kept out of whatever is done to the band, once it has been taken apart
+    pub spare: Option<(f32, f32)>,
+    // what the singing loses by it, 0 for nothing at all
+    pub rude: f32,
+    // the lines around it in this song and the next, in milliseconds of each
+    pub sung: [Vec<Line>; 2],
 }
 
 impl Mix {
@@ -78,7 +87,7 @@ impl Mix {
     // the same hand-over for songs that couldn't be taken apart in time
     pub fn whole(&self) -> Self {
         // the voices were going to be kept apart by their parts, so now it's done by stepping one back
-        Self { part: if self.hands.is_some() { 0.6 } else { self.part }, hands: None, ride: Vec::new(), ..self.clone() }
+        Self { part: if self.hands.is_some() { 0.6 } else { self.part }, hands: None, carry: 0.0, spare: None, ride: Vec::new(), ..self.clone() }
     }
 
     pub fn knobs(&self, incoming: bool, beat: f32) -> Knobs {
@@ -86,7 +95,7 @@ impl Mix {
             // the parts do the work before the knobs are reached, which only see to it that nothing is left at the end
             let mut k = Knobs::default();
             if !incoming {
-                k.gain = 1.0 - ramp(beat, self.length - 0.5, self.length);
+                k.gain = 1.0 - ramp(beat, self.length + self.carry - 0.5, self.length + self.carry);
                 if !self.matched {
                     // only enough of a room to carry the last chord over the gap, any more is louder than the song
                     k.reverb = 0.07 * smooth(ramp(beat, self.swap * 0.5, self.swap)) * k.gain;
@@ -156,9 +165,7 @@ pub struct Wish {
 }
 
 fn voice(h: &Heard, from: f64, to: f64) -> f32 {
-    let (a, b) = ((from.max(0.0) / 1000.0) as usize, (to.max(0.0) / 1000.0) as usize);
-    let at = |s: usize| h.vocal.get(s).copied().unwrap_or(0.0) * 0.85;
-    (a..=b.max(a)).map(at).sum::<f32>() / (b.max(a) - a + 1) as f32
+    h.sung(from, to) * 0.85
 }
 
 fn song_energy(h: &Heard) -> f32 {
@@ -173,9 +180,9 @@ fn moment(h: &Heard, ms: f64) -> f32 {
     after * 1.6 + rise.clamp(-0.3, 0.7) * 1.2 + bass.clamp(-0.3, 0.5) * 0.5
 }
 
-// the biggest moment of a song between two others, for a build up to land on, when it comes after a stretch with little singing
-pub fn peak(h: &Heard, from: f64, until: f64) -> Option<Grid> {
-    let run_up = |g: &Grid| voice(h, g.first - 16.0 * g.period, g.first) < 0.45 && g.first - 16.0 * g.period > from;
+// the biggest moment of a song between two others, for a build up to land on, with nobody singing on the way there unless the singer is kept out of it
+pub fn peak(h: &Heard, from: f64, until: f64, spared: bool) -> Option<Grid> {
+    let run_up = |g: &Grid| (spared || voice(h, g.first - 16.0 * g.period, g.first) < 0.1) && g.first - 16.0 * g.period > from;
     let bars = h.bar_starts().into_iter().enumerate().filter(|(i, ms)| h.phrase(*i) >= 4 && (from..until).contains(ms));
     bars.filter_map(|(_, ms)| { let g = h.grid(ms)?; Some((moment(h, ms), Grid { first: g.snap(ms), period: g.period })) }).filter(|(m, g)| *m > 0.3 && run_up(g)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1)
 }
@@ -324,7 +331,7 @@ fn clash(mix: &Mix, out: &Heard, inc: &Heard) -> (f32, f32) {
     let (mut heard, mut shared) = (0.0, 0.0);
     for step in 0..=(mix.length as usize + mix.mv.tail()) {
         let beat = step as f32;
-        let sings = |h: &Heard, ms: f64| h.vocal.get((ms.max(0.0) / 1000.0) as usize).copied().unwrap_or(0.0) * 0.85;
+        let sings = |h: &Heard, ms: f64| h.sings(ms) * 0.85;
         let a = sings(out, mix.out_start + f64::from(mix.out_at(beat)) * mix.out_beat);
         let b = sings(inc, mix.in_cue + f64::from(beat - mix.swap) * mix.in_beat);
         if beat < mix.length && a > 0.5 && b > 0.5 {
@@ -439,15 +446,115 @@ fn splits(mv: Move, start: f64, wish: &Wish) -> bool {
     matches!(mv, Move::Seamless | Move::Dissolve) && wish.apart_from.is_some_and(|from| start >= from)
 }
 
+// how long a singer may go on past the end of a mix, in beats, and less when the next song's beat isn't theirs
+pub fn most_over(mix: &Mix) -> f32 {
+    (if mix.matched { 4200.0 } else { 1100.0 } / mix.out_beat).min(8.0) as f32
+}
+
+// the lines around a stretch of a song, made up from the seconds it's sung in when that's all there is
+fn lines_around(h: &Heard, from: f64, to: f64) -> Vec<Line> {
+    if !h.lines.is_empty() || h.voiced {
+        let first = h.lines.partition_point(|l| l.to <= from);
+        return h.lines[first..].iter().take_while(|l| l.from < to).copied().collect();
+    }
+    let mut out: Vec<Line> = Vec::new();
+    for s in (from.max(0.0) / 1000.0) as usize..=(to.max(0.0) / 1000.0) as usize {
+        if h.vocal.get(s).is_some_and(|v| *v > 0.4) {
+            let at = s as f64 * 1000.0;
+            match out.last_mut().filter(|l| l.to == at) {
+                Some(last) => last.to += 1000.0,
+                None => out.push(Line { from: at, to: at + 1000.0, lead: 1.0, ..Line::default() }),
+            }
+        }
+    }
+    out
+}
+
+// both songs' lines in beats of the mix, and how sour each would be over the other song's notes
+pub fn sung(mix: &Mix, lines: &[Vec<Line>; 2], songs: Option<[&Heard; 2]>) -> [Vec<Sung>; 2] {
+    let ours = |ms: f64| ((ms - mix.out_start) / mix.out_beat) as f32;
+    let theirs = |ms: f64| mix.swap + ((ms - mix.in_cue) / mix.in_beat) as f32;
+    let place = |incoming: bool, l: &Line| {
+        let (from, to) = if incoming { (theirs(l.from), theirs(l.to)) } else { (ours(l.from), ours(l.to)) };
+        let sour = songs.map_or(0.0, |[out, inc]| {
+            let (a, b) = (from.max(0.0), to.min(mix.length));
+            if b <= a {
+                return 0.0;
+            }
+            let under = |h: &Heard, start: f64| { let first = h.beat_at(start); h.sound.get(first..(first + (b - a).ceil() as usize).min(h.sound.len())).unwrap_or_default().to_vec() };
+            let fits = if incoming { in_tune(l, &under(out, mix.out_start + f64::from(a) * mix.out_beat), -mix.shift) } else { in_tune(l, &under(inc, mix.in_cue + f64::from(a - mix.swap) * mix.in_beat), mix.shift) };
+            ((0.12 - fits) * 2.0).clamp(0.0, 0.6)
+        });
+        Sung { from, to, lead: l.lead, runs_on: l.runs_on, sour }
+    };
+    [lines[0].iter().map(|l| place(false, l)).collect(), lines[1].iter().map(|l| place(true, l)).collect()]
+}
+
+// what a song loses when a drop comes at this moment of it: the rest of a line, or its words under what's done to the band in the beats before
+fn drop_cuts(mv: Move, out: &Heard, swap: f64, length: usize, beat: f64) -> f32 {
+    let busy = match mv {
+        Move::EchoOut | Move::VocalHandoff | Move::DropCut => 1,
+        Move::Backspin | Move::TapeStop | Move::ThunderDrop => 2,
+        Move::LoopRoll | Move::PowerDown => 4,
+        _ => length / 2,
+    };
+    let hurt = if matches!(mv, Move::LoopRoll | Move::Backspin | Move::TapeStop | Move::PowerDown) { 0.8 } else { 0.35 };
+    let cut = out.through(swap).map_or(0.0, |(l, left)| (0.35 + 0.65 * l.lead) * (left / 350.0).min(1.0) as f32);
+    cut + voice(out, swap - busy as f64 * beat, swap) * hurt
+}
+
 // gives the parts their moments, the singers' between two lines, and what that costs in singing left out
 fn take_hands(mix: &mut Mix, out: &Heard, inc: &Heard) -> f32 {
-    let beats = mix.length as usize;
-    let sings = |h: &Heard, ms: f64| { let v = h.vocal.get((ms.max(0.0) / 1000.0) as usize).copied().unwrap_or(0.0); if v > 0.4 { v } else { 0.0 } };
-    let ours: Vec<f32> = (0..beats).map(|b| sings(out, mix.out_start + b as f64 * mix.out_beat)).collect();
-    let theirs: Vec<f32> = (0..beats).map(|b| sings(inc, mix.in_cue + (b as f64 - f64::from(mix.swap)) * mix.in_beat)).collect();
-    let (at, lost) = Hands::voice_at(&ours, &theirs);
-    mix.hands = Some(if mix.matched { Hands::locked } else { Hands::apart }(mix.length, mix.swap, at));
-    lost / beats as f32 * 1.2
+    let lines = around(mix, out, inc);
+    let [ours, theirs] = sung(mix, &lines, Some([out, inc]));
+    turn_over(mix, &ours, &theirs).cost
+}
+
+fn around(mix: &Mix, out: &Heard, inc: &Heard) -> [Vec<Line>; 2] {
+    let over = most_over(mix);
+    [
+        lines_around(out, mix.out_start - 500.0, mix.out_start + f64::from(mix.length + over) * mix.out_beat),
+        lines_around(inc, mix.in_cue - f64::from(mix.swap) * mix.in_beat - 500.0, mix.in_cue + f64::from(mix.length + over - mix.swap) * mix.in_beat),
+    ]
+}
+
+// lets the singers change where their lines end and begin, and gives the last one the time to finish
+pub fn turn_over(mix: &mut Mix, ours: &[Sung], theirs: &[Sung]) -> Turn {
+    let turn = Turn::between(ours, theirs, mix.length, most_over(mix), mix.out_beat as f32);
+    let hands = if mix.matched { Hands::locked } else { Hands::apart }(mix.length, mix.swap, turn);
+    mix.carry = (hands.sung_until() + 0.3 - mix.length).max(0.0);
+    mix.hands = Some(hands);
+    turn
+}
+
+// what whole songs lose in a blend: a line that's heard to begin and then sinks, or one that comes up halfway through
+fn blend_cuts(mix: &Mix, out: &Heard, inc: &Heard) -> f32 {
+    let lines = around(mix, out, inc);
+    let [ours, theirs] = sung(mix, &lines, None);
+    let heard = |incoming: bool, beat: f32| if beat < 0.0 { f32::from(u8::from(!incoming)) } else { clarity(&mix.knobs(incoming, beat)) };
+    let lost: f32 = ours.iter().map(|l| ((heard(false, l.from) - heard(false, l.to)) - 0.35).max(0.0) * l.lead).sum::<f32>() + theirs.iter().map(|l| ((heard(true, l.to) - heard(true, l.from)) - 0.5).max(0.0) * l.lead * 0.5).sum::<f32>();
+    (lost * 0.45).min(0.9)
+}
+
+// a drop may leave the singer out of it all, to finish the line over the next song, when that has been taken apart in time
+fn spare_singer(mix: &mut Mix, out: &Heard, inc: &Heard) -> Option<f32> {
+    if matches!(mix.mv, Move::Backspin | Move::TapeStop | Move::PowerDown) {
+        return None;
+    }
+    let mut lines = around(mix, out, inc);
+    lines[1].clear();
+    let [ours, _] = sung(mix, &lines, Some([out, inc]));
+    let ours: Vec<&Sung> = ours.iter().filter(|l| l.lead > 0.2 && l.to > 0.0 && l.from < mix.length - 0.1).collect();
+    let last = ours.last()?;
+    let over = (last.to - mix.length).max(0.0);
+    if over > most_over(mix) * 0.6 {
+        return None;
+    }
+    // one that's landed on by the next song's own singer has to be done by then
+    let met = if over > 0.4 && inc.sings(mix.in_cue + f64::from(over) * 0.5 * mix.in_beat) > 0.5 { 0.5 * over } else { 0.0 };
+    mix.spare = Some((0.0, last.to.max(mix.length * 0.5)));
+    mix.carry = (last.to + (300.0 / mix.out_beat) as f32 - mix.length).max(0.0);
+    Some(0.05 + over * 0.05 + met + if over > 0.4 { last.sour } else { 0.0 })
 }
 
 // people drift around the beat when they play, so the next song is led by each beat as it really comes and not by an even count
@@ -567,6 +674,9 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
     let rise = lands.iter().take(1).map(|(ms, _)| inc.energy_around(ms + 2500.0, 4000.0) - inc.energy_around(ms - 2500.0, 4000.0)).fold(0.0, f32::max);
     let lift = inc.drive - out.drive + if wish.parts { rise * 0.5 } else { 0.0 };
     let quick = out.bpm.is_some_and(|b| b >= 118.0);
+    let how = manner(out);
+    // whether each place to land is halfway through somebody's line, a word or two before the bar being how singers start
+    let begun: Vec<f32> = lands.iter().map(|(ms, _)| inc.through(*ms).map_or(0.0, |(l, _)| if ms - l.from < 900.0 { 0.35 } else { 0.8 } * l.lead)).collect();
     let mut likely: Vec<(f32, Mix)> = Vec::new();
     for (swap_ms, grid, phrase) in if out.steady() { exits(out, wish) } else { Vec::new() } {
         let singing = voice(out, swap_ms - 8000.0, swap_ms);
@@ -578,6 +688,10 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
             let grows = out.energy_around(swap_ms + 6000.0, 8000.0) - out.energy_around(swap_ms - 6000.0, 8000.0);
             let said = out.hook_over(swap_ms - 18_000.0, swap_ms - 1000.0) - out.hook_over(swap_ms + 1000.0, swap_ms + 12_000.0);
             leaving = phrase as f32 / 8.0 * 0.8 - voice(out, swap_ms - 3000.0, swap_ms + 5000.0) * 0.7 - grows.max(0.0) * 0.8 - (-grows).max(0.0) * 0.25 + said * 0.3;
+        }
+        if matches!(how, Manner::Song | Manner::Spoken | Manner::Free) {
+            // a song is left where it takes a break itself, after a verse or a chorus and not between two lines of one
+            leaving += 0.4 * (out.quiet_for(swap_ms) / 9000.0).min(1.0) as f32;
         }
         if wish.urge.is_some() {
             let hurry = if wish.urge == Some(Urge::Drop) { 0.3 } else { 0.12 };
@@ -610,6 +724,12 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                     long = if keys.is_some_and(|k| k >= 3) { 0.15 } else { 0.55 } * (1.0 - (-(whole / 1000.0 - 6.0) / 9.0).exp()) as f32;
                     // across 1,557 real sets (kim and others, 2020) hand-overs last a whole number of phrases of 32 beats far more often than anything else
                     long += if length % 32 == 0 { 0.14 } else { 0.0 };
+                    // words that come this fast leave no room for a slow change, and a voice over a beat has all the time there is
+                    long += match how {
+                        Manner::Spoken if length > 16 => -0.3,
+                        Manner::Club if length >= 32 => 0.1,
+                        _ => 0.0,
+                    };
                 } else if keys.is_some_and(|k| k >= 3) && !mv.drops() && length > 8 {
                     long -= 0.3;
                 }
@@ -634,7 +754,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                         };
                         held = 0.3 + turn * 0.35 + voice(out, at(from), at(from + beats)) * 0.7;
                     }
-                    for (land, worth) in &lands {
+                    let torn = if mv.drops() { drop_cuts(mv, out, swap_ms, length, grid.period) } else { 0.0 };
+                    for ((land, worth), begun) in lands.iter().zip(&begun) {
                         let near = inc.grid(*land);
                         let locked = tempo.as_ref().zip(near).map(|(t, g)| (g.period / t.factor, g)).filter(|(beat, _)| (beat / grid.period - 1.0).abs() <= wish.bend() + 0.01);
                         if mv.needs_beat() && locked.is_none() {
@@ -646,7 +767,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                         if cue - run_up < 0.0 {
                             continue;
                         }
-                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64, lean: Vec::new() };
+                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
                         if seamless && mix.matched {
                             // both meet halfway, each of them half as far from its own tempo
                             mix.out_speed = (grid.period / in_beat).sqrt() as f32;
@@ -656,6 +777,9 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                         let under = if mv.drops() { 0.0 } else { voice(inc, cue - run_up, cue) * (0.25 + singer * 0.9) };
                         // a singer either side can be left out or left on their own once the songs are taken apart
                         let mut base = fit + leaving + long + worth - if apart { under * 0.3 } else { under } - worn - held;
+                        if mv.drops() {
+                            base -= torn + begun;
+                        }
                         if seamless {
                             // the two should sound as deep as each other where they meet
                             base -= (out.bass_around(swap_ms, 12_000.0) - inc.bass_around(cue + 4000.0, 12_000.0)).abs() * 0.4 + (mix.speed() - 1.0).abs() * 1.5;
@@ -678,6 +802,20 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
         let mut cut = 0.0;
         if splits(mix.mv, mix.out_start, wish) {
             cut = take_hands(&mut mix, out, inc);
+            mix.rude = cut;
+        } else if !mix.mv.drops() {
+            cut = blend_cuts(&mix, out, inc);
+            mix.rude = cut;
+        } else {
+            let torn = drop_cuts(mix.mv, out, mix.swap_at(), mix.length as usize, mix.out_beat);
+            mix.rude = torn;
+            if torn > 0.1 && wish.apart_from.is_some_and(|from| mix.out_start >= from) {
+                if let Some(kept) = spare_singer(&mut mix, out, inc).filter(|kept| *kept < torn) {
+                    // it was held against it before anyone knew the singer could be spared
+                    score += torn - kept;
+                    mix.rude = kept;
+                }
+            }
         }
         let easing = if seamless { 1.0 / (mix.length / 16.0).max(1.0) } else { 1.0 };
         let (beats, shared) = clash(&mix, out, inc);
@@ -715,7 +853,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
     if kept.is_empty() {
         kept.push((-0.5, loose(out, inc, wish, lands[0].0)));
     }
-    kept.iter_mut().for_each(|(_, mix)| mix.lean = lean(mix, out, inc));
+    kept.iter_mut().for_each(|(_, mix)| (mix.lean, mix.sung) = (lean(mix, out, inc), around(mix, out, inc)));
     kept
 }
 
@@ -830,7 +968,7 @@ fn loose(out: &Heard, inc: &Heard, wish: &Wish, land: f64) -> Mix {
         from
     } else {
         let tries = ((to - from) / 1000.0) as usize;
-        let cost = |i: usize| out.energy_around(from + i as f64 * 1000.0 + swap * beat, 4000.0) + voice(out, from + i as f64 * 1000.0, from + i as f64 * 1000.0 + swap * beat) * 0.3;
+        let cost = |i: usize| out.energy_around(from + i as f64 * 1000.0 + swap * beat, 4000.0) + voice(out, from + i as f64 * 1000.0, from + i as f64 * 1000.0 + swap * beat) * 0.3 + out.through(from + i as f64 * 1000.0 + swap * beat).map_or(0.0, |(l, _)| l.lead * 0.35);
         from + (0..=tries).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(0) as f64 * 1000.0
     };
     // with no bars to land on, it's where someone is about to sing and the music then holds up
@@ -847,10 +985,8 @@ fn loose(out: &Heard, inc: &Heard, wish: &Wish, land: f64) -> Mix {
     };
     let in_cue = land.max(inc.starts_ms + swap * beat);
     let level = level(out, inc, start + swap * beat, in_cue);
-    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64, lean: Vec::new() };
-    if splits(mv, start, wish) {
-        take_hands(&mut mix, out, inc);
-    }
+    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+    mix.rude = if splits(mv, start, wish) { take_hands(&mut mix, out, inc) } else { blend_cuts(&mix, out, inc) };
     mix
 }
 

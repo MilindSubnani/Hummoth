@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 // goes up whenever the listening changes, so songs are heard afresh
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const KEPT: usize = 800;
 
 fn folder() -> PathBuf {
@@ -131,6 +131,7 @@ pub struct Taste {
     pub blends: Blends,
     // pairs of hand-overs judged by ear
     pub trained: u32,
+    pub told: super::asks::Told,
 }
 
 // the kinds of hand-over, each liked from -1 to 1
@@ -183,6 +184,14 @@ impl Taste {
         if let Some(artist) = artist {
             nudge(self.artists.entry(artist.to_lowercase()).or_default(), how * 0.3);
         }
+    }
+
+    pub fn artists(&self) -> impl Iterator<Item = (&String, f32)> {
+        self.artists.iter().map(|(n, v)| (n, *v))
+    }
+
+    pub fn forget_artist(&mut self, name: &str) {
+        self.artists.remove(name);
     }
 
     pub fn blend(&mut self, mix: &Mix, how: f32) {

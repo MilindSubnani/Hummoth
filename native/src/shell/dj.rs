@@ -1,6 +1,7 @@
 // hummoth dj: songs from the queue, the library or youtube music loaded a few ahead, heard, put in the best order and mixed into one set, with a slider and four buttons to steer it
 
 use super::playback::REPEAT_OFF;
+use super::asks::Small;
 use super::settings_prefs::{high_quality_stream, pref_bool, pref_f32, pref_value, set_pref};
 use super::{Shell, Tab};
 use crate::audio::stream::StreamBuffer;
@@ -8,6 +9,7 @@ use crate::audio::room::Room;
 use crate::backend::Playable;
 use crate::dj::extras::{self, Extra};
 use crate::dj::hear::Heard;
+use crate::dj::asks::{LastSet, Tonight};
 use crate::dj::known::{self, Taste};
 use crate::dj::moves::Move;
 use crate::dj::plan::{self, Mix, Urge, Wish};
@@ -86,6 +88,8 @@ pub(crate) struct Dj {
     mash: Option<(String, f64)>,
     wound: f32,
     built: Option<String>,
+    // the song whose hand-over was thought over again, since its singer would have been cut off
+    redone: Option<String>,
     // the song the queue was last looked through for
     gathered: Option<String>,
     // the parts of songs somebody kept because they love them
@@ -94,6 +98,8 @@ pub(crate) struct Dj {
     pub(super) shelf: HashMap<String, Playable>,
     heard: HashMap<String, Option<Arc<Heard>>>,
     asked: Vec<String>,
+    // songs whose words were asked for tonight
+    words: Vec<String>,
     listening: Vec<(String, Receiver<Option<Heard>>)>,
     moves: Vec<Move>,
     pub(super) set: Vec<SongItem>,
@@ -113,6 +119,16 @@ pub(crate) struct Dj {
     room: Room,
     // the songs a line was borrowed from tonight
     borrowed: Vec<String>,
+    // what the answers before the set mean for it
+    pub(super) tonight: Tonight,
+    // the small question that's up with when it came and the thanks for its answer, when the next may come, and whose turn it is
+    pub(super) small: Option<(Small, f32, Option<&'static str>)>,
+    pub(super) small_next: f32,
+    pub(super) small_turn: u32,
+    // the song that was on was sent away before it got going
+    sent: bool,
+    // when the song that's on came on, in seconds of the set
+    came: f32,
 }
 
 impl Dj {
@@ -122,6 +138,16 @@ impl Dj {
 
     pub fn on(&self) -> bool {
         self.on
+    }
+
+    pub fn learn(&mut self, what: impl FnOnce(&mut Taste)) {
+        what(&mut self.taste);
+        self.taste.save();
+    }
+
+    // well into a song and well before the next one, and not in the first minutes
+    pub(super) fn may_ask_something(&self, locked: bool) -> bool {
+        self.on && self.set.len() > 1 && self.played > self.small_next.max(240.0) && self.came + 40.0 < self.played && !locked
     }
 
     // a song asked for early came in, false when it wasn't the dj who asked
@@ -234,9 +260,23 @@ impl Shell {
     // an answer given on its own page or in the middle of a set, and what was planned was planned for another mood
     pub(super) fn dj_set(&mut self, name: &str, value: serde_json::Value) {
         save(self, name, value);
-        if self.dj.on && self.dj.urge.is_none() && !self.dj_locked() && name != "room" {
+        if name == "night" {
+            self.dj.tonight.night.clear();
+        }
+        if name != "room" {
+            self.dj_replan();
+        }
+    }
+
+    pub(super) fn dj_replan(&mut self) {
+        if self.dj.on && self.dj.urge.is_none() && !self.dj_locked() {
             self.dj_rethink();
         }
+    }
+
+    // how wild it should be right now
+    fn dj_energy(&self) -> f32 {
+        (plan::arc(self.dj_through(), self.dj_push(), &self.dj_night()) + self.dj.tonight.lift + 0.12 * self.dj.taste.told.energy).clamp(0.05, 1.0)
     }
 
     pub(super) fn dj_parts(&self) -> bool {
@@ -296,6 +336,9 @@ impl Shell {
 
     // the night as it was drawn, empty when nobody did
     pub(super) fn dj_night(&self) -> Vec<f32> {
+        if !self.dj.tonight.night.is_empty() {
+            return self.dj.tonight.night.clone();
+        }
         pref_value::<Vec<f32>>(&self.settings, &["dj", "night"]).into_iter().map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.5 }).collect()
     }
 
@@ -352,6 +395,51 @@ impl Shell {
         if !self.dj_locked() {
             self.dj_rethink();
         }
+    }
+
+    // what the song that's leaving says about new music, and the set so far for asking about it another day
+    fn dj_remember(&mut self, next: &str) {
+        let sent = std::mem::take(&mut self.dj.sent);
+        (self.dj.small, self.dj.came) = (None, self.dj.played);
+        if let Some(kind) = self.dj.song.as_ref().and_then(|s| self.dj.tonight.fresh.get(s)).cloned() {
+            self.dj.taste.tried(&kind, !sent);
+        }
+        self.dj.tonight.played += u32::from(self.dj.tonight.fresh.contains_key(next));
+        // a couple of songs aren't a set
+        if self.dj.set.len() > 2 {
+            let songs = self.dj.set.iter().map(|s| (s.id.clone(), s.artists.first().map(|a| a.name.clone()))).collect();
+            self.dj.taste.told.before = Some(LastSet { at: chrono::Local::now().timestamp(), minutes: (self.dj.played / 60.0).round() as u32, songs, answered: false });
+            self.dj.taste.save();
+        }
+    }
+
+    // the written words say where one line runs into the next, which can't always be heard
+    fn dj_ask_words(&mut self) {
+        let from = self.index.min(self.queue.len());
+        let next = self.queue[from..].iter().take(AHEAD + 1).find(|s| !self.dj.words.contains(&s.id) && self.dj.of(&s.id).is_some_and(|h| !h.worded && h.lines.len() > 5)).cloned();
+        if let Some(song) = next {
+            self.dj.words.push(song.id.clone());
+            self.backend.dj_words(song);
+        }
+    }
+
+    pub(super) fn dj_read(&mut self, id: &str, starts: &[f64]) {
+        // nothing written down tonight may be written down another day
+        let Some(heard) = self.dj.of(id).filter(|_| !starts.is_empty()).cloned() else { return };
+        let mut heard = Heard { worded: true, ..(*heard).clone() };
+        if let Some(lines) = crate::dj::lines::with_words(&heard.lines, starts) {
+            crate::diag::log(&format!("the words fit what was heard, {} lines are {} now", heard.lines.len(), lines.len()));
+            heard.lines = lines;
+        }
+        let name = id.to_string();
+        let lines = heard.lines.clone();
+        // what's loved tonight is laid over it again each time, so it isn't kept with it
+        std::thread::spawn(move || {
+            if let Some(h) = known::heard(&name) {
+                known::keep(&name, &Heard { worded: true, lines, ..h });
+            }
+        });
+        self.dj.heard.insert(id.into(), Some(Arc::new(heard)));
     }
 
     // that it's on, and what comes next once that's known
@@ -482,6 +570,8 @@ impl Shell {
             return;
         }
         self.dj.on = false;
+        self.dj.tonight = Tonight::default();
+        self.asks.forget_read();
         // a song already coming in belongs to the player now
         if let Some(next) = self.dj.next.take().filter(|_| self.player.mixing()) {
             self.dj.shelf.remove(&next.id);
@@ -536,6 +626,7 @@ impl Shell {
         if urge == Urge::Next {
             // sent away soon after it came says more than later on
             let on = self.player.position() * 1000.0 - self.dj.landed;
+            self.dj.sent = on < 45_000.0;
             self.dj_feel(if on < 45_000.0 { -0.7 } else { -0.1 });
             if let Some((mix, _)) = self.dj.last_mix.take().filter(|_| on < 25_000.0) {
                 self.dj.taste.blend(&mix, -0.5);
@@ -588,7 +679,8 @@ impl Shell {
         }
         self.dj_rethink();
         self.dj.hold = at + beat * 24.0;
-        self.player.build_up(at, beat, bar);
+        let softly = self.current.as_ref().and_then(|s| self.dj.of(&s.id)).is_some_and(|h| h.sung(at, at + beat * f64::from(bar) * 4.0) > 0.1);
+        self.player.build_up(at, beat, bar, softly);
     }
 
     // everything the dj does between two looks: loads and hears songs, picks the next one and hands it over with its mix
@@ -612,6 +704,7 @@ impl Shell {
         }
         self.dj_hear_friends();
         self.dj.collect();
+        self.dj_ask_words();
         if self.dj.song.as_ref() != Some(&current.id) {
             // a new song is on, by the plan or by hand
             let planned = self.dj.next.take().filter(|n| n.id == current.id);
@@ -621,6 +714,7 @@ impl Shell {
                 self.dj.moves.push(n.mix.mv);
                 self.dj.last_mix = Some((n.mix, self.dj.played));
             }
+            self.dj_remember(&current.id);
             self.dj.wants.retain(|(id, _)| *id != current.id);
             self.dj.wants.iter_mut().for_each(|w| w.1 += 1);
             self.dj.song = Some(current.id.clone());
@@ -675,6 +769,8 @@ impl Shell {
                 let urge = self.dj.urge;
                 self.dj_rethink();
                 self.dj.urge = urge;
+            } else if next.mix.out_start > position + 32_000.0 && self.dj.redone.as_ref() != Some(&current.id) {
+                self.dj_hear_closely(&current.id);
             }
             return;
         }
@@ -700,6 +796,25 @@ impl Shell {
         }
         self.dj_reach_back(&current, position);
         self.dj_think(&current, &ahead, position);
+    }
+
+    // the two songs were taken apart and there turned out to be no breath to change singers on, so it's planned again knowing exactly where the lines are
+    fn dj_hear_closely(&mut self, current: &str) {
+        let (Some((true, lines)), Some(next)) = (self.player.mix_lines(), self.dj.next.as_ref().map(|n| n.id.clone())) else { return };
+        self.dj.redone = Some(current.into());
+        for (id, (from, to, exact)) in [current, &next].into_iter().zip(lines) {
+            if let Some(Some(heard)) = self.dj.heard.get_mut(id) {
+                let mut better = (**heard).clone();
+                // the edges of what was looked at may be halfway through a line
+                let (from, to) = (from + 1500.0, to - 1500.0);
+                better.lines.retain(|l| l.to <= from || l.from >= to);
+                better.lines.extend(exact.into_iter().filter(|l| l.from >= from && l.to <= to));
+                better.lines.sort_by(|a, b| a.from.total_cmp(&b.from));
+                *heard = Arc::new(better);
+            }
+        }
+        crate::diag::log("the dj looks for a better place, a line would have been cut");
+        self.dj_rethink();
     }
 
     // with nothing new in hand and this song nearly over, one that already played is brought back, since it's still here whole
@@ -736,14 +851,14 @@ impl Shell {
         self.dj.gathered = Some(current.id.clone());
         let (through, night) = (self.dj_through(), self.dj_night());
         let (wild, tricks) = (self.dj_push(), self.dj_tricks());
-        let energy = plan::arc(through, wild, &night);
+        let energy = self.dj_energy();
         let ours = current.artists.first().map(|a| a.name.to_lowercase());
         let from = self.index + 1;
         let mut found: Vec<(f32, String)> = self.queue[from..].iter().filter(|s| s.duration.is_none_or(|d| d <= LONGEST_SONG)).filter_map(|s| {
             let gist = known::gist(&s.id)?;
             let artist = s.artists.first().map(|a| a.name.to_lowercase());
             let same = if ours.is_some() && artist == ours { 0.3 } else { 0.0 };
-            Some((plan::suits_next(&out, &gist, energy, tricks) + 0.4 * self.dj.taste.of(&s.id, artist.as_deref()) - plan::saved_for_later(gist.drive, through, wild, &night) - same, s.id.clone()))
+            Some((plan::suits_next(&out, &gist, energy, tricks) + 0.4 * self.dj.taste.of(&s.id, artist.as_deref()) - plan::saved_for_later(gist.drive, through, wild, &night) - same + self.dj.tonight.wants(&s.id, self.dj.set.len()), s.id.clone()))
         }).collect();
         found.sort_by(|a, b| b.0.total_cmp(&a.0));
         // one that's asked for, or on its way in, keeps its place at the front
@@ -768,7 +883,8 @@ impl Shell {
             None if parts => {
                 // real djs stay nearly four minutes on average, and this goes for the best of a song, so it's somewhere below that
                 let (short, long) = (105_000.0 - 40_000.0 * f64::from(wild), 180_000.0 - 80_000.0 * f64::from(wild));
-                (self.dj.landed + short + self.dj.keep, self.dj.landed + long + self.dj.keep)
+                let stay = self.dj.tonight.stay(&self.dj.taste.told);
+                (self.dj.landed + short * stay + self.dj.keep, self.dj.landed + long * stay + self.dj.keep)
             }
             None => (ends - 30_000.0, ends),
         };
@@ -808,7 +924,7 @@ impl Shell {
             return;
         }
         let (through, night) = (self.dj_through(), self.dj_night());
-        let energy = plan::arc(through, wish.wild, &night);
+        let energy = self.dj_energy();
         let surprise = self.dj_surprise_due();
         // the songs further back it already knows, to see where each choice would lead
         let later: Vec<Heard> = self.queue.iter().skip(self.index + 1 + AHEAD).take(24).filter_map(|s| known::gist(&s.id)).collect();
@@ -826,7 +942,8 @@ impl Shell {
                 None if asked.iter().any(|w| !plan::locks(&out, w) && plan::locks(h, w)) => 0.4,
                 None => 0.0,
             };
-            liked * if last { 1.2 } else if surprise { 0.9 } else { 0.4 } + want - if last { 0.0 } else { plan::saved_for_later(h.drive, through, wish.wild, &night) }
+            let told = self.dj.tonight.wants(&s.id, self.dj.set.len()) + self.dj.tonight.sings(&self.dj.taste.told, h);
+            told + liked * if last { 1.2 } else if surprise { 0.9 } else { 0.4 } + want - if last { 0.0 } else { plan::saved_for_later(h.drive, through, wish.wild, &night) }
         };
         let artist = |s: &SongItem| s.artists.first().map(|a| a.name.to_lowercase());
         let ours = artist(current);
@@ -874,7 +991,7 @@ impl Shell {
         let mix = &offer.mixes[0];
         let in_time = mix.out_start > position + 5000.0;
         let split = self.dj_apart_from(position).is_some_and(|from| mix.out_start >= from);
-        let mix = if split || mix.hands.is_none() { mix.clone() } else { mix.whole() };
+        let mix = if split || mix.hands.is_none() && mix.spare.is_none() { mix.clone() } else { mix.whole() };
         if in_time {
             self.dj_take_choice(offer.id, mix, position);
         } else if let Some(song) = self.queue.iter().find(|s| s.id == offer.id).cloned() {
@@ -915,17 +1032,25 @@ impl Shell {
     // winds the song up into its own biggest moment, made of nothing but the song itself
     fn dj_wind_up(&mut self, position: f64, until: f64) {
         let every = if self.dj_brave() < 0.6 { 600.0 } else { 300.0 };
-        let energy = plan::arc(self.dj_through(), self.dj_push(), &self.dj_night());
+        let energy = self.dj_energy();
         if !self.dj_may("builds") || self.dj.urge.is_some() || energy < 0.5 || self.dj.played - self.dj.wound < every || self.dj.mash.as_ref().is_some_and(|m| self.dj.song.as_ref() == Some(&m.0)) || self.dj.built == self.dj.song {
             return;
         }
         let Some(out) = self.dj.song.as_ref().and_then(|s| self.dj.of(s)).filter(|h| h.steady()).cloned() else { return };
-        let Some(top) = plan::peak(&out, position + 9000.0, until - 14_000.0) else { return };
+        // a singer can be left out of it when there's time to take the song apart before it begins
+        let work = 5000.0 + 11_000.0 * f64::from(crate::dj::split::pace());
+        let ahead = |top: &crate::dj::hear::Grid| top.first - 16.0 * top.period > position + work;
+        let Some(top) = plan::peak(&out, position + 9000.0, until - 14_000.0, true).filter(ahead).or_else(|| plan::peak(&out, position + 9000.0, until - 14_000.0, false)) else { return };
         let bar = out.meter() as f32;
         self.dj.built = self.dj.song.clone();
         self.dj.wound = self.dj.played;
         crate::diag::log(&format!("the dj winds it up to {:.0} s", top.first / 1000.0));
-        self.player.build_up(top.first - f64::from(bar) * 4.0 * top.period, top.period, bar);
+        let from = top.first - f64::from(bar) * 4.0 * top.period;
+        if out.sung(from, top.first) > 0.02 {
+            self.player.build_up_under(from, top.period, bar);
+        } else {
+            self.player.build_up(from, top.period, bar, false);
+        }
     }
 
     // the moments of other songs laid over this one on the way to the next, never so many that they stop being a surprise
@@ -937,7 +1062,7 @@ impl Shell {
         // the mix itself is made first, and these have to be made after it
         let work = f64::from(mix.length) * mix.out_beat * 2.0 + 25_000.0;
         let soonest = position + 5000.0 + work * f64::from(crate::dj::split::pace());
-        let energy = plan::arc(self.dj_through(), self.dj_push(), &self.dj_night());
+        let energy = self.dj_energy();
         let mut found: Vec<(Playable, String, Extra)> = Vec::new();
         // another song's singer over this one's music, when two songs fit as if they'd been written together
         let every = if self.dj_brave() > 0.84 { 200.0 } else { 420.0 };
@@ -998,7 +1123,7 @@ impl Shell {
         self.dj.played = 1300.0;
         self.dj.song = Some(now.id.clone());
         self.dj.shelf.insert(next.id.clone(), Playable { buffer: StreamBuffer::new(), duration: None, loudness_db: None, meta: Default::default() });
-        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new() } });
+        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() } });
         self.dj.last_mix = self.dj.next.as_ref().map(|n| (n.mix.clone(), 1290.0));
         let mixes = vec![self.dj.next.as_ref().expect("just made").mix.clone()];
         let why = [["In the same key.", "It lifts the night."], ["They share almost every note.", "Comes in on its best part."], ["Moved a touch in pitch to fit.", "Almost the same speed."]];

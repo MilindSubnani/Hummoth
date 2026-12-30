@@ -115,6 +115,17 @@ pub(crate) struct PlayQueue {
     pub saved_at: f32,
 }
 
+pub(super) fn shuffle<T>(all: &mut [T]) {
+    // a small xorshift seeded from the clock, nothing here needs better randomness than a shuffle button
+    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9e37_79b9, |d| d.as_nanos() as u64) | 1;
+    for i in (1..all.len()).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        all.swap(i, (seed % (i as u64 + 1)) as usize);
+    }
+}
+
 impl Shell {
     // plays a song on its own (or sends it to the remote device when steering one), and youtube's radio fills the queue behind it once it arrives
     pub fn pick(&mut self, mut song: SongItem) {
@@ -344,15 +355,7 @@ impl Shell {
         if self.queue.len() <= self.index + 2 {
             return;
         }
-        // a small xorshift seeded from the clock, nothing here needs better randomness than a shuffle button
-        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x9e37_79b9, |d| d.as_nanos() as u64) | 1;
-        let rest = &mut self.queue[self.index + 1..];
-        for i in (1..rest.len()).rev() {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            rest.swap(i, (seed % (i as u64 + 1)) as usize);
-        }
+        shuffle(&mut self.queue[self.index + 1..]);
     }
 
     pub(crate) fn play_index(&mut self, index: usize) {

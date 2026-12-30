@@ -351,9 +351,12 @@ impl Move {
             (BuildUp, _) if beat < length => {
                 k.noise = 0.26 * p.powf(1.6);
                 k.noise_hz = sweep(p, 350.0, 9000.0);
-                k.low_cut = sweep(p, 20.0, 700.0);
+                // under somebody's words only the kick is taken away, and nothing is chopped
+                k.low_cut = sweep(p, 20.0, if quick { 210.0 } else { 700.0 });
                 k.reverb = 0.25 * ramp(p, 0.4, 1.0);
-                k.deck = roll(beat, length - 4.0);
+                if !quick {
+                    k.deck = roll(beat, length - 4.0);
+                }
             }
             (BuildUp, _) => k.low = 1.0 + 0.2 * (1.0 - ramp(beat, length, length + 2.0)),
         }

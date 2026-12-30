@@ -17,7 +17,7 @@ pub use output::{devices as output_devices, OutputChoice};
 use decode::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use stream::StreamBuffer;
 
@@ -209,6 +209,8 @@ pub struct Player {
     tapped: Option<Arc<AtomicBool>>,
     // takes songs apart while someone sings or plays along
     splitting: Option<std::thread::JoinHandle<()>>,
+    // held while a build up with its singer left out is on, letting go of it calls it off
+    winding: Option<decode::PartsSlot>,
 }
 
 impl Default for Player {
@@ -255,6 +257,7 @@ impl Player {
             stalled: None,
             tapped: None,
             splitting: None,
+            winding: None,
         }
     }
 
@@ -340,7 +343,8 @@ impl Player {
         let ours = self.current.as_ref().map_or(1.0, |s| s.gain);
         let trim = (mix.level + 20.0 * (ours / gain).log10()).clamp(-6.0, 6.0);
         let parts: [decode::PartsSlot; 2] = Default::default();
-        if let Some(ours) = self.source().filter(|_| mix.hands.is_some()) {
+        let fine = decode::FineSlot::default();
+        if let Some(ours) = self.source().filter(|_| mix.hands.is_some() || mix.spare.is_some()) {
             // well before the mix, on a thread of its own, and given up on when the plan changes
             let (mix, slots, songs, rate) = (mix.clone(), parts.each_ref().map(Arc::downgrade), [ours, source.clone()], self.output.as_ref().map_or(48_000, |o| o.rate));
             let sound = self.commands.clone();
@@ -348,8 +352,30 @@ impl Player {
             let playing = self.current.as_ref().map(|s| (s.source.clone(), s.gain, s.mix.as_ref().map(|m| m.tone)));
             // how loud each of the others is beside the playing song
             let extras: Vec<_> = extras.into_iter().map(|(song, loudness, extra)| (song, 20.0 * evening(loudness).log10(), extra)).collect();
+            let fine = Arc::downgrade(&fine);
             std::thread::spawn(move || {
+                let own = playing.as_ref().map_or((1.0, None), |p| (p.1, p.2));
+                if let Some((from, to)) = mix.spare {
+                    let at = |beat: f32| mix.out_start + f64::from(beat) * mix.out_beat;
+                    let [ours, _] = songs;
+                    if let (Some(singer), Some(sound)) = (decode::apart_singer(ours, rate, at(from), at(to), false, own, slots[0].clone()), &sound) {
+                        crate::diag::log(&format!("the dj keeps the singer out of the drop at {:.0} s", at(mix.length) / 1000.0));
+                        let _ = sound.send(Command::Singer(singer));
+                    }
+                    return;
+                }
                 decode::ready_parts(&mix, &slots, songs, rate);
+                if let [Some(ours), Some(theirs)] = slots.each_ref().map(Weak::upgrade) {
+                    if let Some(settled) = ours.get().zip(theirs.get()).and_then(|(a, b)| decode::settle(&mix, [a, b])) {
+                        crate::diag::log(&format!("the dj changes singers {}", if settled.cut { "mid-line, there was no breath" } else { "between two lines" }));
+                        if let (Some(ring), Some(sound)) = (ours.get().and_then(|p| decode::ring_out(&mix, &settled, p, rate, own.0, slots[0].clone())), &sound) {
+                            let _ = sound.send(Command::Over(ring));
+                        }
+                        if let Some(fine) = fine.upgrade() {
+                            let _ = fine.set(settled);
+                        }
+                    }
+                }
                 // how fast this device is at it, for when someone's log says a set didn't sound right
                 crate::diag::log(&format!("the dj took two songs apart, {:.2} s for each second", crate::dj::split::pace()));
                 for (song, level, extra) in extras {
@@ -360,7 +386,7 @@ impl Player {
                 }
             });
         }
-        self.queue(Song { source, duration, gain, mix: Some(decode::Mixed { mix, tone, trim, parts }) });
+        self.queue(Song { source, duration, gain, mix: Some(decode::Mixed { mix, tone, trim, parts, fine }) });
     }
 
     fn queue(&mut self, song: Song) {
@@ -369,8 +395,32 @@ impl Player {
     }
 
     // winds the playing song up over sixteen beats and lets it go
-    pub fn build_up(&self, at: f64, beat: f64, bar: f32) {
-        self.send(Command::BuildUp { at, beat, bar });
+    pub fn build_up(&self, at: f64, beat: f64, bar: f32, softly: bool) {
+        self.send(Command::BuildUp { at, beat, bar, softly });
+    }
+
+    // the same with the song's own singer left out of it, singing on as the band is wound up, for one that's still far enough away
+    pub fn build_up_under(&mut self, at: f64, beat: f64, bar: f32) {
+        let Some(song) = self.source() else { return };
+        let own = self.current.as_ref().map_or((1.0, None), |s| (s.gain, s.mix.as_ref().map(|m| m.tone)));
+        let (rate, sound) = (self.output.as_ref().map_or(48_000, |o| o.rate), self.commands.clone());
+        let token = decode::PartsSlot::default();
+        let until = Arc::downgrade(&token);
+        self.winding = Some(token);
+        std::thread::spawn(move || {
+            let singer = decode::apart_singer(song, rate, at, at + beat * f64::from(bar) * 4.0, true, own, until);
+            let Some(sound) = sound else { return };
+            let softly = singer.is_none();
+            if let Some(singer) = singer {
+                let _ = sound.send(Command::Singer(singer));
+            }
+            let _ = sound.send(Command::BuildUp { at, beat, bar, softly });
+        });
+    }
+
+    // what taking the two songs apart said about their lines: where they are, and that one would be cut after all
+    pub(crate) fn mix_lines(&self) -> Option<(bool, [(f64, f64, Vec<crate::dj::lines::Line>); 2])> {
+        self.queued.as_ref()?.mix.as_ref()?.fine.get().map(|f| (f.cut, f.lines.clone()))
     }
 
     // the next song is coming in or still settling
@@ -795,7 +845,8 @@ pub(crate) fn rehearsed(mixes: &mut Vec<crate::dj::plan::Mix>, tone: (f32, f32),
         // one that couldn't be tried keeps its place behind those that could
         let judged = decode::rehearse(mix, tone, trim, songs.clone(), gains);
         // the planner knows about singers and what people wait for, so it takes more than a hair to overrule it
-        heard.push((judged.map_or(0.0, |j| j.whole()) - 0.03 * n as f32, mix.clone()));
+        // and a word cut in two spoils one whatever the beats do
+        heard.push((judged.map_or(0.0, |j| j.whole()) - 0.03 * n as f32 - 0.35 * mix.rude, mix.clone()));
         crate::diag::log(&format!("the dj tried {:?} over {} beats at {:.0} s: {judged:.2?}", mix.mv, mix.length, mix.out_start / 1000.0));
     }
     heard.sort_by(|a, b| b.0.total_cmp(&a.0));

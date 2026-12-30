@@ -32,7 +32,7 @@ pub struct Extra {
 }
 
 fn over(h: &Heard, ms: f64, beats: usize, beat: f64) -> impl Iterator<Item = f32> + '_ {
-    (0..beats).map(move |b| h.vocal.get(((ms + b as f64 * beat).max(0.0) / 1000.0) as usize).copied().unwrap_or(0.0))
+    (0..beats).map(move |b| h.sings(ms + b as f64 * beat))
 }
 
 // the line people would know a song by: two bars sung from their start, in the part that keeps coming back

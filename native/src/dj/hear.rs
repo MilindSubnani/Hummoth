@@ -1,5 +1,6 @@
 // listens to a whole song the way a dj would before playing it, its beat, bars, sections, key, voice and energy (the phone's CrossmixAnalysis.kt)
 
+use super::lines::Line;
 use super::{bars, count};
 use realfft::{num_complex::Complex32, RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,10 @@ pub struct Heard {
     pub vocal: Vec<f32>,
     // whether that came from the voice itself, and isn't the first guess
     pub voiced: bool,
+    // every line that's sung, in order
+    pub lines: Vec<Line>,
+    // whether they were held against the written words
+    pub worded: bool,
     // the seconds with nothing to dance to: silence, clapping, or someone only talking
     pub bare: Vec<bool>,
     // the song as a whole, 0 to 1
@@ -496,6 +501,7 @@ impl Listener {
         let vocal = self.voices(seconds);
         let hook = hooks(&bars, &beats, &sound, &vocal);
         let mut heard = Heard {
+            worded: false,
             meter,
             bare,
             sound,
@@ -515,6 +521,7 @@ impl Listener {
             brightness: of_loud(&bright),
             vocal,
             voiced: false,
+            lines: Vec::new(),
             loud_db,
             peak_db: peak,
             beats,

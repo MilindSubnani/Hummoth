@@ -79,11 +79,11 @@ pub(super) fn wear(shell: &mut Shell, ui: &mut Ui) -> Option<Look> {
     if !song_colours(shell) {
         return None;
     }
-    let wanted = match &shell.current {
+    let wanted = if let Some(mood) = shell.asks_look() { mood } else { match &shell.current {
         // until the cover lands it stays in the colours it has
         Some(song) => shell.images.look(&song.thumbnail).unwrap_or(shell.wearing.to),
         None => HOUSE,
-    };
+    } };
     let now = ui.time();
     let wearing = &mut shell.wearing;
     if wanted != wearing.to {

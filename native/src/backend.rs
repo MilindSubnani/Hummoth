@@ -129,6 +129,11 @@ pub enum Reply {
     Room(Result<RoomWay, String>),
     // songs for the dj to start with, found by a few words
     DjSongs(Result<Vec<SongItem>, String>),
+    // when each written line of a song begins, in milliseconds
+    DjWords(String, Vec<f64>),
+    // songs for a set from the lists and artists asked for, and new ones with the kind each is
+    DjGathered(Vec<SongItem>, Vec<(String, SongItem)>),
+    DjAlike(String, Vec<SongItem>),
     // where backups go and how the last one went, and the ones that are there when they were asked for
     Backup { plan: Plan, files: Option<Result<Vec<String>, String>> },
     // a font someone picked, its name and where it's kept
@@ -356,6 +361,9 @@ enum Request {
     // how to get in, and the name to go by there
     Room(RoomAsk, String),
     DjFind(String),
+    DjWords(SongItem),
+    DjGather { lists: Vec<String>, words: Vec<String>, kinds: Vec<(String, String)> },
+    DjAlike(String),
     Outputs,
     // a song living on a paired phone, copied into this computer's music folder
     SaveFromDevice(SongItem),
@@ -1572,6 +1580,35 @@ impl Backend {
                                     }
                                     Err(_) => None,
                                 },
+                                Request::DjWords(song) => {
+                                    let found = usual_lyrics(&song, &innertube, &lyrics, &library, &mods, false).await.filter(|l| l.is_synced);
+                                    let starts = found.map(|l| l.lines.iter().filter(|l| l.text.chars().any(char::is_alphanumeric)).map(|l| l.time * 1000.0).collect()).unwrap_or_default();
+                                    Some(Reply::DjWords(song.id, starts))
+                                }
+                                Request::DjGather { lists, words, kinds } => {
+                                    let find = |query: String| { let innertube = &innertube; async move { found_songs(innertube, &query).await } };
+                                    let (mut known, mut new) = (Vec::new(), Vec::new());
+                                    for list in lists {
+                                        if let Ok(mut all) = load_collection(&innertube, &library, &CollectionId::Playlist(list)).await {
+                                            // the first pages of a very long one are plenty, and nobody waits for the rest
+                                            if all.continuation.is_some() {
+                                                let _ = tokio::time::timeout(Duration::from_secs(6), append_playlist_pages(&innertube, &mut all.songs, all.continuation)).await;
+                                            }
+                                            known.append(&mut all.songs);
+                                        }
+                                    }
+                                    for query in words {
+                                        known.append(&mut find(query).await);
+                                    }
+                                    for (kind, query) in kinds {
+                                        new.extend(find(query).await.into_iter().map(|s| (kind.clone(), s)));
+                                    }
+                                    Some(Reply::DjGathered(known, new))
+                                }
+                                Request::DjAlike(id) => {
+                                    let endpoint = WatchEndpoint { video_id: Some(id.clone()), playlist_id: Some(format!("RDAMVM{id}")), params: Some("wAEB".into()), index: None };
+                                    Some(Reply::DjAlike(id, innertube.next(endpoint, None).await.map(|n| n.items).unwrap_or_default()))
+                                }
                                 Request::DjFind(query) => Some(Reply::DjSongs(match innertube.search(&query, "songs").await {
                                     Ok(found) => Ok(found.items.into_iter().filter_map(|item| match item { YTItem::Song(song) => Some(song), _ => None }).take(20).collect()),
                                     Err(_) => Err("Couldn't search right now. Check your connection.".into()),
@@ -1922,6 +1959,18 @@ impl Backend {
 
     pub fn cast(&self, speaker: cast::Speaker) {
         let _ = self.requests.send(Request::Cast(speaker));
+    }
+
+    pub fn dj_words(&self, song: SongItem) {
+        let _ = self.requests.send(Request::DjWords(song));
+    }
+
+    pub fn dj_gather(&self, lists: Vec<String>, words: Vec<String>, kinds: Vec<(String, String)>) {
+        let _ = self.requests.send(Request::DjGather { lists, words, kinds });
+    }
+
+    pub fn dj_alike(&self, id: &str) {
+        let _ = self.requests.send(Request::DjAlike(id.into()));
     }
 
     pub fn dj_find(&self, query: &str) {
@@ -2353,6 +2402,11 @@ async fn usual_lyrics(song: &SongItem, innertube: &InnerTube, lyrics: &LyricsSer
             lyrics.lyrics(query, &providers, order_first).await.best
         }.filter(|found| !found.lines.is_empty())
     }).await.ok().flatten()
+}
+
+async fn found_songs(innertube: &InnerTube, query: &str) -> Vec<SongItem> {
+    let found = tokio::time::timeout(Duration::from_secs(12), innertube.search(query, "songs")).await;
+    found.ok().and_then(Result::ok).map(|f| f.items.into_iter().filter_map(|item| match item { YTItem::Song(song) => Some(song), _ => None }).collect()).unwrap_or_default()
 }
 
 async fn append_playlist_pages(innertube: &InnerTube, songs: &mut Vec<SongItem>, mut continuation: Option<String>) -> bool {

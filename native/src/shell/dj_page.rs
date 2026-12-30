@@ -79,9 +79,21 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
         let body = col().w_full().h_full().scroll_y(id(name)).no_scrollbar().pad(top - 10.0, page.side, foot, page.side).children(inside);
         return ui.render(scene, text_system, if page.desk { row().w_full().h_full().child(body.max_w(720.0)) } else { body }, main);
     }
+    if let Some(step) = shell.asks.step.filter(|_| !live) {
+        let side = if page.desk { 40.0 } else { page.side };
+        let inside = if m.phone { Rect::from_edges(main.x, m.safe_top + 4.0, main.right(), super::phone::foot_top(shell, m) - 6.0) } else { main };
+        let asked = super::asks::page(shell, ui, step, (inside.h, side, page.desk), main.w);
+        return ui.render(scene, text_system, asked, inside);
+    }
     let mut body = col().w_full().h_full().scroll_y(id(if live { "dj-live" } else { "dj-page" })).no_scrollbar().pad(top, page.side, foot, page.side);
     body = if live { body.children(on_air(shell, ui, scene.scale(), &page, &mut view, beside.is_none())) } else { body.children(before(shell, ui, scene.scale(), &page, &mut view)) };
     ui.render(scene, text_system, body, main);
+    if live {
+        let over = Rect::new(main.x, main.y + top + 52.0, main.w, 150.0);
+        if let Some(card) = super::asks::small(shell, ui, over) {
+            ui.render(scene, text_system, card, over);
+        }
+    }
     if let Some(rect) = beside {
         scene.fill(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, LINE);
         let list = col().w_full().h_full().scroll_y(id("dj-beside")).no_scrollbar().pad(58.0, 28.0, 28.0, 28.0).children(best_next(shell, ui, scene.scale())).children(coming(shell, ui, scene.scale(), 12));
@@ -93,11 +105,12 @@ pub(super) fn draw(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_syste
 // ---------- before a set
 
 fn before<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mut View) -> Vec<El<'a>> {
-    let mut out = vec![
-        text("How should tonight feel?", title(if page.desk { 40.0 } else if page.short { 26.0 } else { 32.0 }, TEXT)),
-        text("Draw it. Low is calm, high is wild.", font(15.5, TEXT_SECONDARY)).margin(10.0, 0.0, 0.0, 0.0),
+    let mut out = super::asks::welcome(shell, ui, if page.desk { 40.0 } else if page.short { 26.0 } else { 32.0 });
+    out.extend([
+        text("Or draw the night yourself.", title(if page.desk { 24.0 } else { 21.0 }, TEXT)).margin(30.0, 0.0, 0.0, 0.0),
+        text("Low is calm, high is wild.", font(15.5, TEXT_SECONDARY)).margin(8.0, 0.0, 0.0, 0.0),
         night(shell, ui, scale, page, if page.short { 150.0 } else { 210.0 }).margin(14.0, -page.side, 0.0, -page.side),
-    ];
+    ]);
 
     let drawn = shell.dj_night();
     let near = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
@@ -135,7 +148,7 @@ fn before<'a>(shell: &mut Shell, ui: &mut Ui, scale: f32, page: &Page, view: &mu
     let start = id("dj-start");
     if (entered || ui.clicked(start)) && !shell.dj.finding {
         if shell.dj.find.trim().is_empty() {
-            shell.start_dj();
+            shell.dj_just_play();
         } else {
             shell.dj.finding = true;
             ui.blur();
