@@ -1586,22 +1586,30 @@ impl Backend {
                                     Some(Reply::DjWords(song.id, starts))
                                 }
                                 Request::DjGather { lists, words, kinds } => {
-                                    let find = |query: String| { let innertube = &innertube; async move { found_songs(innertube, &query).await } };
-                                    let (mut known, mut new) = (Vec::new(), Vec::new());
+                                    // all at once, since someone's waiting for the music to start
+                                    let mut jobs = tokio::task::JoinSet::new();
+                                    for (kind, query) in words.into_iter().map(|w| (None, w)).chain(kinds.into_iter().map(|(k, w)| (Some(k), w))) {
+                                        let innertube = innertube.clone();
+                                        jobs.spawn(async move { (kind, found_songs(&innertube, &query).await) });
+                                    }
                                     for list in lists {
-                                        if let Ok(mut all) = load_collection(&innertube, &library, &CollectionId::Playlist(list)).await {
+                                        let (innertube, library) = (innertube.clone(), library.clone());
+                                        jobs.spawn(async move {
+                                            let Ok(mut all) = load_collection(&innertube, &library, &CollectionId::Playlist(list)).await else { return (None, Vec::new()) };
                                             // the first pages of a very long one are plenty, and nobody waits for the rest
                                             if all.continuation.is_some() {
                                                 let _ = tokio::time::timeout(Duration::from_secs(6), append_playlist_pages(&innertube, &mut all.songs, all.continuation)).await;
                                             }
-                                            known.append(&mut all.songs);
+                                            (None, all.songs)
+                                        });
+                                    }
+                                    let (mut known, mut new) = (Vec::new(), Vec::new());
+                                    while let Some(done) = jobs.join_next().await {
+                                        match done {
+                                            Ok((Some(kind), songs)) => new.extend(songs.into_iter().map(|s| (kind.clone(), s))),
+                                            Ok((None, songs)) => known.extend(songs),
+                                            Err(_) => {}
                                         }
-                                    }
-                                    for query in words {
-                                        known.append(&mut find(query).await);
-                                    }
-                                    for (kind, query) in kinds {
-                                        new.extend(find(query).await.into_iter().map(|s| (kind.clone(), s)));
                                     }
                                     Some(Reply::DjGathered(known, new))
                                 }
