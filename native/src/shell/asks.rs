@@ -726,3 +726,76 @@ pub(super) fn small<'a>(shell: &mut Shell, ui: &mut Ui, page: Rect) -> Option<El
     }
     Some(col().size(page.w, page.h).align_center().pad(0.0, 14.0, 0.0, 14.0).child(card))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    #[ignore = "needs a graphics card, and its own MOCHY_DATA_DIR"]
+    fn the_answers_make_the_set() {
+        let gpu = crate::gfx::Gpu::open_headless(&crate::gfx::GpuPrefs::default()).unwrap();
+        let text = crate::gfx::TextSystem::new();
+        let mut renderer = crate::gfx::Renderer::new(&gpu, &text);
+        let mut shell = Shell::new(&gpu, &mut renderer, Arc::new(|| {})).unwrap();
+        let song = |id: &str, secs: i64| -> SongItem { serde_json::from_value(json!({ "id": id, "title": id, "artists": [{ "name": "Asha", "id": null }], "duration": secs, "thumbnail": "" })).unwrap() };
+        Taste::default().save();
+        shell.show_dj();
+
+        // a first time: no last set to ask about, and every question can be skipped and gone back over
+        shell.asks_open();
+        for step in [Step::Hear, Step::Fresh, Step::Mix, Step::Ready] {
+            shell.asks_on(shell.asks.step.unwrap());
+            assert_eq!(shell.asks.step, Some(step));
+        }
+        for step in [Some(Step::Mix), Some(Step::Fresh), Some(Step::Hear), Some(Step::Mood), None] {
+            assert!(shell.asks_back() && shell.asks.step == step, "{:?}", shell.asks.step);
+        }
+        assert!(!shell.asks_back());
+
+        shell.asks_open();
+        shell.asks.answers = Answers { mood: Some(1), hear: vec![Source { id: "PLx".into(), name: "Techno".into() }], fresh: Some(1), genres: vec!["Sufi".into()], mix: Some(2), length: Some(2), ..Answers::default() };
+        assert_eq!(shell.asks_look(), Some(MOODS[1].look()));
+        shell.asks_start();
+        assert!(shell.asks.finding() && (shell.dj_brave() - 0.9).abs() < 1e-6);
+        let known = (0..30).map(|i| song(&format!("k{i}"), 200)).chain([song("mix", 7200), song("k1", 200)]).collect();
+        let new = (0..20).map(|i| ("Sufi".to_string(), song(&format!("n{i}"), 200))).chain([("Sufi".to_string(), song("k2", 200))]).collect();
+        shell.asks_found(known, new);
+        assert!(shell.dj.on() && shell.asks.step.is_none() && shell.asks_look().is_none());
+        let ids: Vec<&str> = shell.queue.iter().map(|s| s.id.as_str()).collect();
+        // nothing twice, no hour of somebody else's mixing, and a quarter of the start is new
+        assert!(ids.len() == 50 && ids.iter().collect::<HashSet<_>>().len() == 50 && !ids.contains(&"mix") && ids[0].starts_with('k'), "{ids:?}");
+        assert_eq!(ids[..20].iter().filter(|i| i.starts_with('n')).count(), 5);
+        assert!(shell.dj.tonight.fresh.len() == 20 && shell.dj_night().iter().all(|v| *v < 0.4) && shell.dj.tonight.longer == 1.0);
+        // an answer that comes in late, for a set that isn't being asked about any more, changes nothing
+        shell.asks_found(vec![song("late", 200)], Vec::new());
+        assert_eq!(shell.queue.len(), 50);
+
+        // in the middle of it
+        let before = shell.dj.tonight.lift;
+        assert_eq!(shell.asks_small(Small::Energy, 0), "Turning it up.");
+        assert!(shell.dj.tonight.lift > before);
+        shell.asks_small(Small::Alike, 0);
+        let on = shell.current.clone().unwrap().id;
+        shell.asks_alike("another", vec![song("x", 200)]);
+        assert_eq!(shell.queue.len(), 50);
+        shell.asks_alike(&on, (0..9).map(|i| song(&format!("a{i}"), 200)).collect());
+        assert!(shell.queue.len() == 54 && shell.queue[shell.index + 3].id == "a0");
+        // drawing the night by hand takes over from the mood
+        shell.dj_set("night", json!(vec![0.9; 13]));
+        assert!(shell.dj_night().iter().all(|v| (*v - 0.9).abs() < 1e-6));
+
+        shell.stop_dj();
+        let taste = Taste::read();
+        assert!(taste.told.sets == 1 && taste.told.last.as_ref().is_some_and(|l| l.hear.len() == 1) && taste.told.energy > 0.0);
+        assert!(shell.dj.tonight.fresh.is_empty());
+        // nothing found says so and leaves everything as it was
+        shell.asks_open();
+        shell.asks.answers.typed = "qqqq".into();
+        shell.asks.waiting = Some(shell.asks.answers.clone());
+        shell.asks_found(Vec::new(), Vec::new());
+        assert!(!shell.dj.on() && !shell.asks.finding() && shell.asks.step.is_some());
+    }
+}

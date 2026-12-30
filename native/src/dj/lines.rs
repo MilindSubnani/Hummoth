@@ -13,7 +13,7 @@ pub struct Line {
     pub lead: f32,
     // how much of each note from C it holds, one long altogether
     pub notes: [f32; 12],
-    // it follows the one before without a breath, known only from the words
+    // it follows the one before without a breath, so the two are one to whoever listens
     pub runs_on: bool,
 }
 
@@ -28,6 +28,8 @@ pub struct Moment {
 
 // a breath shorter than this is part of a word
 const BREATH: f64 = 140.0;
+// and one shorter than this is between two words, not two lines
+pub const BETWEEN: f64 = 330.0;
 const SHORTEST: f64 = 140.0;
 
 fn db(v: f32) -> f32 {
@@ -82,9 +84,11 @@ pub fn find(moments: &[Moment], first: f64, step: f64) -> Vec<Line> {
         at = to + 1;
     }
     spans.retain(|(a, b)| (b + 1 - a) as f64 * step >= SHORTEST);
+    let runs_on: Vec<bool> = (0..spans.len()).map(|i| i > 0 && (spans[i].0 - spans[i - 1].1) as f64 * step < BETWEEN).collect();
     spans
         .into_iter()
-        .map(|(a, b)| {
+        .zip(runs_on)
+        .map(|((a, b), runs_on)| {
             let span = &moments[a..=b];
             let mut notes = [0.0f32; 12];
             span.iter().for_each(|m| notes.iter_mut().zip(m.notes).for_each(|(n, v)| *n += v));
@@ -93,7 +97,7 @@ pub fn find(moments: &[Moment], first: f64, step: f64) -> Vec<Line> {
             let secs = span.len() as f32 * step as f32 / 1000.0;
             // the one the song is about is about as loud as the voice ever is, and says more than a word
             let lead = ((level + 13.0) / 8.0).clamp(0.0, 1.0) * (0.45 + secs / 1.1).min(1.0);
-            Line { from: (first + a as f64 * step).max(0.0).round(), to: (first + (b + 1) as f64 * step).round(), lead: (lead * 100.0).round() / 100.0, notes: notes.map(|n| (n / long * 1000.0).round() / 1000.0), runs_on: false }
+            Line { from: (first + a as f64 * step).max(0.0).round(), to: (first + (b + 1) as f64 * step).round(), lead: (lead * 100.0).round() / 100.0, notes: notes.map(|n| (n / long * 1000.0).round() / 1000.0), runs_on }
         })
         .collect()
 }
@@ -119,7 +123,8 @@ pub fn with_words(lines: &[Line], words: &[f64]) -> Option<Vec<Line>> {
     }
     let mut out = Vec::with_capacity(lines.len() + words.len());
     for line in lines {
-        let mut rest = *line;
+        // where the words begin a line there is one, however short the breath before it
+        let mut rest = Line { runs_on: line.runs_on && !words.iter().any(|t| (t + by - line.from).abs() < NEAR), ..*line };
         for t in words.iter().map(|t| t + by) {
             if t > rest.from + 700.0 && t < rest.to - 500.0 {
                 out.push(Line { to: t - 30.0, ..rest });
@@ -165,6 +170,19 @@ impl Heard {
     // the line being sung through a moment, with what's left of it, and none when only its last breath is
     pub fn through(&self, ms: f64) -> Option<(&Line, f64)> {
         self.line_at(ms).filter(|l| l.lead > 0.25 && ms - l.from > 90.0 && l.to - ms > 90.0).map(|l| (l, l.to - ms))
+    }
+
+    // how bad it is for the voice to go at a moment, 0 to 1: worst in a word, and still felt between two words of a line
+    pub fn torn(&self, ms: f64) -> f32 {
+        let i = self.lines.partition_point(|l| l.to - 90.0 <= ms);
+        let Some(l) = self.lines.get(i) else { return 0.0 };
+        let inside = ms - l.from > 90.0;
+        // the last sound of a word with another right behind it is as much in the middle of a line
+        if !inside && (!l.runs_on || i == 0 || ms < self.lines[i - 1].to - 90.0) {
+            return 0.0;
+        }
+        let end = self.lines[i + 1..].iter().take_while(|n| n.runs_on).last().map_or(l.to, |n| n.to);
+        if l.lead <= 0.25 { 0.0 } else { (0.35 + 0.65 * l.lead) * ((end - ms) / 350.0).min(1.0) as f32 * if inside { 1.0 } else { 0.5 } }
     }
 
     // how long nobody sings from here on

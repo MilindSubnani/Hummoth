@@ -1812,6 +1812,7 @@ impl Shell {
             self.close_artist();
         } else if self.search.category.is_some() && self.tab == Tab::Search {
             self.search.category = None;
+        } else if self.tab == Tab::Dj && !self.dj.on() && self.asks_back() {
         } else if self.tab == Tab::Local && self.local.step_back() {
         } else if self.tab == Tab::Downloads {
             self.tab = Tab::Library;

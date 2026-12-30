@@ -258,6 +258,8 @@ fn suits(mv: Move, out: &Heard, inc: &Heard, wish: &Wish, matched: bool, keys: O
             Move::ThunderDrop => Some(0.7 + out.bass_weight * 0.3),
             Move::Backspin => Some(0.5 + out.drive * 0.3),
             Move::HighPassLift => Some(0.5),
+            // the one that lets a word ring on when somebody is singing and can't be waited for
+            Move::EchoOut => Some(0.15 + singing * 0.6),
             _ => None,
         };
     }
@@ -490,6 +492,9 @@ pub fn sung(mix: &Mix, lines: &[Vec<Line>; 2], songs: Option<[&Heard; 2]>) -> [V
     [lines[0].iter().map(|l| place(false, l)).collect(), lines[1].iter().map(|l| place(true, l)).collect()]
 }
 
+// a line cut in two is what people hear first in a drop, however well the rest of it fits
+const TORN: f32 = 1.8;
+
 // what a song loses when a drop comes at this moment of it: the rest of a line, or its words under what's done to the band in the beats before
 fn drop_cuts(mv: Move, out: &Heard, swap: f64, length: usize, beat: f64) -> f32 {
     let busy = match mv {
@@ -499,7 +504,9 @@ fn drop_cuts(mv: Move, out: &Heard, swap: f64, length: usize, beat: f64) -> f32 
         _ => length / 2,
     };
     let hurt = if matches!(mv, Move::LoopRoll | Move::Backspin | Move::TapeStop | Move::PowerDown) { 0.8 } else { 0.35 };
-    let cut = out.through(swap).map_or(0.0, |(l, left)| (0.35 + 0.65 * l.lead) * (left / 350.0).min(1.0) as f32);
+    // a word that rings on in an echo sounds meant, and one that's gone sounds like a mistake
+    let gone = if matches!(mv, Move::EchoOut | Move::VocalHandoff) { 0.55 } else { 1.0 };
+    let cut = out.torn(swap) * gone;
     cut + voice(out, swap - busy as f64 * beat, swap) * hurt
 }
 
@@ -530,10 +537,19 @@ pub fn turn_over(mix: &mut Mix, ours: &[Sung], theirs: &[Sung]) -> Turn {
 // what whole songs lose in a blend: a line that's heard to begin and then sinks, or one that comes up halfway through
 fn blend_cuts(mix: &Mix, out: &Heard, inc: &Heard) -> f32 {
     let lines = around(mix, out, inc);
-    let [ours, theirs] = sung(mix, &lines, None);
+    let [ours, theirs] = sung(mix, &lines, None).map(|lines| {
+        let mut whole: Vec<Sung> = Vec::with_capacity(lines.len());
+        for l in lines {
+            match whole.last_mut().filter(|_| l.runs_on) {
+                Some(last) => (last.to, last.lead) = (l.to, last.lead.max(l.lead)),
+                None => whole.push(l),
+            }
+        }
+        whole
+    });
     let heard = |incoming: bool, beat: f32| if beat < 0.0 { f32::from(u8::from(!incoming)) } else { clarity(&mix.knobs(incoming, beat)) };
-    let lost: f32 = ours.iter().map(|l| ((heard(false, l.from) - heard(false, l.to)) - 0.35).max(0.0) * l.lead).sum::<f32>() + theirs.iter().map(|l| ((heard(true, l.to) - heard(true, l.from)) - 0.5).max(0.0) * l.lead * 0.5).sum::<f32>();
-    (lost * 0.45).min(0.9)
+    let lost: f32 = ours.iter().map(|l| ((heard(false, l.from) - heard(false, l.to)) - 0.3).max(0.0) * 2.0 * l.lead).sum::<f32>() + theirs.iter().map(|l| ((heard(true, l.to) - heard(true, l.from)) - 0.5).max(0.0) * l.lead * 0.5).sum::<f32>();
+    (lost * 0.45).min(1.1)
 }
 
 // a drop may leave the singer out of it all, to finish the line over the next song, when that has been taken apart in time
@@ -778,7 +794,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                         // a singer either side can be left out or left on their own once the songs are taken apart
                         let mut base = fit + leaving + long + worth - if apart { under * 0.3 } else { under } - worn - held;
                         if mv.drops() {
-                            base -= torn + begun;
+                            base -= torn * TORN + begun;
                         }
                         if seamless {
                             // the two should sound as deep as each other where they meet
@@ -806,13 +822,15 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
         } else if !mix.mv.drops() {
             cut = blend_cuts(&mix, out, inc);
             mix.rude = cut;
+            // someone who asked for the next song would still rather wait a moment than hear a word cut in two
+            cut *= if wish.urge.is_some() { TORN } else { 1.0 };
         } else {
             let torn = drop_cuts(mix.mv, out, mix.swap_at(), mix.length as usize, mix.out_beat);
             mix.rude = torn;
             if torn > 0.1 && wish.apart_from.is_some_and(|from| mix.out_start >= from) {
                 if let Some(kept) = spare_singer(&mut mix, out, inc).filter(|kept| *kept < torn) {
                     // it was held against it before anyone knew the singer could be spared
-                    score += torn - kept;
+                    score += (torn - kept) * TORN;
                     mix.rude = kept;
                 }
             }

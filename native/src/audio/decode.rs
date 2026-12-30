@@ -76,7 +76,7 @@ pub(crate) fn settle(mix: &Mix, parts: [&Parts; 2]) -> Option<Fine> {
                 let near = |k: &&Line| k.from < l.to + 200.0 && k.to > l.from - 200.0;
                 // a sound the first listening took for no voice at all is something that leaked
                 let lead = known.iter().filter(near).map(|k| k.lead).fold(0.1, f32::max);
-                Line { lead, runs_on: known.iter().filter(near).any(|k| k.runs_on && (k.from - l.from).abs() < 200.0), ..l }
+                Line { lead, runs_on: known.iter().find(|k| (k.from - l.from).abs() < 200.0).map_or(l.runs_on, |k| k.runs_on), ..l }
             })
             .collect()
     });
@@ -296,13 +296,14 @@ pub(crate) fn apart_singer(song: Arc<StreamBuffer>, rate: u32, from_ms: f64, to_
     Some(Singer { song, parts, from, to, back, over: Over { at: from as f64, sound, until, own: true } })
 }
 
-// the last beat before a line had to be cut, ringing on so it sounds meant
+// the last beat of the singer ringing on: loud enough to sound meant when a line had to be cut, a breath of it after one that was sung to its end, and nothing after spoken words
 pub(crate) fn ring_out(mix: &Mix, fine: &Fine, ours: &Parts, rate: u32, gain: f32, until: Weak<OnceLock<Parts>>) -> Option<Over> {
-    if !fine.cut {
-        return None;
-    }
+    let left = mix.out_start + f64::from(fine.hands.sung_until()) * mix.out_beat;
+    // sung lines sit on a few notes, spoken ones are spread over all of them
+    let sung = |l: &&Line| (-100.0..500.0).contains(&(left - l.to)) && l.lead > 0.45 && l.notes.iter().any(|n| *n > 0.5);
+    let (left, gain) = if fine.cut { (left, gain) } else { fine.lines[0].2.iter().rev().find(sung).map(|l| (l.to, gain * 0.3))? };
     let beat = mix.out_beat * f64::from(rate) / 1000.0;
-    let end = (mix.out_start * f64::from(rate) / 1000.0 + f64::from(fine.hands.sung_until()) * beat) as u64;
+    let end = (left * f64::from(rate) / 1000.0) as u64;
     let (long, step) = ((beat * 0.5) as u64, (beat * 0.75) as usize);
     let mut sound = vec![0.0f32; (step * 5 + long as usize) * 2];
     let from = end.checked_sub(long)?;
@@ -1965,17 +1966,26 @@ mod tests {
         paths.sort();
         let sung = paths.len();
         paths.extend(std::env::var("MOCHY_DJ_SONGS").unwrap_or_default().split('|').filter(|s| !s.is_empty()).map(std::path::PathBuf::from));
-        let songs: Vec<(String, Arc<StreamBuffer>, Heard)> = paths.iter().filter_map(|p| { let b = read(p); let h = listen(b.clone()).and_then(|h| listen_voice(b.clone(), &h))?; Some((p.file_stem()?.to_string_lossy().into_owned(), b, h)) }).collect();
+        let songs: Vec<(String, Arc<StreamBuffer>, Heard)> = paths.iter().filter_map(|p| { let b = read(p); let name = p.file_stem()?.to_string_lossy().into_owned();
+            // hearing them all takes ten minutes, so it's done once
+            let kept = std::env::temp_dir().join(format!("sung-heard-{name}.json"));
+            let h = std::fs::read(&kept).ok().and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| { let h = listen(b.clone()).and_then(|h| listen_voice(b.clone(), &h))?; std::fs::write(&kept, serde_json::to_vec(&h).ok()?).ok()?; Some(h) })?;
+            Some((name, b, h)) }).collect();
         let truth: Vec<Vec<(f64, f64)>> = songs.iter().zip(&paths).map(|((_, b, h), p)| match std::fs::read(p.with_extension("json")) {
             Ok(b) => serde_json::from_value(serde_json::from_slice::<serde_json::Value>(&b).unwrap()["lines"].clone()).unwrap(),
+            // where nobody wrote the lines down, its own hearing of them has to do
+            Err(_) if std::env::var("MOCHY_ONLY").is_ok() => songs.iter().find(|s| p.file_stem().is_some_and(|f| *f.to_string_lossy() == s.0)).map(|s| s.2.lines.iter().map(|l| (l.from, l.to)).collect()).unwrap_or_default(),
             Err(_) => apart(b.clone(), 44_100, 0.0, h.length_ms, || true).unwrap().lines().iter().map(|l| (l.from, l.to)).collect(),
         }).collect();
         for (name, tricks, urge, split) in [("blends", false, None, true), ("whole songs", false, None, false), ("drops", true, None, true), ("next button", false, Some(Urge::Next), false), ("drop button", false, Some(Urge::Drop), false)] {
+            // one kind by itself, and with how many others each song is mixed
+            if std::env::var("MOCHY_ONLY").is_ok_and(|only| only != name) { continue; }
+            let others = std::env::var("MOCHY_OTHERS").ok().and_then(|n| n.parse().ok()).unwrap_or(3);
             let (mut mixes, mut ends, mut starts, mut both, mut waited) = (0, Vec::new(), Vec::new(), 0, 0.0);
             for (i, (_, ours, out)) in songs.iter().enumerate().take(sung) {
                 for (j, (_, theirs, inc)) in songs.iter().enumerate().filter(|(j, _)| *j != i) {
                     // each song into three others, from two places in it
-                    if (j + songs.len() - i) % songs.len() > 3 { continue; }
+                    if (j + songs.len() - i) % songs.len() > others { continue; }
                     for from in [out.ends_ms * 0.35, out.ends_ms * 0.6] {
                         let swap = if urge.is_some() { (from + 1400.0, from + 22_000.0) } else { (from, (from + 40_000.0).min(out.ends_ms - 2000.0)) };
                         let wish = Wish { earliest: if urge.is_some() { from } else { from - 25_000.0 }, swap, parts: true, wild: 0.6, tricks, urge, recent: Vec::new(), apart_from: split.then_some(0.0), likes: Default::default() };
@@ -2000,6 +2010,7 @@ mod tests {
                             if gone(mine(*a).max(0.0)) > 0.7 && gone(mine(*b - 250.0)) < 0.35 && *b - 250.0 > mix.out_start {
                                 let at = (0..400).map(|n| a + (b - a) * f64::from(n) / 400.0).find(|t| *t > mix.out_start && gone(mine(*t)) < 0.5).unwrap_or(*b);
                                 ends.push((b - at) as i32);
+                                println!("  {} into {}: {:?} over {} at {:.1} s, a line {:.1} to {:.1} left at {:.1}, rude {:.2}", songs[i].0, songs[j].0, mix.mv, mix.length, mix.out_start / 1000.0, a / 1000.0, b / 1000.0, at / 1000.0, mix.rude);
                             }
                         }
                         for (a, b) in &truth[j] {
@@ -2291,13 +2302,20 @@ mod tests {
         let end = 9.6 + f64::from(fine.hands.sung_until()) * 0.48;
         assert!(!fine.cut && (17.9..18.35).contains(&end), "{end}");
         assert!(fine.hands.gains(true, (20.05 - 9.6) / 0.48)[split::VOICE] > 0.95, "the next singer is there for the first word");
+        // a sung line leaves a breath of itself behind, and a spoken one nothing
+        let token = PartsSlot::default();
+        let loud = |r: &Over| r.sound.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        let mut fine = fine;
+        fine.lines[0].2.iter_mut().for_each(|l| l.notes = [0.9, 0.3, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let faint = loud(&ring_out(&mix, &fine, &ours, 48_000, 1.0, Arc::downgrade(&token)).unwrap());
+        fine.lines[0].2.iter_mut().for_each(|l| l.notes = [0.28; 12]);
+        assert!(faint > 0.01 && ring_out(&mix, &fine, &ours, 48_000, 1.0, Arc::downgrade(&token)).is_none());
         // nobody breathes, so what has to be cut is rung out
         let (ours, _) = stretch(&[(2.0, 39.0)]);
         let fine = settle(&mix, [&ours, &theirs]).unwrap();
         assert!(fine.cut);
-        let token = PartsSlot::default();
         let ring = ring_out(&mix, &fine, &ours, 48_000, 1.0, Arc::downgrade(&token)).unwrap();
-        assert!(ring.sound.iter().fold(0.0f32, |a, b| a.max(b.abs())) > 0.08 && ring.sound.iter().rev().take(200).all(|v| v.abs() < 0.02));
+        assert!(loud(&ring) > 0.08 && loud(&ring) > faint * 2.0 && ring.sound.iter().rev().take(200).all(|v| v.abs() < 0.02));
     }
 
     #[test]

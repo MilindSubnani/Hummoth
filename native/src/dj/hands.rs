@@ -71,7 +71,7 @@ pub struct Sung {
     pub from: f32,
     pub to: f32,
     pub lead: f32,
-    // nothing but the words says that it isn't one line with the one before
+    // there's no breath between it and the one before
     pub runs_on: bool,
     // how badly its notes sit on the other song's, 0 to 1
     pub sour: f32,
@@ -98,9 +98,9 @@ impl Turn {
         let mut best: Option<(f32, f32, f32, bool)> = None;
         for &out in &outs {
             let rude = through(&ours, out);
-            let breathless = ours.iter().any(|l| l.runs_on && (l.from - out).abs() < b(120.0));
+            let breathless = ours.iter().any(|l| l.runs_on && (-b(120.0)..b(320.0)).contains(&(l.from - out)));
             for &inc in &ins {
-                let late = through(&theirs, inc);
+                let late = through(&theirs, inc) + if theirs.iter().any(|l| l.runs_on && l.from == inc) { 0.2 } else { 0.0 };
                 let left_out: f32 = ours.iter().map(|l| (l.to.min(length) - l.from.max(out)).max(0.0) * l.lead).sum::<f32>() + theirs.iter().map(|l| (l.to.min(inc) - l.from.max(0.0)).max(0.0) * l.lead).sum::<f32>();
                 let mut both = 0.0;
                 for a in &ours {
