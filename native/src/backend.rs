@@ -21,6 +21,7 @@ use mochy_core::youtube::innertube::InnerTube;
 use mochy_core::youtube::models::{ArtistPage, FeedSection, HomePage, MoodSection, NextResult, SearchSuggestions, SongItem, StreamInfo, WatchEndpoint, YTItem};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -151,6 +152,8 @@ pub enum Reply {
     // more songs for autoplay, carrying on the radio that seed started
     More { seed: String, result: Result<NextResult, String> },
     Settings(AppSettings),
+    // a save the window asked for landed, with its number
+    Saved(u64, AppSettings),
     Storage(StorageStats),
     Toast(String),
     // every speaker this computer has, for the device output page
@@ -365,7 +368,7 @@ enum Request {
     RecordListen { song: SongItem, started_ms: i64, listened_ms: i64 },
     CheckpointListen(PendingListen),
     GetSettings,
-    UpdateSettings(AppSettings),
+    UpdateSettings(u64, AppSettings),
     StorageStats,
     ClearCache,
     ExportUserData,
@@ -428,7 +431,16 @@ enum Request {
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+// saves of the settings, numbered, since a slider asks for one with every step and they'd overtake each other
+#[derive(Default)]
+struct Saves {
+    asked: AtomicU64,
+    done: AtomicU64,
+    turn: tokio::sync::Mutex<()>,
+}
+
 pub struct Backend {
+    saves: Arc<Saves>,
     pub(crate) downloads: Arc<Downloads>,
     requests: tokio::sync::mpsc::UnboundedSender<Request>,
     discord: Discord,
@@ -454,6 +466,8 @@ impl Backend {
         let (link_outgoing, link_replies) = mpsc::channel();
         let (mcp_tx, mcp_commands) = mpsc::channel();
         let req_loop = requests.clone();
+        let saves = Arc::new(Saves::default());
+        let saves_loop = saves.clone();
         let profile_dir = profiles::active_data_dir();
         // Read once before the first frame. A standalone build has no installer seed.
         let path = profile_dir.join("Library.json");
@@ -665,6 +679,7 @@ impl Backend {
                         let mood_gate = mood_gate.clone();
                         let mcp_host = mcp_host.clone();
                         let importing = importing.clone();
+                        let saves = saves_loop.clone();
                         let (innertube, lyrics, library, local, link, outgoing, lib_outgoing, link_outgoing, wake) = (
                             innertube.clone(),
                             lyrics.clone(),
@@ -1191,9 +1206,16 @@ impl Backend {
                                     None
                                 }
                                 Request::GetSettings => Some(Reply::Settings(library.get_settings().await)),
-                                Request::UpdateSettings(settings) => {
+                                Request::UpdateSettings(number, settings) => {
+                                    let _turn = saves.turn.lock().await;
+                                    // a newer one holds everything this one does
+                                    if number != saves.asked.load(Ordering::SeqCst) {
+                                        return Ok(None);
+                                    }
                                     let prev = library.get_settings().await;
-                                    let saved = library.update_settings(settings).await?;
+                                    let saved = library.update_settings(settings).await;
+                                    saves.done.store(number, Ordering::SeqCst);
+                                    let saved = saved?;
                                     // a phone this computer steers takes the change too, without holding up the save
                                     let hub = link.clone();
                                     tokio::spawn(async move { hub.follow_settings().await });
@@ -1203,7 +1225,7 @@ impl Backend {
                                         let _ = link_outgoing.send(LinkReply::State(link.state().await));
                                     }
                                     mcp_host.lock().await.sync(crate::mcp::mcp_enabled(&saved)).await;
-                                    Some(Reply::Settings(saved))
+                                    Some(Reply::Saved(number, saved))
                                 }
                                 Request::StorageStats => Some(Reply::Storage(compute_storage(&library, &local).await)),
                                 Request::ClearCache => {
@@ -1751,7 +1773,7 @@ impl Backend {
             })
             .map_err(|e| format!("Couldn't start the background worker ({e})."))?;
         let discord = Discord::start(option_env!("DISCORD_CLIENT_ID").unwrap_or_default().to_string());
-        Ok(Self { downloads, requests, discord, replies, library_replies, link_replies, mcp_commands })
+        Ok(Self { saves, downloads, requests, discord, replies, library_replies, link_replies, mcp_commands })
     }
 
     pub fn home(&self) {
@@ -1975,7 +1997,18 @@ impl Backend {
     }
 
     pub fn update_settings(&self, settings: AppSettings) {
-        let _ = self.requests.send(Request::UpdateSettings(settings));
+        let number = self.saves.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.requests.send(Request::UpdateSettings(number, settings));
+    }
+
+    // whether this answer is older than what the window already shows
+    pub fn outdated(&self, reply: &Reply) -> bool {
+        let asked = self.saves.asked.load(Ordering::SeqCst);
+        match reply {
+            Reply::Saved(number, _) => *number != asked,
+            Reply::Settings(_) => self.saves.done.load(Ordering::SeqCst) != asked,
+            _ => false,
+        }
     }
 
     pub fn storage_stats(&self) {

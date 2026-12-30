@@ -1018,6 +1018,30 @@ mod tests {
     use super::*;
     use crate::backend::StreamMeta;
 
+    // the slider only ever stands where it was put, however late the saves come back
+    #[test]
+    #[ignore = "needs a graphics card, and its own MOCHY_DATA_DIR"]
+    fn the_brave_slider_stays_where_it_was_put() {
+        let gpu = crate::gfx::Gpu::open_headless(&crate::gfx::GpuPrefs::default()).unwrap();
+        let text = crate::gfx::TextSystem::new();
+        let mut renderer = crate::gfx::Renderer::new(&gpu, &text);
+        let mut shell = Shell::new(&gpu, &mut renderer, Arc::new(|| {})).unwrap();
+        let mut wait = |shell: &mut Shell, ms: u64| (0..ms / 16).filter(|_| { std::thread::sleep(Duration::from_millis(16)); let was = shell.dj_brave(); shell.pump(&gpu, &mut renderer); (shell.dj_brave() - was).abs() > 1e-4 }).count();
+        wait(&mut shell, 1500);
+        let (mut jumps, mut lost) = (0, 0);
+        for pull in 0..12 {
+            for step in 0..=20 {
+                shell.dj_be_brave(if pull % 2 == 0 { step } else { 20 - step } as f32 * 0.05);
+                jumps += wait(&mut shell, 16);
+            }
+            let put = if pull % 2 == 0 { 1.0 } else { 0.0 };
+            jumps += wait(&mut shell, 700);
+            lost += usize::from((shell.dj_brave() - put).abs() > 1e-4);
+        }
+        println!("moved by itself {jumps} times, ended in the wrong place {lost} of 12 times");
+        assert_eq!((jumps, lost), (0, 0));
+    }
+
     // a whole set through the real player with real sound going out, songs from files standing in for youtube's
     #[test]
     #[ignore = "needs a sound output, and songs with their paths split by | in MOCHY_DJ_SONGS"]

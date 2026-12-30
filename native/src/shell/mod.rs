@@ -906,7 +906,8 @@ impl Shell {
                     page.loaded = Some(result);
                 }
             }
-            Reply::Settings(s) => {
+            reply @ (Reply::Settings(_) | Reply::Saved(..)) if self.backend.outdated(&reply) => {}
+            Reply::Settings(s) | Reply::Saved(_, s) => {
                 let was_yt = settings_prefs::yt_video_enabled(&self.settings);
                 let was_canvas = settings_prefs::animated_covers_enabled(&self.settings);
                 let was_hq = settings_prefs::canvas_high_quality(&self.settings);
