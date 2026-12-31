@@ -2,6 +2,7 @@
 
 use crate::dj::deck::limit;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -174,6 +175,8 @@ pub struct FxSettings {
     pub room: Room,
     // how far apart left and right are, 0 as the song was made, -1 both the same, 1 twice as far
     pub spread: f32,
+    // how much louder than full it plays, 0 for not at all and 1 for twice as loud a signal
+    pub louder: f32,
 }
 
 // the ui writes settings, and the speaker's callback picks them up the way the equalizer does
@@ -327,6 +330,7 @@ pub struct Effects {
     phase: f64,
     circling: f32,
     spread: f32,
+    louder: Louder,
     // the song as plain stereo, whatever shape the speaker wants it in
     stereo: Vec<f32>,
 }
@@ -337,7 +341,7 @@ unsafe impl Send for Effects {}
 impl Effects {
     pub fn new(rate: u32) -> Self {
         let (mixer, room) = unsafe { (hm_mixer_new(rate as i32), hm_room_new(rate as i32)) };
-        Self { rate: rate as f32, seen: u32::MAX, settings: FxSettings::default(), room_params: Vec::new(), mixer, room, room_left: 0, reverb: ReverbUnit::new(rate as f32), phase: 0.0, circling: 0.0, spread: 0.0, stereo: Vec::with_capacity(16_384) }
+        Self { rate: rate as f32, seen: u32::MAX, settings: FxSettings::default(), room_params: Vec::new(), mixer, room, room_left: 0, reverb: ReverbUnit::new(rate as f32), phase: 0.0, circling: 0.0, spread: 0.0, louder: Louder::new(rate as f32), stereo: Vec::with_capacity(16_384) }
     }
 
     fn refresh(&mut self, control: &FxControl) {
@@ -392,6 +396,7 @@ impl Effects {
             unsafe { hm_room_process(self.room, self.stereo.as_mut_ptr(), frames as i32) };
             changed = true;
         }
+        changed |= self.louder.process(1.0 + self.settings.louder.clamp(0.0, 1.0), &mut self.stereo);
         if !changed {
             return;
         }
@@ -435,6 +440,82 @@ impl Effects {
             frame[0] += (frame[0] * left - frame[0]) * self.circling;
             frame[1] += (frame[1] * right - frame[1]) * self.circling;
             self.phase = (self.phase + turn) % std::f64::consts::TAU;
+        }
+        true
+    }
+}
+
+// how far ahead it looks for a peak, and the loudest it lets through
+const AHEAD_SECS: f32 = 0.005;
+const CEILING: f32 = 0.97;
+
+// louder than full without a crackle: it sees every peak coming and has eased the sound down by the time it's there, both sides alike so nothing moves
+struct Louder {
+    gain: f32,
+    // how much of the sound goes through it, so it comes and goes without a click
+    on: f32,
+    ahead: usize,
+    rate: f32,
+    held: VecDeque<[f32; 2]>,
+    // the least each coming moment allows, least first
+    least: VecDeque<(u64, f32)>,
+    // what was allowed over the last moments, and their sum, which is the slope down to a peak
+    eased: VecDeque<f32>,
+    sum: f64,
+    let_go: f32,
+    n: u64,
+}
+
+impl Louder {
+    fn new(rate: f32) -> Self {
+        let ahead = (rate * AHEAD_SECS) as usize;
+        let room = ahead + 2;
+        let mut new = Self { gain: 1.0, on: 0.0, ahead, rate, held: VecDeque::with_capacity(room), least: VecDeque::with_capacity(room), eased: VecDeque::with_capacity(room), sum: 0.0, let_go: 1.0, n: 0 };
+        new.rest();
+        new
+    }
+
+    fn rest(&mut self) {
+        self.held.clear();
+        self.held.resize(self.ahead, [0.0; 2]);
+        self.least.clear();
+        self.eased.clear();
+        self.eased.resize(self.ahead + 1, 1.0);
+        (self.sum, self.let_go, self.n) = ((self.ahead + 1) as f64, 1.0, 0);
+    }
+
+    fn process(&mut self, to: f32, stereo: &mut [f32]) -> bool {
+        if to <= 1.0 && self.on == 0.0 {
+            return false;
+        }
+        let (step, back) = (1.0 / (self.rate * 0.04), 1.0 - (-1.0 / (self.rate * 0.16)).exp());
+        for frame in stereo.chunks_exact_mut(2) {
+            self.gain += (to - self.gain).clamp(-step, step);
+            let wanted = if to > 1.0 || self.gain > 1.0 { 1.0 } else { 0.0 };
+            self.on = (self.on + (wanted - self.on).clamp(-step, step)).clamp(0.0, 1.0);
+            let loud = [frame[0] * self.gain, frame[1] * self.gain];
+            let allowed = (CEILING / loud[0].abs().max(loud[1].abs()).max(1e-6)).min(1.0);
+            while self.least.back().is_some_and(|l| l.1 >= allowed) {
+                self.least.pop_back();
+            }
+            self.least.push_back((self.n, allowed));
+            while self.least.front().is_some_and(|l| l.0 + self.ahead as u64 + 1 <= self.n) {
+                self.least.pop_front();
+            }
+            let least = self.least.front().map_or(1.0, |l| l.1);
+            self.let_go = if least < self.let_go { least } else { self.let_go + (least - self.let_go) * back };
+            self.sum += f64::from(self.let_go) - f64::from(self.eased.pop_front().unwrap_or(1.0));
+            self.eased.push_back(self.let_go);
+            self.held.push_back(loud);
+            let out = self.held.pop_front().unwrap_or_default();
+            let down = (self.sum / (self.ahead + 1) as f64) as f32;
+            for side in 0..2 {
+                frame[side] += ((out[side] * down).clamp(-1.0, 1.0) - frame[side]) * self.on;
+            }
+            self.n += 1;
+        }
+        if self.on == 0.0 {
+            self.rest();
         }
         true
     }
@@ -502,6 +583,31 @@ mod tests {
         let out = run(settings, &song, 2);
         let level = |side: usize| out[48_000..].chunks(2).map(|f| f[side] * f[side]).sum::<f32>();
         assert!(level(0) > level(1) * 1.5, "{} {}", level(0), level(1));
+    }
+
+    #[test]
+    fn louder_than_full_stays_clean() {
+        // hits near full over something quiet, as in a loud song
+        let song: Vec<f32> = (0..48_000 * 4).flat_map(|i| {
+            let t = i as f32 / 48_000.0;
+            let hit = 0.75 * (-(t % 0.5) * 18.0).exp() * (std::f32::consts::TAU * 70.0 * (t % 0.5)).sin();
+            let v = 0.22 * (std::f32::consts::TAU * 440.0 * t).sin() + hit;
+            [v, v * 0.8]
+        }).collect();
+        let out = run(FxSettings { louder: 1.0, ..FxSettings::default() }, &song, 2);
+        let rms = |s: &[f32]| (s[48_000..].iter().map(|v| v * v).sum::<f32>() / (s.len() - 48_000) as f32).sqrt();
+        let peak = out.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak <= CEILING + 1e-3, "{peak}");
+        assert!(rms(&out) > rms(&song) * 1.45, "{} against {}", rms(&out), rms(&song));
+        // next to nothing of it is new sound: each side follows the song with only its loudness moved, slowly
+        let late = (48_000.0 * AHEAD_SECS) as usize;
+        let gains: Vec<f32> = (48_000..48_000 * 3).filter(|i| song[(i - late) * 2].abs() > 0.05).map(|i| out[i * 2] / song[(i - late) * 2]).collect();
+        assert!(gains.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.05).count() < gains.len() / 200, "its loudness jumps");
+        // a quiet song is exactly twice as loud, and one left alone is untouched
+        let quiet: Vec<f32> = song.iter().map(|v| v * 0.3).collect();
+        let twice = run(FxSettings { louder: 1.0, ..FxSettings::default() }, &quiet, 2);
+        assert!((48_000..96_000).all(|i| (twice[i * 2] - quiet[(i - late) * 2] * 2.0).abs() < 1e-4));
+        assert_eq!(run(FxSettings::default(), &song, 2), song);
     }
 
     #[test]

@@ -26,7 +26,7 @@ const DANGER: Color = Color::hex(0xff8a80);
 
 type Group = (&'static str, &'static [(Category, &'static str)]);
 const GROUPS: [Group; 4] = [
-    ("Listening", &[(Category::AudioLab, "Equaliser, 8D, mixer, headphones"), (Category::Playback, "Autoplay, crossfade, skipping"), (Category::Local, "Folders to watch")]),
+    ("Listening", &[(Category::AudioLab, "Sound strings, equaliser, headphones"), (Category::Playback, "Autoplay, crossfade, skipping"), (Category::Local, "Folders to watch")]),
     ("How it looks", &[(Category::NowPlaying, "Player style, lyrics, videos"), (Category::Appearance, "Colours, motion, font, language"), (Category::Easier, "Text size, motion, keyboard, reading aloud"), (Category::Behavior, "Suggestions, language")]),
     ("You and your devices", &[(Category::Profiles, "Who's listening, passcodes"), (Category::Devices, "Your phone and PC together"), (Category::Integrations, "Discord, Last.fm, AI control"), (Category::Modules, "Add-ons from other people"), (Category::Data, "Internet used, saver, kept songs"), (Category::Storage, "Space, backups, moving house")]),
     ("The rest", &[(Category::Advanced, "Sources, updates, starting over"), (Category::Report, "Save a file that says what happened"), (Category::Experimental, "Unfinished things")]),

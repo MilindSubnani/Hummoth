@@ -15,8 +15,8 @@ use mochy_core::library::AppSettings;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const COUNT: usize = 10;
-// each from -1 to 1 with 0 leaving the song as it is, and echo from 0
+const COUNT: usize = 11;
+// each from -1 to 1 with 0 leaving the song as it is, and echo and the extra volume from 0
 type Pulled = [f32; COUNT];
 const BASS: usize = 0;
 const MIDDLE: usize = 1;
@@ -28,6 +28,7 @@ const PITCH: usize = 6;
 const SPEED: usize = 7;
 const WIDTH: usize = 8;
 const ECHO: usize = 9;
+const LOUDER: usize = 10;
 
 struct Kind {
     name: &'static str,
@@ -54,8 +55,9 @@ const KINDS: [Kind; COUNT] = [
     kind("Speed", "Faster or slower, at the same pitch", 3.0, 16.0, 0.05),
     kind("Width", "Close to you, or wide around you", 2.0, 8.0, 0.05),
     kind("Echo", "From dry to a big hall", 5.0, 7.0, 0.05),
+    kind("Extra volume", "Louder than full, and still clean. Go easy on your ears", 3.0, 15.0, 0.05),
 ];
-const GROUPS: [(&str, std::ops::Range<usize>); 4] = [("Tone", 0..3), ("Parts", 3..6), ("Song", 6..8), ("Space", 8..10)];
+const GROUPS: [(&str, std::ops::Range<usize>); 5] = [("Volume", 10..11), ("Tone", 0..3), ("Parts", 3..6), ("Song", 6..8), ("Space", 8..10)];
 // db at the end of a string
 const REACH_DB: f32 = 12.0;
 
@@ -76,7 +78,7 @@ pub(super) fn read(settings: &AppSettings) -> Pulled {
     let mut all: Pulled = std::array::from_fn(|i| kept.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-1.0, 1.0));
     // speed is the one the player's menu has always had
     all[SPEED] = pref_f32(settings, &["playback", "speed"], 1.0).clamp(0.5, 2.0).log2();
-    all[ECHO] = all[ECHO].max(0.0);
+    (all[ECHO], all[LOUDER]) = (all[ECHO].max(0.0), all[LOUDER].max(0.0));
     all
 }
 
@@ -123,7 +125,7 @@ fn only(mut eq: EqSettings, tone: usize) -> EqSettings {
 }
 
 fn fx(mut fx: FxSettings, all: &Pulled) -> FxSettings {
-    fx.spread = all[WIDTH];
+    (fx.spread, fx.louder) = (all[WIDTH], all[LOUDER]);
     let e = all[ECHO];
     if e > 0.0 {
         fx.reverb = Reverb { enabled: true, preset: "custom".into(), mix: 0.12 + 0.48 * e, room_size: 0.5 + 0.43 * e, damping: 0.35, wet: 0.62, width: 1.0, pre_delay_ms: 10.0 + 25.0 * e, low_cut_hz: 180.0 };
@@ -185,8 +187,8 @@ impl Shell {
     }
 
     pub fn open_strings_sample(&mut self) {
-        write(&mut self.settings, &[0.5, 0.0, 0.25, 0.3, 0.0, -0.4, 0.0, 0.1375, 0.35, 0.2]);
-        self.strings.moving = [0.8, 0.5, 0.6, 0.7, 0.9, 0.5, 0.4, 0.5, 0.4, 0.5];
+        write(&mut self.settings, &[0.5, 0.0, 0.25, 0.3, 0.0, -0.4, 0.0, 0.1375, 0.35, 0.2, 0.3]);
+        self.strings.moving = [0.8, 0.5, 0.6, 0.7, 0.9, 0.5, 0.4, 0.5, 0.4, 0.5, 0.6];
     }
 }
 
@@ -204,6 +206,7 @@ fn said(i: usize, all: &Pulled) -> String {
         SPEED => format!("{}×", speed(all)),
         PITCH => format!("{:+.0}", semitones(all)).replace("+0", "0").replace("-0", "0"),
         ECHO => format!("{:.0}%", v * 100.0),
+        LOUDER => format!("{:.0}%", 100.0 + v * 100.0),
         i if i <= TREBLE => format!("{:+.0}", v * REACH_DB).replace("+0", "0").replace("-0", "0"),
         VOICE | DRUMS | MUSIC if v <= -0.999 => tr_str("Off").to_string(),
         _ => format!("{:+.0}%", v * 100.0).replace("+0%", "0%").replace("-0%", "0%"),
@@ -217,14 +220,16 @@ fn moved(shell: &Shell) -> Pulled {
     }
     let [low, mid, high, all] = shell.player.theme_audio();
     let [voice, drums, bass, rest] = shell.player.touch().loud();
-    [low, mid, high * 1.6, voice, drums, bass.max(rest), all * 0.7, all * 0.7, all * 0.6, all * 0.6].map(|v| v.clamp(0.0, 1.0))
+    [low, mid, high * 1.6, voice, drums, bass.max(rest), all * 0.7, all * 0.7, all * 0.6, all * 0.6, all * 0.9].map(|v| v.clamp(0.0, 1.0))
 }
 
 pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, back: crate::ui::Id) -> El<'a> {
     let mut all = read(&shell.settings);
     let was = all;
     shell.strings.seen = Some(Instant::now());
-    shell.strings.alone = (0..COUNT).find(|i| ui.dragging(id_at("string-name", *i)));
+    // a mouse holds one from the moment it's down, and a finger once it has rested, so the page can still be scrolled by a name
+    let was_held = shell.strings.alone.filter(|_| ui.input.touching);
+    shell.strings.alone = (0..COUNT).find(|i| { let name = id_at("string-name", *i); ui.dragging(name) || ui.context_clicked(name) || was_held == Some(*i) });
     let still = !animations_enabled(&shell.settings);
     let to = moved(shell);
     let ease = 1.0 - (-ui.dt() * 14.0).exp();
@@ -267,7 +272,7 @@ pub(super) fn page<'a>(shell: &mut Shell, ui: &mut Ui, back: crate::ui::Id) -> E
 fn string<'a>(shell: &mut Shell, ui: &mut Ui, i: usize, all: &mut Pulled, still: bool) -> El<'a> {
     let k = &KINDS[i];
     let (me, name) = (id_at("string", i), id_at("string-name", i));
-    let least = if i == ECHO { 0.0 } else { -1.0 };
+    let least = if i >= ECHO { 0.0 } else { -1.0 };
     let (_, pulled) = slider(ui, me, all[i], least, 1.0, if i == SPEED { 0.0 } else { k.step });
     if let Some(v) = pulled {
         // the middle holds on a little, so the song's own sound is easy to find again
@@ -341,7 +346,7 @@ mod tests {
         let at = |eq: &EqSettings, hz| crate::audio::eq::curve_db(eq, hz, 48_000.0);
         assert!(at(&eq, 40.0) - at(&eq, 900.0) > 4.5 && at(&eq, 900.0) - at(&eq, 12_000.0) > 4.5);
         assert!([30.0, 100.0, 1000.0, 10_000.0].iter().all(|hz| at(&eq, *hz) < 0.3));
-        assert!(fx(FxSettings::default(), &back).reverb.enabled);
+        assert!(fx(FxSettings::default(), &back).reverb.enabled && said(LOUDER, &back) == "100%");
         // one alone is far louder than the others
         for (tone, own) in [(BASS, 60.0), (MIDDLE, 1000.0), (TREBLE, 11_000.0)] {
             let eq = only(build_eq_settings(&AppSettings::default()), tone);

@@ -118,7 +118,7 @@ pub(crate) struct SearchEntry {
 }
 
 pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
-    SearchEntry { title: "Sound strings", keywords: "bass treble middle voice vocals drums music pitch speed tempo width echo sound tone", cat: Category::AudioLab, sub: Some("strings") },
+    SearchEntry { title: "Sound strings", keywords: "extra volume louder boost bass treble middle voice vocals drums music pitch speed tempo width echo sound tone", cat: Category::AudioLab, sub: Some("strings") },
     SearchEntry { title: "Equalizer", keywords: "eq bands presets preamp", cat: Category::AudioLab, sub: Some("eq") },
     SearchEntry { title: "Reverb & 8D", keywords: "effects fx hall room echo circle", cat: Category::AudioLab, sub: Some("fx") },
     SearchEntry { title: "3D sound", keywords: "spatial surround room vocals drums headphones", cat: Category::AudioLab, sub: Some("room") },
