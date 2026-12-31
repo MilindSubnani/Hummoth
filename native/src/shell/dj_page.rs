@@ -310,10 +310,14 @@ struct Pair {
 
 // how much of the voice, drums, bass and the rest belongs to the next song at a beat of the hand-over
 fn gone_over(m: &Mix, beat: f32) -> [f32; 4] {
-    match &m.hands {
+    let mut parts = match &m.hands {
         Some(hands) => hands.gains(true, beat),
         None => [smooth((beat - m.swap) / (m.length * 0.3).max(1.0) + 0.5); 4],
-    }
+    };
+    // the voice has gone over once this song's singer is out of the way and the next one can be heard
+    let [ours, theirs] = m.singers(beat);
+    parts[VOICE] = theirs.min(1.0 - ours).clamp(0.0, 1.0);
+    parts
 }
 
 fn pair(shell: &Shell) -> Option<Pair> {
@@ -322,15 +326,18 @@ fn pair(shell: &Shell) -> Option<Pair> {
     let mixing = shell.player.mixing();
     let queued = |at: usize| shell.queue.get(shell.index + at).cloned();
     let saying = |parts: &[f32; 4]| {
-        // the part that's changing hands right now, in the order they usually go
-        let names = [(DRUMS, "Drums"), (BASS, "Bass"), (REST, "Music"), (VOICE, "Voice")];
+        // the part that's changing hands right now, the quickest of them first or it would never be named
+        let names = [(VOICE, "Voice"), (DRUMS, "Drums"), (BASS, "Bass"), (REST, "Music")];
         let name = names.into_iter().find(|(p, _)| (0.02..0.98).contains(&parts[*p])).map_or("Mixing", |n| n.1);
         crate::i18n::tr_str(name).to_string()
     };
+    // what's heard and not what was planned, since songs that weren't taken apart in time go over another way
+    let on_air = shell.player.on_air();
     if let Some(next) = shell.dj.next.as_ref() {
         let right = shell.queue.iter().find(|s| s.id == next.id).cloned();
         if mixing {
-            let parts = gone_over(&next.mix, ((position - next.mix.out_start) / next.mix.out_beat) as f32);
+            let m = on_air.as_ref().unwrap_or(&next.mix);
+            let parts = gone_over(m, ((position - m.out_start) / m.out_beat) as f32);
             return Some(Pair { left: current, right, when: saying(&parts), parts });
         }
         let left = ((next.mix.out_start - position) / 1000.0).max(0.0) as u32;
@@ -338,6 +345,7 @@ fn pair(shell: &Shell) -> Option<Pair> {
     }
     // past the swap the next song is the one that's on, while the last of the old one still rings
     if let (true, Some((m, _)), [.., was, _]) = (mixing, shell.dj.last_mix.as_ref(), &shell.dj.set[..]) {
+        let m = on_air.as_ref().unwrap_or(m);
         let parts = gone_over(m, m.swap + ((position - m.in_cue) / m.in_beat) as f32);
         return Some(Pair { left: was.clone(), right: Some(current), when: saying(&parts), parts });
     }
@@ -751,7 +759,7 @@ pub(super) fn how(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
         ("mashups", "Mashups", "One song's singer over another song's music", shell.dj_may("mashups")),
         ("builds", "Build-ups and drops", "Made from the song that's playing", shell.dj_may("builds")),
         ("surprises", "A surprise now and then", "An old favourite or a sudden change", shell.dj_may("surprises")),
-        ("extras", "Slip in bits of other songs", "A line from the next song, before it arrives.", shell.dj_extras()),
+        ("extras", "Drums from other songs", "A little extra rhythm around a change.", shell.dj_extras()),
         ("room", "Feel the room", "Uses the microphone for loudness only. Nothing is kept or sent.", shell.dj_feels()),
         ("keepOrder", "Keep my order", "Plays your songs in the order you made.", shell.dj_keeps_order()),
     ];
@@ -805,11 +813,27 @@ pub(super) fn how(shell: &mut Shell, ui: &mut Ui, scene: &mut Scene, text_system
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dj::hands::{Hands, Turn};
+    use crate::dj::moves::Move;
 
     #[test]
     fn every_night_to_start_from_can_be_told_apart() {
         let all: Vec<Vec<f32>> = (0..SHAPES.len()).map(shape).collect();
         assert!(all[0].is_empty() && all[1..].iter().all(|n| n.len() == plan::NIGHT.len() && n.iter().all(|v| (0.0..=1.0).contains(v))));
         assert!(all[1].iter().zip(&all[2]).any(|(a, b)| (a - b).abs() > 0.2));
+    }
+
+    // the voice's strand says who is singing: the one before until they're done, and then the next
+    #[test]
+    fn the_voice_strand_follows_the_singer() {
+        let whole = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: 0.0, out_beat: 500.0, in_cue: 8000.0, in_beat: 500.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: Some((9.0, 9.5)), sung: Default::default() };
+        // the next one has a bar of nothing but music first, so their voice is let in from the start and still isn't there
+        let hands = Some(Hands::locked(16.0, 8.0, Turn { leaves: (10.0, 10.5), comes: (0.0, 0.05), cost: 0.0, cut: false }));
+        let drop = Mix { mv: Move::DropCut, length: 8.0, swap: 8.0, hush: None, carry: 2.0, spare: Some((0.0, 10.0)), ..whole.clone() };
+        for (m, last) in [(whole.clone(), 9.0), (Mix { hands, hush: None, ..whole }, 10.0), (drop, 9.9)] {
+            let voice = |beat: f32| gone_over(&m, beat)[VOICE];
+            assert!((0..(last * 10.0) as usize - 6).all(|n| voice(n as f32 / 10.0) < 0.35), "{:?} says the next one sings already", m.mv);
+            assert!(voice(m.length + m.carry + 1.0) > 0.9);
+        }
     }
 }

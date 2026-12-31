@@ -385,7 +385,7 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     if ui.clicked(id("alab-back")) {
         shell.settings_ui.audio_lab_sub = None;
     }
-    for (open, sub) in [("alab-open-eq", "eq"), ("alab-open-fx", "fx"), ("alab-open-room", "room"), ("alab-open-mixer", "mixer"), ("alab-open-headphones", "headphones")] {
+    for (open, sub) in [("alab-open-strings", "strings"), ("alab-open-eq", "eq"), ("alab-open-fx", "fx"), ("alab-open-room", "room"), ("alab-open-mixer", "mixer"), ("alab-open-headphones", "headphones")] {
         if ui.clicked(id(open)) {
             shell.settings_ui.audio_lab_sub = Some(sub);
         }
@@ -398,6 +398,7 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
     }
 
     match shell.settings_ui.audio_lab_sub {
+        Some("strings") => super::strings::page(shell, ui, id("alab-back")),
         Some("eq") => render_equalizer(shell, ui, dirty),
         Some("quality") => render_audio_quality(shell, ui, dirty),
         Some("transition") => render_transition_page(shell, ui, dirty),
@@ -440,7 +441,9 @@ fn render_audio_lab<'a>(shell: &mut Shell, ui: &mut Ui, dirty: &mut bool) -> El<
             }
             let switch = toggle_switch(ui, even, shell.settings.normalize_volume);
             list.push(list_row(ui, even, Some("volume"), "Even out songs", Some(crate::i18n::tr_str("Quiet and loud songs play at the same level.").into()), Some(switch)));
-            col().w_full().child(page_title("Sound")).child(rows(shell.phone, list))
+            // the simple way first, and everything finer under it
+            let strings = list_row(ui, id("alab-open-strings"), Some("music"), "Sound strings", Some(crate::i18n::tr_str("Bass, voice, drums, pitch and more, one string each").into()), None);
+            col().w_full().child(page_title("Sound")).child(strings).child(heading("Advanced").margin(26.0, 0.0, 6.0, 0.0)).child(rows(shell.phone, list))
         }
     }
 }

@@ -70,6 +70,7 @@ enum Act {
     Output,
     InMyPlaylists,
     Equalizer,
+    Strings,
     StreamInfo,
     Rewind,
     Forward,
@@ -374,6 +375,7 @@ fn layout(shell: &Shell, target: &Target) -> (Vec<Item>, Vec<Vec<Item>>) {
                 }
                 groups.push(vec![Item(Act::SharePicture, "share", "Share as a picture")]);
                 let mut defaults = vec![
+                    Item(Act::Strings, "equaliser", "Sound strings"),
                     Item(Act::KeepBit, "gem", "Keep the best bit"),
                     Item(Act::Repeat, "repeat", "Repeat"),
                     Item(Act::Translation, "lyrics", "Translate lyrics"),
@@ -386,7 +388,7 @@ fn layout(shell: &Shell, target: &Target) -> (Vec<Item>, Vec<Vec<Item>>) {
                     Item(Act::Dj, "dj", "Hummoth DJ"),
                 ];
                 if shell.steer.is_none() {
-                    defaults.insert(2, Item(Act::Speed, "speed", "Playback speed"));
+                    defaults.insert(3, Item(Act::Speed, "speed", "Playback speed"));
                 }
                 let extra = defaults.into_iter().filter(|item| !themed.iter().any(|theme| theme.0 == item.0)).collect();
                 if !themed.is_empty() {
@@ -569,6 +571,7 @@ fn action_clicks(shell: &mut Shell, ui: &Ui, target: Target) {
     }
     shell.sheet.open = false;
     match (act, &target) {
+        (Act::Strings, _) => shell.open_settings(Some("audiolab"), Some("strings")),
         (Act::Equalizer, _) => shell.open_settings(Some("audiolab"), Some("eq")),
         (Act::ThemeSettings, _) => {
             let page = shell.theme.player_menu().find_map(|entry| entry["page"].as_str()).map(str::to_owned);
@@ -1127,9 +1130,9 @@ fn playback_option_clicks(shell: &mut Shell, ui: &Ui) {
 }
 
 fn set_speed(shell: &mut Shell, rate: f32) {
-    shell.player.set_playback_rate(rate);
     set_pref(&mut shell.settings, &["playback", "speed"], json!(rate));
     shell.backend.update_settings(shell.settings.clone());
+    shell.give_strings(false);
 }
 
 fn playback_options<'a>(shell: &mut Shell, ui: &mut Ui, page: Page) -> (Vec<El<'a>>, f32) {
@@ -1153,7 +1156,7 @@ fn playback_options<'a>(shell: &mut Shell, ui: &mut Ui, page: Page) -> (Vec<El<'
             for (i, (rate, label)) in RATES.into_iter().enumerate() {
                 options = options.child(word_button(ui, id_at("speed-menu-choice", i), label, shell.player.playback_rate() == rate));
             }
-            ("Playback speed", "Changing the speed changes the pitch too.")
+            ("Playback speed", "The pitch stays as it is.")
         }
         _ => {
             let translated = shell.translated_lyrics.as_ref();

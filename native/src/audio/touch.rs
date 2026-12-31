@@ -23,14 +23,18 @@ pub(crate) struct Touch {
     spin: AtomicU32,
     echo: AtomicU32,
     beat_secs: AtomicU32,
-    // how loud each part is right now, and the beat, for the picture
+    // the voice, drums, bass and music as loud as the person likes them, and the only ones heard while they want to know what one is
+    levels: [AtomicU32; 4],
+    alone: AtomicU32,
+    // how much of each part comes through right now, how loud it is, and the beat, for the picture
     heard: AtomicU32,
+    loud: AtomicU32,
     beat: AtomicU32,
 }
 
 impl Default for Touch {
     fn default() -> Self {
-        Self { on: AtomicBool::new(false), parts: AtomicU32::new(0b1111), singer: bits(1.0), hold: AtomicBool::new(false), spin: bits(0.0), echo: bits(0.0), beat_secs: bits(0.5), heard: AtomicU32::new(u32::MAX), beat: bits(-1.0) }
+        Self { on: AtomicBool::new(false), parts: AtomicU32::new(0b1111), singer: bits(1.0), hold: AtomicBool::new(false), spin: bits(0.0), echo: bits(0.0), beat_secs: bits(0.5), levels: std::array::from_fn(|_| bits(1.0)), alone: AtomicU32::new(0b1111), heard: AtomicU32::new(u32::MAX), loud: AtomicU32::new(0), beat: bits(-1.0) }
     }
 }
 
@@ -56,11 +60,16 @@ impl Touch {
     pub fn turn(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
         if !on {
-            self.want([true; 4]);
-            self.sing(1.0);
-            self.hand(None);
-            self.ring(0.0);
+            self.rest();
         }
+    }
+
+    // nobody sings or plays along
+    pub fn rest(&self) {
+        self.want([true; 4]);
+        self.sing(1.0);
+        self.hand(None);
+        self.ring(0.0);
     }
 
     // the voice, drums, bass and music, each heard or not from the next beat on
@@ -71,6 +80,22 @@ impl Touch {
     // how much of the singer stays, 0 to 1
     pub fn sing(&self, much: f32) {
         write(&self.singer, much.clamp(0.0, 1.0));
+    }
+
+    // each part's own loudness, 1 being as it was made, and which ones may be heard at all
+    pub fn level(&self, parts: [f32; 4], alone: [bool; 4]) {
+        self.levels.iter().zip(parts).for_each(|(l, v)| write(l, v.clamp(0.0, 2.0)));
+        self.alone.store(alone.iter().enumerate().map(|(i, on)| u32::from(*on) << i).sum(), Ordering::Relaxed);
+    }
+
+    fn liked(&self) -> [f32; 4] {
+        let alone = self.alone.load(Ordering::Relaxed);
+        std::array::from_fn(|p| if alone >> p & 1 == 1 { read(&self.levels[p]) } else { 0.0 })
+    }
+
+    // how loud the voice, drums, bass and music are in the song itself, nothing while they aren't known
+    pub fn loud(&self) -> [f32; 4] {
+        self.loud.load(Ordering::Relaxed).to_le_bytes().map(|v| f32::from(v) / 255.0)
     }
 
     // a hand on the record and how fast it's turning it, 1 being the song's own speed
@@ -98,8 +123,8 @@ impl Touch {
 
     // each part's gain once it has settled, for a mix that has to be made ahead
     pub fn gains(&self) -> [f32; 4] {
-        let parts = self.parts.load(Ordering::Relaxed);
-        std::array::from_fn(|p| if parts >> p & 1 == 1 { if p == 0 { read(&self.singer) } else { 1.0 } } else { 0.0 })
+        let (parts, liked) = (self.parts.load(Ordering::Relaxed), self.liked());
+        std::array::from_fn(|p| if parts >> p & 1 == 1 { liked[p] * if p == 0 { read(&self.singer) } else { 1.0 } } else { 0.0 })
     }
 }
 
@@ -119,6 +144,8 @@ pub(crate) struct Hands {
     gains: [f32; 4],
     to: [f32; 4],
     singer: f32,
+    liked: [f32; 4],
+    loud: [f32; 4],
     // the hand's own place in the song, how fast it goes, and how much of it is heard
     place: f64,
     speed: f32,
@@ -152,6 +179,8 @@ impl Hands {
             gains: [1.0; 4],
             to: [1.0; 4],
             singer: 1.0,
+            liked: [1.0; 4],
+            loud: [0.0; 4],
             place: 0.0,
             speed: 0.0,
             held: 0.0,
@@ -184,6 +213,7 @@ impl Hands {
         }
         if !self.active {
             touch.heard.store(u32::MAX, Ordering::Relaxed);
+            touch.loud.store(0, Ordering::Relaxed);
             return None;
         }
         Some((self.rate * REACH_SECS) as usize)
@@ -239,6 +269,11 @@ impl Hands {
         (top, under, known)
     }
 
+    // how much of each part comes through, with everything that has a say in it
+    fn through(&self) -> [f32; 4] {
+        std::array::from_fn(|p| self.gains[p] * self.liked[p] * if p == 0 { self.singer } else { 1.0 })
+    }
+
     // one frame of the song at this place, with everything the hands do to it
     pub fn frame(&mut self, touch: &Touch, place: f64, pace: f32) -> [f32; 2] {
         let ([quick, hand, slow], step) = (self.ease, self.step);
@@ -272,7 +307,17 @@ impl Hands {
         for p in 0..4 {
             self.gains[p] = glide(self.gains[p], self.to[p], quick);
         }
-        let gains = [self.gains[0] * self.singer, self.gains[1], self.gains[2], self.gains[3]];
+        let liked = touch.liked();
+        for p in 0..4 {
+            self.liked[p] = glide(self.liked[p], liked[p], hand);
+        }
+        let gains = self.through();
+        if f[8] > 0.5 && f[8] < 1.5 {
+            let parts = [f[2] + f[3], f[4] + f[5], f[6] + f[7], f[0] + f[1] - (2..8).map(|c| f[c]).sum::<f32>()];
+            for p in 0..4 {
+                self.loud[p] = parts[p].abs().max(self.loud[p] * slow);
+            }
+        }
         let (mut top, under, known) = Self::apart(&f, gains, &mut self.low, step);
         if self.held > 0.001 {
             let q = self.at(self.place);
@@ -307,8 +352,10 @@ impl Hands {
     // tells the screen what's heard
     pub fn tell(&self, touch: &Touch, place: f64) {
         let f = self.at(place);
-        let done = if f[8] > 1.5 { touch.gains() } else { [self.gains[0] * self.singer, self.gains[1], self.gains[2], self.gains[3]] };
+        let done = if f[8] > 1.5 { touch.gains() } else { self.through() };
         touch.heard.store(u32::from_le_bytes(done.map(|g| (g.clamp(0.0, 1.0) * 255.0) as u8)), Ordering::Relaxed);
+        let known = f[8] > 0.5 && f[8] < 1.5;
+        touch.loud.store(u32::from_le_bytes(self.loud.map(|l| if known { (l.sqrt().min(1.0) * 255.0) as u8 } else { 0 })), Ordering::Relaxed);
         write(&touch.beat, f[9]);
     }
 }

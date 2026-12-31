@@ -66,6 +66,8 @@ pub struct Mix {
     pub spare: Option<(f32, f32)>,
     // what the singing loses by it, 0 for nothing at all
     pub rude: f32,
+    // when whole songs are blended and both sing, the beat this song's singer is out of the way by and the one the next one's is let in on
+    pub hush: Option<(f32, f32)>,
     // the lines around it in this song and the next, in milliseconds of each
     pub sung: [Vec<Line>; 2],
 }
@@ -87,7 +89,38 @@ impl Mix {
     // the same hand-over for songs that couldn't be taken apart in time
     pub fn whole(&self) -> Self {
         // the voices were going to be kept apart by their parts, so now it's done by stepping one back
-        Self { part: if self.hands.is_some() { 0.6 } else { self.part }, hands: None, carry: 0.0, spare: None, ride: Vec::new(), ..self.clone() }
+        Self { part: if self.hands.is_some() { 0.6 } else { self.part }, hands: None, carry: 0.0, spare: None, ride: Vec::new(), hush: None, ..self.clone() }.hushed()
+    }
+
+    // finds when that has to be from the lines both sing
+    fn hushed(mut self) -> Self {
+        self.hush = None;
+        if self.hands.is_some() || self.mv.drops() {
+            return self;
+        }
+        let lead = |all: Vec<Sung>| all.into_iter().filter(|l| l.lead > 0.45).collect::<Vec<_>>();
+        let [ours, theirs] = sung(&self, &self.sung, None).map(lead);
+        let beats = || (0..=self.length as usize).map(|b| b as f32);
+        let sings = |all: &[Sung], b: f32| all.iter().any(|l| l.from < b + 1.0 && l.to > b);
+        let meet = beats().any(|b| sings(&ours, b) && sings(&theirs, b) && clarity(&self.knobs(false, b)) * clarity(&self.knobs(true, b)) > 0.08);
+        let gone = beats().find(|b| clarity(&self.knobs(false, *b)) < 0.4).unwrap_or(self.length);
+        // the same choice as for songs in parts: the line that's on is finished and the next singer waits for one of their own
+        let turn = Turn::between(&ours, &theirs, gone, 0.0, self.out_beat as f32);
+        self.hush = meet.then_some((turn.leaves.1, turn.comes.1));
+        self
+    }
+
+    // how much of each singer is heard at a beat, this song's and the next one's
+    pub fn singers(&self, beat: f32) -> [f32; 2] {
+        if let Some(h) = &self.hands {
+            return [h.gains(false, beat)[super::split::VOICE], h.gains(true, beat)[super::split::VOICE]];
+        }
+        let after = f32::from(u8::from(beat >= self.length));
+        match self.spare {
+            Some((_, until)) => [f32::from(u8::from(beat < until)), after],
+            None if self.mv.drops() => [1.0 - after, after],
+            None => [clarity(&self.knobs(false, beat)), clarity(&self.knobs(true, beat))],
+        }
     }
 
     pub fn knobs(&self, incoming: bool, beat: f32) -> Knobs {
@@ -106,6 +139,12 @@ impl Mix {
         }
         let mut k = self.mv.knobs(incoming, beat, self.length, self.swap, self.quick);
         Move::part_voices(incoming, beat, self.length, self.swap, self.part, &mut k);
+        if let Some((leaves, comes)) = self.hush {
+            // a voice is in the middle of the picture and of the sound, so that's what goes
+            let gone = if incoming { 1.0 - smooth(ramp(beat, comes - 0.4, comes)) } else { smooth(ramp(beat, leaves - 0.5, leaves + 0.1)) };
+            k.centre = k.centre.max(gone);
+            k.mid *= 1.0 - 0.75 * gone;
+        }
         if let Some((from, beats)) = self.hold.filter(|h| !incoming && beat >= h.0) {
             k.deck = Deck::Hold(beats, from);
         }
@@ -566,11 +605,13 @@ fn spare_singer(mix: &mut Mix, out: &Heard, inc: &Heard) -> Option<f32> {
     if over > most_over(mix) * 0.6 {
         return None;
     }
-    // one that's landed on by the next song's own singer has to be done by then
-    let met = if over > 0.4 && inc.sings(mix.in_cue + f64::from(over) * 0.5 * mix.in_beat) > 0.5 { 0.5 * over } else { 0.0 };
+    // two singers at once is worse than a line cut short
+    if over > 0.4 && inc.sung(mix.in_cue, mix.in_cue + f64::from(over) * mix.in_beat) > 0.12 {
+        return None;
+    }
     mix.spare = Some((0.0, last.to.max(mix.length * 0.5)));
     mix.carry = (last.to + (300.0 / mix.out_beat) as f32 - mix.length).max(0.0);
-    Some(0.05 + over * 0.05 + met + if over > 0.4 { last.sour } else { 0.0 })
+    Some(0.05 + over * 0.12 + if over > 0.4 { last.sour } else { 0.0 })
 }
 
 // people drift around the beat when they play, so the next song is led by each beat as it really comes and not by an even count
@@ -707,7 +748,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
         }
         if matches!(how, Manner::Song | Manner::Spoken | Manner::Free) {
             // a song is left where it takes a break itself, after a verse or a chorus and not between two lines of one
-            leaving += 0.4 * (out.quiet_for(swap_ms) / 9000.0).min(1.0) as f32;
+            leaving += 0.8 * (out.quiet_for(swap_ms) / 9000.0).min(1.0) as f32;
         }
         if wish.urge.is_some() {
             let hurry = if wish.urge == Some(Urge::Drop) { 0.3 } else { 0.12 };
@@ -783,7 +824,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                         if cue - run_up < 0.0 {
                             continue;
                         }
-                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+                        let mut mix = Mix { mv, length: length as f32, swap: swap as f32, quick, out_start: start, out_beat: grid.period, in_cue: cue, in_beat, matched: locked.is_some(), part: 0.0, out_speed: 1.0, shift, hold, ride: Vec::new(), level: 0.0, hands: None, bar: out.meter() as f64, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() };
                         if seamless && mix.matched {
                             // both meet halfway, each of them half as far from its own tempo
                             mix.out_speed = (grid.period / in_beat).sqrt() as f32;
@@ -794,7 +835,8 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
                         // a singer either side can be left out or left on their own once the songs are taken apart
                         let mut base = fit + leaving + long + worth - if apart { under * 0.3 } else { under } - worn - held;
                         if mv.drops() {
-                            base -= torn * TORN + begun;
+                            // whoever presses drop wants it soon, but after the singer is done and not over them
+                            base -= torn * if wish.urge == Some(Urge::Drop) { 5.0 } else { TORN } + begun;
                         }
                         if seamless {
                             // the two should sound as deep as each other where they meet
@@ -815,15 +857,16 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
     let mut best: Vec<(f32, Mix)> = Vec::new();
     for (mut score, mut mix) in likely {
         mix.level = level(out, inc, mix.swap_at(), mix.in_cue);
+        mix.sung = around(&mix, out, inc);
         let mut cut = 0.0;
         if splits(mix.mv, mix.out_start, wish) {
             cut = take_hands(&mut mix, out, inc);
             mix.rude = cut;
         } else if !mix.mv.drops() {
+            mix = mix.hushed();
             cut = blend_cuts(&mix, out, inc);
             mix.rude = cut;
             // someone who asked for the next song would still rather wait a moment than hear a word cut in two
-            cut *= if wish.urge.is_some() { TORN } else { 1.0 };
         } else {
             let torn = drop_cuts(mix.mv, out, mix.swap_at(), mix.length as usize, mix.out_beat);
             mix.rude = torn;
@@ -837,10 +880,10 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
         }
         let easing = if seamless { 1.0 / (mix.length / 16.0).max(1.0) } else { 1.0 };
         let (beats, shared) = clash(&mix, out, inc);
-        let mut lost = beats * CLASH * easing + cut;
+        let mut lost = beats * CLASH * easing + if mix.mv.drops() { cut } else { cut * TORN };
         if mix.hands.is_none() && lost > 0.08 && !mix.mv.drops() && !matches!(mix.mv, Move::FarAway | Move::Dampen) {
             let apart = Mix { part: (shared / 0.5).clamp(0.35, 1.0), ..mix.clone() };
-            let parted = clash(&apart, out, inc).0 * CLASH * easing + 0.2;
+            let parted = clash(&apart, out, inc).0 * CLASH * easing + 0.2 + cut * TORN;
             if parted < lost {
                 (mix, lost) = (apart, parted);
             }
@@ -871,7 +914,7 @@ fn judged(out: &Heard, inc: &Heard, wish: &Wish) -> Vec<(f32, Mix)> {
     if kept.is_empty() {
         kept.push((-0.5, loose(out, inc, wish, lands[0].0)));
     }
-    kept.iter_mut().for_each(|(_, mix)| (mix.lean, mix.sung) = (lean(mix, out, inc), around(mix, out, inc)));
+    kept.iter_mut().for_each(|(_, mix)| mix.lean = lean(mix, out, inc));
     kept
 }
 
@@ -1003,7 +1046,11 @@ fn loose(out: &Heard, inc: &Heard, wish: &Wish, land: f64) -> Mix {
     };
     let in_cue = land.max(inc.starts_ms + swap * beat);
     let level = level(out, inc, start + swap * beat, in_cue);
-    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+    let mut mix = Mix { mv, length: beats as f32, swap: swap as f32, quick: false, out_start: start, out_beat: beat, in_cue, in_beat: beat, matched: false, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level, hands: None, bar: out.meter() as f64, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() };
+    mix.sung = around(&mix, out, inc);
+    if !splits(mv, start, wish) {
+        mix = mix.hushed();
+    }
     mix.rude = if splits(mv, start, wish) { take_hands(&mut mix, out, inc) } else { blend_cuts(&mix, out, inc) };
     mix
 }
@@ -1174,5 +1221,49 @@ mod tests {
         let now = heard(124.0, 60.0, 55.0, 0.0);
         let (close, far) = (heard(126.0, 60.0, 55.0, 0.0), heard(97.0, 60.0, 58.27, 0.0));
         assert!(follows(&now, &close, close.drive, true) > follows(&now, &far, far.drive, true) + 0.4 && follows(&now, &close, 0.5, false) > follows(&now, &far, 0.5, false) + 0.8);
+    }
+
+    // two people who sing without a break, in every way one can follow the other: nobody ever hears both, nor the next one before their song
+    #[test]
+    fn only_one_singer_is_heard_at_a_time() {
+        let nonstop = |bpm: f64, long: f64, breath: f64| {
+            let h = heard(bpm, 200.0, 55.0, 0.0);
+            let lines = (0..((190_000.0 / (long + breath)) as usize)).map(|n| Line { from: 5000.0 + n as f64 * (long + breath), to: 5000.0 + n as f64 * (long + breath) + long, lead: 1.0, notes: [0.28; 12], runs_on: breath < 300.0 }).collect();
+            Heard { lines, voiced: true, ..h }
+        };
+        for (ours, theirs) in [((82.0, 2600.0, 400.0), (85.0, 2300.0, 450.0)), ((82.0, 2900.0, 60.0), (85.0, 3300.0, 60.0)), ((124.0, 3800.0, 700.0), (90.0, 2100.0, 350.0)), ((125.0, 3000.0, 1500.0), (126.0, 5000.0, 900.0))] {
+            let (out, inc) = (nonstop(ours.0, ours.1, ours.2), nonstop(theirs.0, theirs.1, theirs.2));
+            for (tricks, urge, split) in [(false, None, true), (false, None, false), (true, None, true), (false, Some(Urge::Next), false), (false, Some(Urge::Drop), false)] {
+                let wish = Wish { earliest: 40_000.0, swap: (60_000.0, 110_000.0), parts: true, wild: 0.6, tricks, urge, recent: Vec::new(), apart_from: split.then_some(0.0), likes: Default::default() };
+                let planned = plan(&out, &inc, &wish);
+                // and the same with parts that weren't ready in time
+                for m in [planned.whole(), planned] {
+                    let sings = |h: &Heard, ms: f64| h.line_at(ms).is_some();
+                    let both = (0..((m.length + m.carry + 2.0) * 10.0) as usize).filter(|n| {
+                        let b = *n as f32 / 10.0;
+                        let [a, t] = m.singers(b);
+                        a * t > 0.12 && sings(&out, m.out_start + f64::from(b) * m.out_beat) && sings(&inc, m.in_cue + f64::from(b - m.swap) * m.in_beat)
+                    }).count();
+                    assert!(both < 6, "{both} tenths of a beat, {ours:?} into {theirs:?}, {tricks} {urge:?} {split}: {:?} {} {:?} {:?}", m.mv, m.length, m.hands, m.hush);
+                }
+            }
+        }
+    }
+
+    // two songs somebody named, from what was kept of them, and where their singers meet in every way of mixing them
+    #[test]
+    #[ignore = "needs MOCHY_OUT and MOCHY_IN, two kept hearings"]
+    fn the_singers_of_two_kept_songs() {
+        let read = |v: &str| -> Heard { serde_json::from_slice(&std::fs::read(std::env::var(v).unwrap()).unwrap()).unwrap() };
+        let (out, inc) = (read("MOCHY_OUT"), read("MOCHY_IN"));
+        for (wild, urge, split) in [(0.6, None, true), (0.6, None, false), (0.6, Some(Urge::Next), false)] {
+            for from in [60_000.0, 90_000.0, 120_000.0, 150_000.0] {
+                let wish = Wish { earliest: from, swap: (from + 5000.0, from + 55_000.0), parts: true, wild, tricks: false, urge, recent: Vec::new(), apart_from: split.then_some(0.0), likes: Default::default() };
+                let m = plan(&out, &inc, &wish);
+                let voice = |incoming: bool, b: f32| m.hands.map_or_else(|| clarity(&m.knobs(incoming, b)), |h| h.gains(incoming, b)[super::super::split::VOICE]);
+                let row = |incoming: bool| (0..=m.length as usize + m.carry as usize).map(|b| { let b = b as f32; let ms = if incoming { m.in_cue + f64::from(b - m.swap) * m.in_beat } else { m.out_start + f64::from(b) * m.out_beat }; (voice(incoming, b) * if incoming { inc.sings(ms) } else { out.sings(ms) } * 9.0).round().clamp(0.0, 9.0).to_string() }).collect::<String>();
+                println!("{urge:?} split {split}: {:?} {} beats at {:.0} s into {:.0} s, swap {}, rude {:.2} matched {}\n  ours   {}\n  theirs {}", m.mv, m.length, m.out_start / 1000.0, m.in_cue / 1000.0, m.swap, m.rude, m.matched, row(false), row(true));
+            }
+        }
     }
 }

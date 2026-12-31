@@ -88,6 +88,8 @@ pub(crate) struct Shared {
     // the volume as f32 bits, while each song's own loudness evening is applied by the decoder
     pub gain: AtomicU32,
     pub playback_rate: AtomicU32,
+    // the pitch everything is moved to, 1 being the song's own
+    pub tune: AtomicU32,
     pub measure_theme_audio: AtomicBool,
     pub theme_audio: AtomicU32,
     // frames the speaker has played since the position was last set
@@ -107,6 +109,8 @@ pub(crate) struct Shared {
     pub switch_base: AtomicU64,
     // the dj has two songs going and the next hasn't settled yet
     pub mixing: AtomicBool,
+    // the way they really go over, which isn't always the way it was planned
+    pub on_air: Mutex<Option<crate::dj::plan::Mix>>,
     // the power of what the speaker is playing right now as f32 bits, for telling the room's noise from it
     pub loud: AtomicU32,
     pub crossfade_ms: AtomicU32,
@@ -134,6 +138,7 @@ impl Default for Shared {
             paused: AtomicBool::new(false),
             gain: AtomicU32::new(1.0f32.to_bits()),
             playback_rate: AtomicU32::new(1.0f32.to_bits()),
+            tune: AtomicU32::new(1.0f32.to_bits()),
             measure_theme_audio: AtomicBool::new(false),
             theme_audio: AtomicU32::new(0),
             played: AtomicU64::new(0),
@@ -147,6 +152,7 @@ impl Default for Shared {
             switched: AtomicBool::new(false),
             switch_base: AtomicU64::new(0),
             mixing: AtomicBool::new(false),
+            on_air: Mutex::new(None),
             loud: AtomicU32::new(0),
             crossfade_ms: AtomicU32::new(0),
             lost: AtomicBool::new(false),
@@ -223,6 +229,10 @@ impl Player {
     pub fn set_playback_rate(&self, rate: f32) {
         let rate = if rate.is_finite() { rate.clamp(0.5, 2.0) } else { 1.0 };
         self.shared.playback_rate.store(rate.to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_tune(&self, tune: f32) {
+        self.shared.tune.store(if tune.is_finite() { tune.clamp(0.33, 3.0) } else { 1.0 }.to_bits(), Ordering::Relaxed);
     }
 
     pub fn playback_rate(&self) -> f32 {
@@ -426,6 +436,11 @@ impl Player {
     // the next song is coming in or still settling
     pub fn mixing(&self) -> bool {
         self.shared.mixing.load(Ordering::Acquire)
+    }
+
+    // the hand-over that's being heard, once it has begun
+    pub(crate) fn on_air(&self) -> Option<crate::dj::plan::Mix> {
+        self.shared.on_air.lock().ok()?.clone().filter(|_| self.mixing())
     }
 
     pub fn hear_the_room(&self, room: &mut room::Room) {

@@ -117,7 +117,9 @@ pub(super) fn tick(shell: &mut Shell) {
         crate::system::keep_lit(lit);
     }
     let Some(mode) = shell.along.mode else {
-        shell.player.keep_apart(false, None);
+        // the sound strings turn the same parts up and down for as long as they aren't where they were
+        shell.player.keep_apart(shell.strings_want_parts(), None);
+        shell.player.touch().rest();
         return;
     };
     let song = shell.current.as_ref().map(|s| s.id.clone());

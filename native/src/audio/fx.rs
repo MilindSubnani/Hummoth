@@ -1,5 +1,6 @@
 // the effects after the equalizer: the mixer and the 3d room run mochy's c++ engine in dsp, reverb and 8d are small enough to live here
 
+use crate::dj::deck::limit;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -171,6 +172,8 @@ pub struct FxSettings {
     pub reverb: Reverb,
     pub eight_d: EightD,
     pub room: Room,
+    // how far apart left and right are, 0 as the song was made, -1 both the same, 1 twice as far
+    pub spread: f32,
 }
 
 // the ui writes settings, and the speaker's callback picks them up the way the equalizer does
@@ -323,6 +326,7 @@ pub struct Effects {
     reverb: ReverbUnit,
     phase: f64,
     circling: f32,
+    spread: f32,
     // the song as plain stereo, whatever shape the speaker wants it in
     stereo: Vec<f32>,
 }
@@ -333,7 +337,7 @@ unsafe impl Send for Effects {}
 impl Effects {
     pub fn new(rate: u32) -> Self {
         let (mixer, room) = unsafe { (hm_mixer_new(rate as i32), hm_room_new(rate as i32)) };
-        Self { rate: rate as f32, seen: u32::MAX, settings: FxSettings::default(), room_params: Vec::new(), mixer, room, room_left: 0, reverb: ReverbUnit::new(rate as f32), phase: 0.0, circling: 0.0, stereo: Vec::with_capacity(16_384) }
+        Self { rate: rate as f32, seen: u32::MAX, settings: FxSettings::default(), room_params: Vec::new(), mixer, room, room_left: 0, reverb: ReverbUnit::new(rate as f32), phase: 0.0, circling: 0.0, spread: 0.0, stereo: Vec::with_capacity(16_384) }
     }
 
     fn refresh(&mut self, control: &FxControl) {
@@ -377,6 +381,7 @@ impl Effects {
             self.stereo.extend([frame[0], *frame.get(1).unwrap_or(&frame[0])]);
         }
         let mut changed = unsafe { hm_mixer_process(self.mixer, self.stereo.as_mut_ptr(), frames as i32) };
+        changed |= self.widen();
         changed |= self.circle();
         if self.settings.reverb.enabled || self.reverb.amount > 0.0 {
             changed = true;
@@ -397,6 +402,21 @@ impl Effects {
                 frame[..2].copy_from_slice(out);
             }
         }
+    }
+
+    // what differs between left and right turned up or down, and what they share left alone
+    fn widen(&mut self) -> bool {
+        let to = self.settings.spread.clamp(-1.0, 1.0);
+        if to == 0.0 && self.spread == 0.0 {
+            return false;
+        }
+        let step = 1.0 / (self.rate * 0.05);
+        for frame in self.stereo.chunks_exact_mut(2) {
+            self.spread += (to - self.spread).clamp(-step, step);
+            let (mid, side) = ((frame[0] + frame[1]) * 0.5, (frame[0] - frame[1]) * 0.5 * (1.0 + self.spread));
+            (frame[0], frame[1]) = (limit(mid + side), limit(mid - side));
+        }
+        true
     }
 
     // the song panned slowly from one ear to the other and back
@@ -482,6 +502,17 @@ mod tests {
         let out = run(settings, &song, 2);
         let level = |side: usize| out[48_000..].chunks(2).map(|f| f[side] * f[side]).sum::<f32>();
         assert!(level(0) > level(1) * 1.5, "{} {}", level(0), level(1));
+    }
+
+    #[test]
+    fn the_width_turns_what_differs_and_leaves_what_is_shared() {
+        let song: Vec<f32> = (0..96_000).flat_map(|i| { let t = i as f32 / 48_000.0; let (mid, side) = (0.2 * (t * 2000.0).sin(), 0.1 * (t * 5000.0).sin()); [mid + side, mid - side] }).collect();
+        for (spread, wanted) in [(-1.0, 0.0), (0.5, 1.5), (1.0, 2.0)] {
+            let out = run(FxSettings { spread, ..FxSettings::default() }, &song, 2);
+            let of = |s: &[f32], way: f32| s[48_000..].chunks(2).map(|f| (f[0] + f[1] * way).powi(2)).sum::<f32>().sqrt();
+            assert!((of(&out, -1.0) / of(&song, -1.0) - wanted).abs() < 0.02 && (of(&out, 1.0) / of(&song, 1.0) - 1.0).abs() < 0.02, "{spread}");
+        }
+        assert_eq!(run(FxSettings::default(), &song, 2), song);
     }
 
     #[test]

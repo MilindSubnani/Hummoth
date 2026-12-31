@@ -55,7 +55,7 @@ pub(super) struct Offer {
 }
 
 // what the slider turns on, and from where
-const BOLD: [(&str, f32); 3] = [("mashups", 0.25), ("builds", 0.25), ("surprises", 0.25)];
+const BOLD: [(&str, f32); 3] = [("mashups", 0.45), ("builds", 0.25), ("surprises", 0.25)];
 
 type Choice = Vec<Offer>;
 
@@ -878,7 +878,7 @@ impl Shell {
         let ends = out.ends_ms - 1000.0;
         let beat = out.bpm.map_or(500.0, |b| 60_000.0 / f64::from(b));
         let (from, to) = match self.dj.urge {
-            Some(Urge::Drop) => (soonest + 400.0, soonest + 400.0 + beat * 16.0),
+            Some(Urge::Drop) => (soonest + 400.0, soonest + 400.0 + beat * 32.0),
             Some(Urge::Next) => (soonest + 1000.0, soonest + 22_000.0),
             None if parts => {
                 // real djs stay nearly four minutes on average, and this goes for the best of a song, so it's somewhere below that
@@ -961,6 +961,16 @@ impl Shell {
         std::thread::spawn(move || {
             let songs: Vec<(Arc<Heard>, f32)> = options.iter().map(|(_, h, extra)| (h.clone(), *extra)).collect();
             let mut picks = plan::rank(&out, &songs, &later, energy, &wish);
+            // with nowhere to leave without cutting somebody off, the song stays on until there is
+            let cuts = |p: &[plan::Pick]| p.first().map_or(0.0, |p| p.mixes[0].rude);
+            if wish.urge.is_none() && cuts(&picks) > 0.3 {
+                let longer = Wish { swap: (wish.swap.0, (wish.swap.1 + 45_000.0).min(out.ends_ms - 1000.0).max(wish.swap.1)), ..wish.clone() };
+                let patient = plan::rank(&out, &songs, &later, energy, &longer);
+                if !patient.is_empty() && cuts(&patient) < cuts(&picks) - 0.1 {
+                    crate::diag::log(&format!("the dj waits for the singer, {:.2} instead of {:.2}", cuts(&patient), cuts(&picks)));
+                    picks = patient;
+                }
+            }
             if let (true, Some(best)) = (spare, picks.first_mut()) {
                 let gain = |at: usize, h: &Heard| if levelled { crate::audio::evening(Some(whole[at].as_ref().and_then(|w| w.loudness_db).unwrap_or(f64::from(h.loud_db) + 13.0))) } else { 1.0 };
                 let inc = &songs[best.at].0;
@@ -1019,7 +1029,7 @@ impl Shell {
         if self.dj.mash.as_ref().is_some_and(|(s, at)| self.dj.song.as_ref() == Some(s) && position < *at) {
             (self.dj.mash, self.dj.mashed) = (None, self.dj.played - 1000.0);
         }
-        let extras = self.dj_borrow(&id, &heard, &mix, position);
+        let extras = self.dj_borrow(&id, &mix, position);
         self.player.queue_mix(song.buffer, duration, loudness, mix.clone(), plan::tone(&heard), extras);
         self.play.queued_id = Some(id.clone());
         if self.dj_surprise_due() && !matches!(mix.mv, Move::Seamless | Move::Dissolve | Move::SilkBlend) {
@@ -1054,7 +1064,7 @@ impl Shell {
     }
 
     // the moments of other songs laid over this one on the way to the next, never so many that they stop being a surprise
-    fn dj_borrow(&mut self, next: &str, heard: &Heard, mix: &Mix, position: f64) -> Vec<(Arc<StreamBuffer>, Option<f64>, Extra)> {
+    fn dj_borrow(&mut self, next: &str, mix: &Mix, position: f64) -> Vec<(Arc<StreamBuffer>, Option<f64>, Extra)> {
         let Some((song, out)) = self.dj.song.clone().and_then(|s| Some((s.clone(), self.dj.of(&s)?.clone()))) else { return Vec::new() };
         if !self.dj_extras() || mix.hands.is_none() {
             return Vec::new();
@@ -1064,13 +1074,13 @@ impl Shell {
         let soonest = position + 5000.0 + work * f64::from(crate::dj::split::pace());
         let energy = self.dj_energy();
         let mut found: Vec<(Playable, String, Extra)> = Vec::new();
-        // another song's singer over this one's music, when two songs fit as if they'd been written together
+        // another song's singer over this one's music, never the next one's since nobody should hear them before their song, when two songs fit as if they'd been written together
         let every = if self.dj_brave() > 0.84 { 200.0 } else { 420.0 };
         if self.dj_may("mashups") && energy > 0.4 && self.dj.played - self.dj.mashed > every {
             // both have to be taken apart for it, and this one has to have settled into its own speed
             let soonest = (soonest + 45_000.0 * f64::from(crate::dj::split::pace())).max(self.dj.landed + 25_000.0);
             let until = mix.out_start - 13_000.0;
-            let guests = self.dj.spare.iter().map(|(s, p)| (&s.id, p)).chain(&self.dj.shelf).filter(|(id, p)| **id != song && !p.buffer.failed());
+            let guests = self.dj.spare.iter().map(|(s, p)| (&s.id, p)).chain(&self.dj.shelf).filter(|(id, p)| **id != song && *id != next && !p.buffer.failed());
             let best = guests.filter_map(|(id, p)| Some((extras::mashup(&out, self.dj.of(id)?, soonest, until)?, id, p))).max_by(|a, b| self.dj.taste.of(a.1, None).total_cmp(&self.dj.taste.of(b.1, None)));
             if let Some((extra, id, p)) = best {
                 found.push((p.clone(), id.clone(), extra));
@@ -1079,14 +1089,8 @@ impl Shell {
         if let Some((_, _, extra)) = found.first() {
             (self.dj.mash, self.dj.mashed) = (Some((song.clone(), extra.at)), self.dj.played);
         }
-        // every other song, a word of the next one
-        if found.is_empty() && self.dj.set.len() % 2 == 1 {
-            if let (Some(extra), Some(whole)) = (extras::tease(&out, heard, mix, soonest), self.dj.shelf.get(next)) {
-                found.push((whole.clone(), next.to_string(), extra));
-            }
-        }
         // near the top of the night, one that was loved earlier
-        if found.is_empty() && energy > 0.7 && self.dj.set.len() > 3 {
+        if found.is_empty() && self.dj_may("mashups") && energy > 0.7 && self.dj.set.len() > 3 {
             let mut earlier: Vec<&(SongItem, Playable)> = self.dj.spare.iter().filter(|(s, p)| s.id != song && s.id != next && !p.buffer.failed() && !self.dj.borrowed.contains(&s.id)).collect();
             earlier.sort_by(|a, b| self.dj.taste.of(&b.0.id, None).total_cmp(&self.dj.taste.of(&a.0.id, None)));
             let line = earlier.into_iter().find_map(|(s, p)| Some((p.clone(), s.id.clone(), extras::again(&out, self.dj.of(&s.id)?, soonest, mix.out_start - 8000.0)?)));
@@ -1123,7 +1127,7 @@ impl Shell {
         self.dj.played = 1300.0;
         self.dj.song = Some(now.id.clone());
         self.dj.shelf.insert(next.id.clone(), Playable { buffer: StreamBuffer::new(), duration: None, loudness_db: None, meta: Default::default() });
-        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() } });
+        self.dj.next = Some(Next { id: next.id.clone(), mix: Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: true, out_start: 78_000.0, out_beat: 484.0, in_cue: 30_000.0, in_beat: 476.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() } });
         self.dj.last_mix = self.dj.next.as_ref().map(|n| (n.mix.clone(), 1290.0));
         let mixes = vec![self.dj.next.as_ref().expect("just made").mix.clone()];
         let why = [["In the same key.", "It lifts the night."], ["They share almost every note.", "Comes in on its best part."], ["Moved a touch in pitch to fit.", "Almost the same speed."]];
@@ -1235,7 +1239,7 @@ mod tests {
         let first = shell.current.clone().unwrap().id;
         println!("first {first}, then {:?}", shell.dj.next.as_ref().map(|n| (&n.id, n.mix.mv, n.mix.length)));
 
-        for (urge, within) in [(Urge::Drop, 14.0), (Urge::Next, 40.0), (Urge::Drop, 14.0)] {
+        for (urge, within) in [(Urge::Drop, 22.0), (Urge::Next, 40.0), (Urge::Drop, 22.0)] {
             let was = shell.current.clone().unwrap().id;
             run(&mut shell, 60.0, &|s| s.dj.next.is_some() && !s.dj_locked());
             assert!(shell.dj_urge(urge));

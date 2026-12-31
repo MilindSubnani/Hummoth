@@ -3,6 +3,7 @@
 mod asks;
 mod alert;
 pub(crate) mod along;
+mod strings;
 mod backups;
 pub(crate) mod bits;
 mod cover_fade;
@@ -200,6 +201,7 @@ pub struct Shell {
     pub queue_open: bool,
     pub lyrics_open: bool,
     pub(crate) along: along::Along,
+    pub(crate) strings: strings::Strings,
     // the sheet every menu opens in, what it's about and where it opened from
     pub sheet: sheet::SheetState,
     // cached song about data for the shared song details menu pages
@@ -427,6 +429,7 @@ impl Shell {
             queue_open: false,
             lyrics_open: false,
             along: along::Along::default(),
+            strings: strings::Strings::default(),
             sheet: sheet::SheetState::default(),
             song_about: song_details::SongAboutCache::default(),
             sleep_timer: sleep_timer::SleepTimer::default(),
@@ -521,6 +524,7 @@ impl Shell {
         self.settings_ui.open_at(target, &self.backend);
         if let Some(s) = sub {
             match (target, s) {
+                (settings_prefs::Category::AudioLab, "strings") => self.settings_ui.audio_lab_sub = Some("strings"),
                 (settings_prefs::Category::AudioLab, "eq") => self.settings_ui.audio_lab_sub = Some("eq"),
                 (settings_prefs::Category::AudioLab, "quality") => self.settings_ui.audio_lab_sub = Some("quality"),
                 (settings_prefs::Category::AudioLab, "transition") => self.settings_ui.audio_lab_sub = Some("transition"),
@@ -610,12 +614,10 @@ impl Shell {
         crate::i18n::set_choice(settings_prefs::language(&self.settings));
         crate::theme::set_cover_rounding(settings_prefs::pref_f32(&self.settings, &["appearance", "coverRadius"], 14.0));
         romanize::HANGUL.store(settings_prefs::hangul_readings(&self.settings), std::sync::atomic::Ordering::Relaxed);
-        self.player.set_eq(settings_prefs::build_eq_settings(&self.settings));
-        self.player.set_fx(self.seated(sound::fx_settings(&self.settings)));
+        self.give_strings(true);
         self.player.set_mixer(sound::mixer_settings(&self.settings));
         self.player.set_skip_silence(settings_prefs::pref_bool(&self.settings, &["playback", "skipSilence"], false));
         self.player.set_crossfade(settings_prefs::crossfade_secs(&self.settings));
-        self.player.set_playback_rate(settings_prefs::pref_f32(&self.settings, &["playback", "speed"], 1.0));
         self.player.set_output(play_on::picked_output(self));
         self.restore_volume();
         if self.steer.is_none() {
@@ -1638,7 +1640,7 @@ impl Shell {
         self.wake_by = None;
         sheet::follow_pull(self, ui);
         // the moth beats beside the page too, and the dj's records with it
-        let beats = full > 0.001 || side.is_some() || (self.tab == Tab::Dj && self.dj.on());
+        let beats = full > 0.001 || side.is_some() || self.strings_open() || (self.tab == Tab::Dj && self.dj.on());
         self.player.measure_theme_audio(beats && settings_prefs::animations_enabled(&self.settings));
 
         self.look = moth::wear(self, ui);

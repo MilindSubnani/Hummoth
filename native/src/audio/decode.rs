@@ -305,9 +305,17 @@ pub(crate) fn ring_out(mix: &Mix, fine: &Fine, ours: &Parts, rate: u32, gain: f3
     let beat = mix.out_beat * f64::from(rate) / 1000.0;
     let end = (left * f64::from(rate) / 1000.0) as u64;
     let (long, step) = ((beat * 0.5) as u64, (beat * 0.75) as usize);
+    // it's over before the next singer begins, or it would be two at once
+    let gone = ((left - mix.out_start) / mix.out_beat) as f32;
+    let theirs = |ms: f64| mix.swap + ((ms - mix.in_cue) / mix.in_beat) as f32;
+    let next = fine.lines[1].2.iter().filter(|l| l.lead > 0.45 && theirs(l.to) > gone).map(|l| theirs(l.from).max(gone)).find(|b| fine.hands.gains(true, *b + 0.5)[split::VOICE] > 0.5);
+    let rings = next.map_or(5, |b| (((b - gone - 0.5) / 0.75).max(0.0) as usize + usize::from(b - gone > 0.5)).min(5));
+    if rings == 0 {
+        return None;
+    }
     let mut sound = vec![0.0f32; (step * 5 + long as usize) * 2];
     let from = end.checked_sub(long)?;
-    for (k, level) in [0.5f32, 0.3, 0.17, 0.09, 0.045].into_iter().enumerate() {
+    for (k, level) in [0.5f32, 0.3, 0.17, 0.09, 0.045].into_iter().take(rings).enumerate() {
         for i in 0..long as usize {
             let voice = ours.at(from + i as u64);
             let shape = (std::f32::consts::PI * i as f32 / long as f32).sin().sqrt();
@@ -386,6 +394,9 @@ struct Track {
     frames: f64,
     // the dj's own, a tempo bent to meet another song's and a little bass and treble
     stretch: Stretch<WIDE>,
+    // the pitch the person likes, and where it is on its way there
+    tuner: Stretch<WIDE>,
+    tune: f32,
     speed: f32,
     pitch: f32,
     trim: f32,
@@ -395,18 +406,34 @@ struct Track {
 
 impl Track {
     fn new(session: Session, buffer: Arc<StreamBuffer>, gain: f32, duration: f64, frames: f64) -> Self {
-        Self { session, buffer, gain, duration, frames, stretch: Stretch::default(), speed: 1.0, pitch: 1.0, trim: 0.0, tone: None, turned: None }
+        Self { session, buffer, gain, duration, frames, stretch: Stretch::default(), tuner: Stretch::default(), tune: 1.0, speed: 1.0, pitch: 1.0, trim: 0.0, tone: None, turned: None }
     }
 
     // the next stretch of the song at its own speed, wide, with its parts when somebody wants them
-    fn next(&mut self, rate: u32, stems: Option<&Stems>) -> Option<Vec<f32>> {
-        next_wide(&mut self.session, self.gain, self.turned.as_ref(), &mut self.tone, rate, stems)
+    fn next(&mut self, rate: u32, stems: Option<&Stems>, tune: f32) -> Option<Vec<f32>> {
+        if tune == 1.0 && self.tuner.is_empty() {
+            self.tune = 1.0;
+            return next_wide(&mut self.session, self.gain, self.turned.as_ref(), &mut self.tone, rate, stems);
+        }
+        // a pull on it is followed within a tenth of a second or so, without a jump
+        self.tune = if (tune - self.tune).abs() < 0.002 { tune } else { self.tune + (tune - self.tune) * 0.35 };
+        let (session, tone, gain, turned) = (&mut self.session, &mut self.tone, self.gain, self.turned.as_ref());
+        let sound = self.tuner.pull(BLOCK, 1.0, self.tune, rate, || next_wide(session, gain, turned, tone, rate, stems));
+        (!sound.is_empty()).then_some(sound)
     }
 
     // exactly this many frames at the song's speed, less only at its end
     fn pull(&mut self, frames: usize, rate: u32, stems: Option<&Stems>) -> Vec<f32> {
         let (session, tone, gain, turned) = (&mut self.session, &mut self.tone, self.gain, self.turned.as_ref());
-        let mut sound = self.stretch.pull(frames, self.speed, self.pitch, rate, || next_wide(session, gain, turned, tone, rate, stems));
+        let tuner = &mut self.tuner;
+        let mut sound = self.stretch.pull(frames, self.speed, self.pitch, rate, || {
+            // what's left of the person's own pitch goes first, the dj has the song from there
+            if !tuner.is_empty() {
+                let left = tuner.pull(BLOCK, 1.0, 1.0, rate, || next_wide(session, gain, turned, tone, rate, stems));
+                return (!left.is_empty()).then_some(left);
+            }
+            next_wide(session, gain, turned, tone, rate, stems)
+        });
         if self.trim != 0.0 {
             let up = 10f32.powf(self.trim / 20.0);
             for frame in sound.chunks_exact_mut(WIDE) {
@@ -437,7 +464,7 @@ impl Track {
     }
 
     fn seek(&mut self, seconds: f64, rate: u32) -> bool {
-        self.stretch = Stretch::default();
+        (self.stretch, self.tuner) = (Stretch::default(), Stretch::default());
         self.turned = None;
         (self.speed, self.pitch, self.trim) = (1.0, 1.0, 0.0);
         self.frames = seconds * f64::from(rate);
@@ -777,6 +804,10 @@ impl Decoder {
         self.shared.stems.lock().ok()?.iter().find(|s| Arc::ptr_eq(&s.song, song)).cloned()
     }
 
+    fn tune(&self) -> f32 {
+        f32::from_bits(self.shared.tune.load(Ordering::Relaxed))
+    }
+
     // where in its beats a frame of a song is
     fn beat(&self, stems: Option<&Arc<Stems>>, frames: f64) -> f32 {
         stems.map_or(-1.0, |s| s.beat(frames * 1000.0 / f64::from(self.rate)))
@@ -827,9 +858,10 @@ impl Decoder {
         }
         let Some(track) = &self.current else { return };
         let stems = self.stems(&track.buffer);
+        let tune = self.tune();
         let Some(track) = &mut self.current else { return };
         let from = track.frames;
-        match track.next(self.rate, stems.as_deref()) {
+        match track.next(self.rate, stems.as_deref(), tune) {
             Some(mut sound) => {
                 track.frames += (sound.len() / WIDE) as f64;
                 let to = track.frames;
@@ -1037,6 +1069,9 @@ impl Decoder {
             }
         }
         self.winding = None;
+        if let Ok(mut on_air) = self.shared.on_air.lock() {
+            *on_air = Some(mix.clone());
+        }
         self.shared.mixing.store(true, Ordering::Release);
         self.blend = Some(Box::new(Blend { next, how, done: 0, from, steady, out: Side::new(self.rate), inc: Side::new(self.rate), marked: false }));
     }
@@ -1127,7 +1162,7 @@ impl Decoder {
     // both songs, mixed on equal-power curves, one chunk at a time
     fn produce_fade(&mut self) {
         let songs = [self.current.as_ref().map(|t| &t.buffer), self.fade.as_ref().map(|f| &f.next.buffer)].map(|b| b.and_then(|b| self.stems(b)));
-        let bake = self.bake(CHUNK);
+        let (bake, tune) = (self.bake(CHUNK), self.tune());
         let Some(fade) = &mut self.fade else { return };
         let Some(cur) = &mut self.current else {
             // nothing to fade from any more, the next song simply carries on
@@ -1138,14 +1173,14 @@ impl Decoder {
         };
         let want = CHUNK * 2;
         while fade.out.len() < want && !fade.out_ended {
-            match cur.next(self.rate, songs[0].as_deref()) {
+            match cur.next(self.rate, songs[0].as_deref(), tune) {
                 Some(s) => fade.out.extend(baked(&s, bake.0, bake.1)),
                 None => fade.out_ended = true,
             }
         }
         let mut next_ended = false;
         while fade.inc.len() < want {
-            match fade.next.next(self.rate, songs[1].as_deref()) {
+            match fade.next.next(self.rate, songs[1].as_deref(), tune) {
                 Some(s) => fade.inc.extend(baked(&s, bake.0, bake.1)),
                 None => {
                     next_ended = true;
@@ -1735,6 +1770,58 @@ mod tests {
     }
 
     #[test]
+    fn each_part_is_as_loud_as_its_string_says() {
+        let rate = 48_000;
+        let (mut d, whole, parts) = with_parts(rate, 24);
+        let out = touched(&mut d, 20.0, vec![
+            (3.0, Box::new(|t| t.level([1.5, 0.5, 1.0, 0.0], [true; 4]))),
+            (8.0, Box::new(|t| t.level([1.0; 4], [false, true, false, false]))),
+            (13.0, Box::new(|t| t.level([1.0; 4], [true; 4]))),
+        ]);
+        let r = rate as usize;
+        let rest = |i: usize| whole[i] - parts[0][i] - parts[1][i] - parts[2][i];
+        let off = |from: usize, to: usize, g: [f32; 4]| rms((from * r..to * r).map(|i| out[i * 2] - (parts[0][i] * g[0] + parts[1][i] * g[1] + parts[2][i] * g[2] + rest(i) * g[3])));
+        for (from, to, g) in [(1, 3, [1.0; 4]), (4, 8, [1.5, 0.5, 1.0, 0.0]), (9, 13, [0.0, 1.0, 0.0, 0.0]), (14, 20, [1.0; 4])] {
+            assert!(off(from, to, g) < 0.003, "{from} to {to} s is off by {}", off(from, to, g));
+        }
+        // and the picture knows who's loud
+        assert!(d.shared.touch.loud()[0] > 0.3);
+    }
+
+    // another pitch at the same speed, there and back, with everything in the song still when it was
+    #[test]
+    fn the_pitch_moves_and_the_time_does_not() {
+        let rate = 48_000;
+        let r = f64::from(rate);
+        let song: Vec<f32> = (0..rate as usize * 30).map(|i| {
+            let t = i as f64 / r;
+            let hit = if (t % 5.0) < 0.004 && t > 1.0 { 0.6 * (std::f64::consts::TAU * 3000.0 * t).sin() } else { 0.0 };
+            (0.2 * (std::f64::consts::TAU * 440.0 * t).sin() + hit) as f32
+        }).collect();
+        let mut d = decoder(rate, wav(&song, rate));
+        let mut out = Vec::new();
+        for (tune, until) in [(1.0f32, 3.0), (2f32.powf(4.0 / 12.0), 12.0), (0.8, 20.0), (1.0, 28.0)] {
+            d.shared.tune.store(tune.to_bits(), Ordering::Relaxed);
+            let had = out.len() as f64 / 2.0 / r;
+            out.extend(play(&mut d, until - had));
+        }
+        let mono: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+        let hz = |from: f64, to: f64| {
+            let s = &mono[(from * r) as usize..(to * r) as usize];
+            s.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f64 / (to - from)
+        };
+        for (from, to, want) in [(1.2, 2.8, 440.0), (5.5, 9.5, 554.4), (15.5, 19.5, 352.0), (21.0, 24.5, 440.0)] {
+            assert!((hz(from, to) - want).abs() < 6.0, "{} hz and not {want}", hz(from, to));
+        }
+        for n in 1..6 {
+            let at = f64::from(n) * 5.0;
+            let (a, b) = (((at - 0.2) * r) as usize, ((at + 0.2) * r) as usize);
+            let loudest = (a..b).max_by(|x, y| mono[*x].abs().total_cmp(&mono[*y].abs())).unwrap() as f64 / r;
+            assert!((loudest - at).abs() < 0.05, "the hit at {at} s came at {loudest}");
+        }
+    }
+
+    #[test]
     fn parts_leave_and_come_back_on_the_beat() {
         let rate = 48_000;
         let (mut d, whole, parts) = with_parts(rate, 12);
@@ -1873,7 +1960,7 @@ mod tests {
         let quiet: Vec<f32> = made_up(44_100, 130.0, 110.0, 58.27, 0.0).iter().map(|s| s * 0.6).collect();
         let (a, b) = (wav(&made_up(48_000, 120.0, 110.0, 55.0, 0.0), 48_000), wav(&quiet, 44_100));
         let (ours, theirs) = (500.0, 60_000.0 / 130.0);
-        let mix = Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: false, out_start: ours * 64.0, out_beat: ours, in_cue: theirs * 64.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+        let mix = Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: false, out_start: ours * 64.0, out_beat: ours, in_cue: theirs * 64.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() };
         let mut d = decoder(48_000, a);
         d.obey(Command::Queue { buffer: b, gain: 1.0, duration: 0.0, mix: Some(Mixed { mix, tone: (0.0, 0.0), trim: 4.4, parts: Default::default(), fine: Default::default() }) });
         let out = play(&mut d, 75.0);
@@ -2137,7 +2224,7 @@ mod tests {
         };
         let ((a, sa), (b, sb)) = (made(120.0, 55.0), made(124.0, 58.27));
         let (ours, theirs) = (500.0, 60_000.0 / 124.0);
-        let mix = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: ours * 32.0, out_beat: ours, in_cue: theirs * 32.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+        let mix = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: ours * 32.0, out_beat: ours, in_cue: theirs * 32.0, in_beat: theirs, matched: true, part: 0.0, out_speed: (ours / theirs).sqrt() as f32, shift: -1, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() };
         let run = |on: bool, singer: f32| {
             let mut d = decoder(48_000, a.clone());
             d.obey(Command::Queue { buffer: b.clone(), gain: 1.0, duration: 0.0, mix: Some(Mixed { mix: mix.clone(), tone: (1.5, -1.5), trim: 2.0, parts: Default::default(), fine: Default::default() }) });
@@ -2171,7 +2258,7 @@ mod tests {
         use crate::dj::hands::Hands;
         use crate::dj::moves::Move;
         let (a, b) = (wav(&made_up(48_000, 125.0, 60.0, 55.0, 0.0), 48_000), wav(&made_up(44_100, 125.0, 70.0, 55.0, 0.0), 44_100));
-        let mix = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: 24_000.0, out_beat: 480.0, in_cue: 26_880.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: Some(Hands::locked(16.0, 8.0, crate::dj::hands::Turn { leaves: (7.5, 9.5), comes: (8.5, 9.5), cost: 0.0, cut: false })), bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+        let mix = Mix { mv: Move::Seamless, length: 16.0, swap: 8.0, quick: false, out_start: 24_000.0, out_beat: 480.0, in_cue: 26_880.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: Some(Hands::locked(16.0, 8.0, crate::dj::hands::Turn { leaves: (7.5, 9.5), comes: (8.5, 9.5), cost: 0.0, cut: false })), bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() };
         let parts: [PartsSlot; 2] = Default::default();
         ready_parts(&mix, &parts.each_ref().map(Arc::downgrade), [a.clone(), b.clone()], 48_000);
         assert!(parts.iter().all(|p| p.get().is_some()));
@@ -2279,7 +2366,7 @@ mod tests {
         let whole: Vec<f32> = band.iter().zip(&voice).map(|(a, b)| a + b).collect();
         let (a, b) = (wav(&whole, 48_000), wav(&crate::dj::hear::tests::made_up(48_000, 125.0, 70.0, 55.0, 0.0), 48_000));
         // the drop lands at 23.04, almost a second before the last word is over
-        let mix = Mix { mv: Move::LoopRoll, length: 8.0, swap: 8.0, quick: false, out_start: 19_200.0, out_beat: 480.0, in_cue: 26_880.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 2.6, spare: Some((0.0, 10.0)), rude: 0.0, sung: Default::default() };
+        let mix = Mix { mv: Move::LoopRoll, length: 8.0, swap: 8.0, quick: false, out_start: 19_200.0, out_beat: 480.0, in_cue: 26_880.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 2.6, spare: Some((0.0, 10.0)), rude: 0.0, hush: None, sung: Default::default() };
         let parts: [PartsSlot; 2] = Default::default();
         let mut d = decoder(48_000, a.clone());
         d.obey(Command::Singer(singer(&a, &voice, (19.2, 24.05), false, Arc::downgrade(&parts[0]))));
@@ -2295,7 +2382,7 @@ mod tests {
         let small = |v: f32| (v * 16_384.0) as i16;
         let stretch = |lines: &[(f64, f64)]| { let (band, voice) = sung(lines, 40.0); let whole: Vec<f32> = band.iter().zip(&voice).map(|(a, b)| a + b).collect(); (Parts { rate: 48_000, from: 0, sound: voice.iter().zip(&band).map(|(v, b)| [small(*v), small(*v), small(*b), small(*b), 0, 0]).collect(), loud: Vec::new() }, whole) };
         let line = |from: f64, to: f64| Line { from, to, lead: 1.0, ..Line::default() };
-        let mix = Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: false, out_start: 9_600.0, out_beat: 480.0, in_cue: 17_280.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: Some(crate::dj::hands::Hands::locked(32.0, 16.0, crate::dj::hands::Turn { leaves: (14.0, 15.0), comes: (14.0, 15.0), cost: 0.0, cut: false })), bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: [vec![line(8_000.0, 16_500.0)], vec![line(24_000.0, 33_000.0)]] };
+        let mix = Mix { mv: Move::Seamless, length: 32.0, swap: 16.0, quick: false, out_start: 9_600.0, out_beat: 480.0, in_cue: 17_280.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: Some(crate::dj::hands::Hands::locked(32.0, 16.0, crate::dj::hands::Turn { leaves: (14.0, 15.0), comes: (14.0, 15.0), cost: 0.0, cut: false })), bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: [vec![line(8_000.0, 16_500.0)], vec![line(24_000.0, 33_000.0)]] };
         // it was thought to end at 16.5 and really goes on until 17.9
         let ((ours, _), (theirs, _)) = (stretch(&[(8.0, 17.9)]), stretch(&[(20.0, 33.0)]));
         let fine = settle(&mix, [&ours, &theirs]).unwrap();
@@ -2340,7 +2427,7 @@ mod tests {
         use crate::dj::hear::tests::made_up;
         use crate::dj::moves::Move;
         let songs = || (wav(&made_up(48_000, 125.0, 60.0, 55.0, 0.0), 48_000), wav(&made_up(48_000, 125.0, 70.0, 55.0, 0.0), 48_000));
-        let mix = Mix { mv: Move::BassSwap, length: 16.0, swap: 8.0, quick: false, out_start: 9_600.0, out_beat: 480.0, in_cue: 19_200.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, sung: Default::default() };
+        let mix = Mix { mv: Move::BassSwap, length: 16.0, swap: 8.0, quick: false, out_start: 9_600.0, out_beat: 480.0, in_cue: 19_200.0, in_beat: 480.0, matched: true, part: 0.0, out_speed: 1.0, shift: 0, hold: None, ride: Vec::new(), level: 0.0, hands: None, bar: 4.0, lean: Vec::new(), carry: 0.0, spare: None, rude: 0.0, hush: None, sung: Default::default() };
         for (until, next_is_on) in [(11.0, false), (15.0, true)] {
             let (a, b) = songs();
             let mut d = decoder(48_000, a.clone());

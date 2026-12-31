@@ -78,7 +78,7 @@ pub struct Sung {
 }
 
 // score lost for every beat of two singers at once
-const TOGETHER: f32 = 0.35;
+const TOGETHER: f32 = 3.0;
 
 impl Turn {
     // the best moment for each of the two: this song's singer finishes a line, held to its end, and the next one's starts with one
@@ -99,6 +99,8 @@ impl Turn {
         for &out in &outs {
             let rude = through(&ours, out);
             let breathless = ours.iter().any(|l| l.runs_on && (-b(120.0)..b(320.0)).contains(&(l.from - out)));
+            // a line's end in the middle of a sentence is still the middle of it
+            let unfinished = if out > 0.0 { ours.iter().filter(|l| l.from >= out - b(120.0)).map(|l| l.from - out).min_by(f32::total_cmp).map_or(0.0, |gap| super::lines::unfinished(f64::from(gap * beat_ms))) } else { 0.0 };
             for &inc in &ins {
                 let late = through(&theirs, inc) + if theirs.iter().any(|l| l.runs_on && l.from == inc) { 0.2 } else { 0.0 };
                 let left_out: f32 = ours.iter().map(|l| (l.to.min(length) - l.from.max(out)).max(0.0) * l.lead).sum::<f32>() + theirs.iter().map(|l| (l.to.min(inc) - l.from.max(0.0)).max(0.0) * l.lead).sum::<f32>();
@@ -109,7 +111,7 @@ impl Turn {
                     }
                 }
                 let sour: f32 = ours.iter().map(|l| (l.to.min(out) - l.from.max(length * 0.5)).max(0.0) * l.sour).sum::<f32>() + theirs.iter().map(|l| (l.to.min(length * 0.55) - l.from.max(inc)).max(0.0) * l.sour).sum::<f32>();
-                let cost = rude + late * 0.8 + if breathless { 0.3 } else { 0.0 } + (left_out * 1.2 + sour * 1.5) / length + both * TOGETHER + (out - length).max(0.0) * 0.03 - out * 0.001 + if out == 0.0 || out == length - 1.0 { 0.05 } else { 0.0 };
+                let cost = rude + late * 0.8 + unfinished + (left_out * 1.2 + sour * 1.5) / length + both * TOGETHER + (out - length).max(0.0) * 0.12 - out * 0.001 + if out == 0.0 || out == length - 1.0 { 0.05 } else { 0.0 };
                 if best.is_none_or(|x| cost < x.0) {
                     best = Some((cost, out, inc, rude > 0.0 || breathless));
                 }

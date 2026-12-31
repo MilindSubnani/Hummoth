@@ -30,6 +30,13 @@ pub struct Moment {
 const BREATH: f64 = 140.0;
 // and one shorter than this is between two words, not two lines
 pub const BETWEEN: f64 = 330.0;
+// somebody who's silent for this long has finished what they were saying, and after less they may only have taken a breath
+pub const DONE: f64 = 1300.0;
+
+// how unfinished it sounds to leave a singer in a silence this long, 0 for not at all
+pub fn unfinished(silence: f64) -> f32 {
+    0.45 * (1.0 - silence.max(0.0) / DONE).max(0.0) as f32
+}
 const SHORTEST: f64 = 140.0;
 
 fn db(v: f32) -> f32 {
@@ -172,17 +179,19 @@ impl Heard {
         self.line_at(ms).filter(|l| l.lead > 0.25 && ms - l.from > 90.0 && l.to - ms > 90.0).map(|l| (l, l.to - ms))
     }
 
-    // how bad it is for the voice to go at a moment, 0 to 1: worst in a word, and still felt between two words of a line
+    // how bad it is for the voice to go at a moment, 0 to 1: worst in a word, and still felt in the short breath between two halves of a sentence
     pub fn torn(&self, ms: f64) -> f32 {
         let i = self.lines.partition_point(|l| l.to - 90.0 <= ms);
         let Some(l) = self.lines.get(i) else { return 0.0 };
-        let inside = ms - l.from > 90.0;
-        // the last sound of a word with another right behind it is as much in the middle of a line
-        if !inside && (!l.runs_on || i == 0 || ms < self.lines[i - 1].to - 90.0) {
+        if l.lead <= 0.25 {
             return 0.0;
         }
-        let end = self.lines[i + 1..].iter().take_while(|n| n.runs_on).last().map_or(l.to, |n| n.to);
-        if l.lead <= 0.25 { 0.0 } else { (0.35 + 0.65 * l.lead) * ((end - ms) / 350.0).min(1.0) as f32 * if inside { 1.0 } else { 0.5 } }
+        if ms - l.from > 90.0 {
+            let end = self.lines[i + 1..].iter().take_while(|n| n.runs_on).last().map_or(l.to, |n| n.to);
+            return (0.35 + 0.65 * l.lead) * ((end - ms) / 350.0).min(1.0) as f32;
+        }
+        // between two lines it depends on whether what was said is done
+        self.lines[..i].last().filter(|p| ms - p.to < DONE && p.lead > 0.25).map_or(0.0, |p| unfinished(l.from - p.to))
     }
 
     // how long nobody sings from here on

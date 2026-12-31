@@ -118,6 +118,7 @@ pub(crate) struct SearchEntry {
 }
 
 pub(crate) const SEARCH_INDEX: &[SearchEntry] = &[
+    SearchEntry { title: "Sound strings", keywords: "bass treble middle voice vocals drums music pitch speed tempo width echo sound tone", cat: Category::AudioLab, sub: Some("strings") },
     SearchEntry { title: "Equalizer", keywords: "eq bands presets preamp", cat: Category::AudioLab, sub: Some("eq") },
     SearchEntry { title: "Reverb & 8D", keywords: "effects fx hall room echo circle", cat: Category::AudioLab, sub: Some("fx") },
     SearchEntry { title: "3D sound", keywords: "spatial surround room vocals drums headphones", cat: Category::AudioLab, sub: Some("room") },
@@ -300,7 +301,14 @@ pub(crate) fn build_eq_settings(settings: &AppSettings) -> EqSettings {
         bands.extend(own);
         user_preamp += if auto_preamp { 0.0 } else { preamp };
     }
-    let mut eq = EqSettings { enabled: enabled || corrected, preamp_db: user_preamp, bands };
+    // and the bass, middle and treble strings on top, with room made for what they add
+    let strings = super::strings::bands(settings);
+    if !auto_preamp {
+        user_preamp -= strings.iter().map(|b| b.gain_db).fold(0.0, f32::max);
+    }
+    let strung = !strings.is_empty();
+    bands.extend(strings);
+    let mut eq = EqSettings { enabled: enabled || corrected || strung, preamp_db: user_preamp, bands };
     if auto_preamp {
         // drop headroom by peak boost across audible frequencies so loud boosts never clip
         let mut max_boost = 0.0f32;

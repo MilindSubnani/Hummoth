@@ -2055,6 +2055,9 @@ fn headless(args: &[String], gpu_prefs: &gfx::GpuPrefs) -> Result<(), String> {
         // pinned fully open unless asked otherwise, since the frames here never move the clock and the slide would never finish
         shell.full_progress = Some(value("--full-at").and_then(|v| v.parse().ok()).unwrap_or(1.0));
     }
+    if flag("--strings") {
+        shell.open_strings_sample();
+    }
     if flag("--settings") {
         shell.open_settings(value("--settings-cat").map(String::as_str), value("--settings-sub").map(String::as_str));
         if value("--settings-cat").map(String::as_str) == Some("list") {

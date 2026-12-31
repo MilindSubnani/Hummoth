@@ -5,8 +5,6 @@ use super::plan::{chord, locks, Mix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    // a line of the next song before it arrives
-    Tease,
     // a line of a song from earlier tonight
     Again,
     // a third song's drums
@@ -73,14 +71,6 @@ fn gap(out: &Heard, from: f64, to: f64, line: &[Beat], shifts: &[i8]) -> Option<
         }
     }
     best.map(|(_, at, beat, shift)| (at, beat, shift))
-}
-
-// the next song's best line, somewhere in the last while before it comes in
-pub fn tease(out: &Heard, next: &Heard, mix: &Mix, soonest: f64) -> Option<Extra> {
-    if !mix.matched {
-        return None;
-    }
-    over_a_gap(Kind::Tease, out, next, soonest.max(mix.out_start - 50_000.0), mix.out_start - 2.0 * mix.out_beat, &[mix.shift])
 }
 
 // a line of one from earlier over this one, when their beats and notes meet
@@ -197,15 +187,15 @@ mod tests {
         a.vocal = (0..a.vocal.len()).map(|s| if (20..50).contains(&s) { 0.9 } else { 0.0 }).collect();
         b.vocal = (0..b.vocal.len()).map(|s| if (40..60).contains(&s) { 0.9 } else { 0.0 }).collect();
         let mix = plan(&a, &b, &Wish { earliest: 60_000.0, swap: (75_000.0, 100_000.0), parts: true, wild: 0.5, tricks: false, urge: None, recent: Vec::new(), apart_from: Some(0.0), likes: Default::default() });
-        let t = tease(&a, &b, &mix, 5000.0).unwrap();
+        let t = again(&a, &b, 5000.0, mix.out_start).unwrap();
         let end = t.at + t.beat * t.beats as f64;
         assert!(t.at >= 5000.0 && end < mix.out_start && !(19_000.0..50_000.0).contains(&t.at) && (39_000.0..58_000.0).contains(&t.from), "{t:?}");
         // on a bar of this one
         let bar = 60_000.0 / 124.0 * 4.0;
         assert!(((t.at / bar) - (t.at / bar).round()).abs() < 0.06);
         // with singing everywhere there's no room, and with none there's no line
-        assert!(tease(&Heard { vocal: vec![0.9; 200], ..a.clone() }, &b, &mix, 5000.0).is_none());
-        assert!(tease(&a, &Heard { vocal: vec![0.0; 200], ..b.clone() }, &mix, 5000.0).is_none());
+        assert!(again(&Heard { vocal: vec![0.9; 200], ..a.clone() }, &b, 5000.0, mix.out_start).is_none());
+        assert!(again(&a, &Heard { vocal: vec![0.0; 200], ..b.clone() }, 5000.0, mix.out_start).is_none());
         assert!(again(&a, &heard(97.0, 120.0, 55.0, 0.0), 5000.0, 50_000.0).is_none());
         // one from earlier, in a gap before the hand-over
         let back = again(&a, &b, 5000.0, mix.out_start - 8000.0).unwrap();
