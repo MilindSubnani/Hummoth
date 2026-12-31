@@ -94,7 +94,7 @@ pub(super) fn clicks(shell: &mut Shell, ui: &Ui) {
     }
     if ui.clicked(id("fpp-sound")) {
         shell.full_open = false;
-        shell.open_settings(Some("audioLab"), None);
+        shell.open_settings(Some("audiolab"), Some("strings"));
     }
 }
 
